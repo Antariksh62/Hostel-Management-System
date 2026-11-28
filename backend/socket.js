@@ -1,6 +1,7 @@
 const { Server } = require("socket.io");
 const jwt = require("jsonwebtoken");
 const logger = require("./utils/logger");
+const SocketOutbox = require("./models/SocketOutbox");
 
 let io = null;
 
@@ -21,8 +22,8 @@ const initSocket = (server) => {
         }
     });
 
-    // JWT Authentication middleware for socket connections
-    io.use((socket, next) => {
+    // JWT Authentication middleware for socket connections with live account status checks
+    io.use(async (socket, next) => {
         const token =
             socket.handshake.auth?.token ||
             socket.handshake.headers?.authorization?.replace("Bearer ", "");
@@ -33,9 +34,29 @@ const initSocket = (server) => {
 
         try {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
+            const { User } = require("./models/User");
+            const liveUser = await User.findById(decoded.id, "isActive role name email").lean();
+            if (!liveUser || liveUser.isActive === false) {
+                return next(new Error("Authentication error: Account deactivated or not found"));
+            }
+
+            // For students, verify roster admission status if they are marked as a hostel resident
+            if (decoded.role === "STUDENT") {
+                const StudentRoster = require("./models/StudentRoster");
+                let email = decoded.email?.toLowerCase();
+                if (!email && liveUser.email) email = liveUser.email.toLowerCase();
+                const isHostelResident = Boolean(liveUser.isHostelResident);
+                if (isHostelResident && email) {
+                    const roster = await StudentRoster.findOne({ email }, "admissionStatus");
+                    if (roster && (roster.admissionStatus === "REVOKED" || roster.admissionStatus === "REJECTED")) {
+                        return next(new Error("Authentication error: Eligibility revoked"));
+                    }
+                }
+            }
+
             socket.user = {
                 id: decoded.id,
-                role: decoded.role,
+                role: liveUser.role || decoded.role,
                 email: decoded.email
             };
             next();
@@ -83,8 +104,15 @@ const initSocket = (server) => {
 
                 if (Array.isArray(liveUser.dashboardPermissions)) {
                     for (const perm of liveUser.dashboardPermissions) {
-                        socket.join(`dept:${perm.toUpperCase()}`);
+                        if (perm.toUpperCase() === "ANTI_RAGGING") {
+                            socket.join("clearance:ANTI_RAGGING");
+                        } else {
+                            socket.join(`dept:${perm.toUpperCase()}`);
+                        }
                     }
+                }
+                if (liveUser.role === "ANTI_RAGGING" || (Array.isArray(liveUser.grantedPermissions) && liveUser.grantedPermissions.includes("ANTIRAGGING:VIEW"))) {
+                    socket.join("clearance:ANTI_RAGGING");
                 }
 
                 // Fallback by staffRole
@@ -94,7 +122,6 @@ const initSocket = (server) => {
                 else if (sr.match(/carpent|furn|work/i)) socket.join("dept:WORKSHOP");
                 else if (sr.match(/clean|house/i)) socket.join("dept:CLEANING");
                 else if (sr.match(/secur/i)) socket.join("dept:SECURITY");
-                else if (sr.match(/ragging/i)) socket.join("dept:ANTI_RAGGING");
             }
         } catch (err) {
             logger.error(`Error joining department rooms for user ${id}: ${err.message}`);
@@ -123,17 +150,201 @@ const getEntityId = (entity) => {
     return String(entity);
 };
 
+const sanitizeComplaintForSocket = (complaint) => {
+    if (!complaint) return null;
+    const obj = complaint.toObject ? complaint.toObject() : JSON.parse(JSON.stringify(complaint));
+    if (obj.studentId && typeof obj.studentId === "object") {
+        delete obj.studentId.password;
+        delete obj.studentId.otp;
+        delete obj.studentId.tempToken;
+        delete obj.studentId.parentMobile;
+    }
+    if (obj.assignedTo && typeof obj.assignedTo === "object") {
+        delete obj.assignedTo.password;
+        delete obj.assignedTo.otp;
+    }
+    return obj;
+};
+
+const generateEventId = (prefix, id, status, version) => {
+    const v = version !== undefined && version !== null ? `v${version}` : "v0";
+    const s = status ? `_${String(status).replace(/\s+/g, "_")}` : "";
+    const rand = Math.random().toString(36).substring(2, 8);
+    return `evt_${prefix}_${id}${s}_${v}_${Date.now()}_${rand}`;
+};
+
+/**
+ * Persist event to MongoDB persistent outbox and emit to targeted Socket.IO rooms.
+ *
+ * NOTE ON DELIVERY SEMANTICS:
+ * status: "DELIVERED" signifies that the event was successfully dispatched to the
+ * local Socket.IO server engine for immediate broadcast to connected sockets.
+ * It does NOT guarantee client-side recipient application acknowledgement (ACK).
+ * REST API and React Query cache reconciliation remain the authoritative ground truth:
+ * clients automatically refetch fresh state via queryClient.invalidateQueries() upon
+ * WebSocket reconnect or network recovery, preventing permanently stale views.
+ */
+const recordAndEmit = async (eventType, rooms, payload) => {
+    const targetRooms = Array.isArray(rooms) ? Array.from(new Set(rooms)) : [rooms];
+
+    if (!payload.eventId) {
+        payload.eventId = generateEventId(
+            eventType.replace(/[^a-zA-Z0-9]/g, "_"),
+            payload.complaintId || payload.incidentId || "msg",
+            payload.status,
+            payload.version
+        );
+    }
+    if (!payload.timestamp) {
+        payload.timestamp = new Date().toISOString();
+    }
+
+    let outboxEntry = null;
+    try {
+        outboxEntry = await SocketOutbox.create({
+            eventId: payload.eventId,
+            eventType,
+            rooms: targetRooms,
+            payload,
+            status: "PENDING",
+            attempts: 1,
+            lastAttemptAt: new Date()
+        });
+    } catch (err) {
+        logger.warn(`[Socket Outbox] Error creating outbox entry: ${err.message}`);
+    }
+
+    if (io) {
+        try {
+            io.to(targetRooms).emit(eventType, payload);
+            if (outboxEntry) {
+                await SocketOutbox.findByIdAndUpdate(outboxEntry._id, {
+                    status: "DELIVERED",
+                    deliveredAt: new Date()
+                }).catch(() => { });
+            }
+        } catch (emitErr) {
+            logger.error(`[Socket Outbox] Error during socket emit for ${payload.eventId}: ${emitErr.message}`);
+            if (outboxEntry) {
+                await SocketOutbox.findByIdAndUpdate(outboxEntry._id, {
+                    status: "PENDING",
+                    error: emitErr.message
+                }).catch(() => { });
+            }
+        }
+    } else {
+        logger.warn(`[Socket Outbox] Socket.IO not initialized. Event ${payload.eventId} queued in outbox.`);
+    }
+};
+
+/**
+ * Startup recovery: drain and re-emit any PENDING outbox events created in the last 15 minutes.
+ */
+const recoverPendingOutbox = async () => {
+    if (!io) {
+        logger.warn("[Socket Outbox Recovery] Cannot recover outbox: Socket.IO is not initialized.");
+        return 0;
+    }
+    try {
+        const cutoff = new Date(Date.now() - 15 * 60 * 1000);
+        const pendingEvents = await SocketOutbox.find({
+            status: "PENDING",
+            createdAt: { $gte: cutoff }
+        }).sort({ createdAt: 1 }).limit(100);
+
+        if (pendingEvents.length === 0) {
+            return 0;
+        }
+
+        logger.info(`[Socket Outbox Recovery] Draining ${pendingEvents.length} pending outbox events...`);
+        let recoveredCount = 0;
+
+        for (const item of pendingEvents) {
+            if (item.attempts >= 5) {
+                await SocketOutbox.findByIdAndUpdate(item._id, {
+                    status: "FAILED",
+                    error: "Max retry attempts exceeded"
+                }).catch(() => { });
+                continue;
+            }
+
+            try {
+                io.to(item.rooms).emit(item.eventType, item.payload);
+                await SocketOutbox.findByIdAndUpdate(item._id, {
+                    status: "DELIVERED",
+                    deliveredAt: new Date(),
+                    $inc: { attempts: 1 },
+                    lastAttemptAt: new Date()
+                }).catch(() => { });
+                recoveredCount++;
+            } catch (err) {
+                await SocketOutbox.findByIdAndUpdate(item._id, {
+                    $inc: { attempts: 1 },
+                    lastAttemptAt: new Date(),
+                    error: err.message
+                }).catch(() => { });
+            }
+        }
+
+        logger.info(`[Socket Outbox Recovery] Successfully drained ${recoveredCount} pending events.`);
+        return recoveredCount;
+    } catch (err) {
+        logger.error(`[Socket Outbox Recovery] Error draining outbox: ${err.message}`);
+        return 0;
+    }
+};
+
+/**
+ * Force disconnect any active socket connections for a deactivated or revoked user.
+ */
+const disconnectUserSockets = (userId) => {
+    if (!io) return 0;
+    const targetId = String(userId);
+    let count = 0;
+    for (const [id, socket] of io.of("/").sockets) {
+        if (socket.user && (String(socket.user.id) === targetId || String(socket.user._id) === targetId)) {
+            socket.disconnect(true);
+            count++;
+        }
+    }
+    if (count > 0) {
+        logger.info(`[Socket] Evicted ${count} active socket connection(s) for user ${targetId}`);
+    }
+    return count;
+};
+
+/**
+ * Remove a user from a specific socket room.
+ */
+const removeUserFromRoom = (userId, room) => {
+    if (!io) return 0;
+    const targetId = String(userId);
+    let count = 0;
+    for (const [id, socket] of io.of("/").sockets) {
+        if (socket.user && String(socket.user.id) === targetId) {
+            socket.leave(room);
+            count++;
+        }
+    }
+    return count;
+};
+
 // Helper event emitters with strict authorization scope
 const emitComplaintCreated = (complaint) => {
-    if (!io) return;
     const cid = getEntityId(complaint._id || complaint.id);
-    const complaintObj = complaint.toObject ? complaint.toObject() : complaint;
+    const complaintObj = sanitizeComplaintForSocket(complaint);
+    const version = complaint.version !== undefined ? complaint.version : (complaint.__v !== undefined ? complaint.__v : 0);
+    const eventId = generateEventId("complaint_created", cid, "Submitted", version);
+
     const payload = {
+        eventId,
+        version,
+        timestamp: new Date().toISOString(),
         complaintId: cid,
         complaint: complaintObj
     };
     const studentIdStr = getEntityId(complaint.studentId);
-    
+
     const cat = complaint.quickCategory || complaint.category;
     const isWifi = cat === "WIFI_NOT_WORKING" || cat === "Internet";
     const isAntiRagging = complaint.isAntiRagging || complaint.isConfidential || (cat && cat.match(/ragging/i));
@@ -142,13 +353,9 @@ const emitComplaintCreated = (complaint) => {
     if (studentIdStr) rooms.push(`user:${studentIdStr}`);
 
     if (isAntiRagging) {
-        // Strict privacy: Anti-Ragging emitted ONLY to authorized committee, Incharge, and Main Admin
+        // Strict privacy: Anti-Ragging emitted ONLY to authorized committee and Main Admin
         rooms.push("role:MAIN_ADMIN");
-        rooms.push("role:INCHARGE");
-        rooms.push("dept:ANTI_RAGGING");
-        if (complaint.departmentId) {
-            rooms.push(`dept:${getEntityId(complaint.departmentId)}`);
-        }
+        rooms.push("clearance:ANTI_RAGGING");
     } else {
         if (isWifi) {
             rooms.push("role:WIFI_INCHARGE");
@@ -164,14 +371,21 @@ const emitComplaintCreated = (complaint) => {
         }
     }
 
-    io.to(rooms).emit("complaint:created", payload);
+    recordAndEmit("complaint:created", rooms, payload).catch(err => {
+        logger.error(`Error in emitComplaintCreated: ${err.message}`);
+    });
 };
 
 const emitComplaintStatusUpdated = (complaint) => {
-    if (!io) return;
     const cid = getEntityId(complaint._id || complaint.id);
-    const complaintObj = complaint.toObject ? complaint.toObject() : complaint;
+    const complaintObj = sanitizeComplaintForSocket(complaint);
+    const version = complaint.version !== undefined ? complaint.version : (complaint.__v !== undefined ? complaint.__v : 0);
+    const eventId = generateEventId("complaint_status", cid, complaint.status, version);
+
     const payload = {
+        eventId,
+        version,
+        timestamp: new Date().toISOString(),
         complaintId: cid,
         status: complaint.status,
         complaint: complaintObj
@@ -189,11 +403,7 @@ const emitComplaintStatusUpdated = (complaint) => {
 
     if (isAntiRagging) {
         rooms.push("role:MAIN_ADMIN");
-        rooms.push("role:INCHARGE");
-        rooms.push("dept:ANTI_RAGGING");
-        if (complaint.departmentId) {
-            rooms.push(`dept:${getEntityId(complaint.departmentId)}`);
-        }
+        rooms.push("clearance:ANTI_RAGGING");
     } else {
         if (isWifi) {
             rooms.push("role:WIFI_INCHARGE");
@@ -209,14 +419,21 @@ const emitComplaintStatusUpdated = (complaint) => {
         }
     }
 
-    io.to(rooms).emit("complaint:status-updated", payload);
+    recordAndEmit("complaint:status-updated", rooms, payload).catch(err => {
+        logger.error(`Error in emitComplaintStatusUpdated: ${err.message}`);
+    });
 };
 
 const emitComplaintAssigned = (complaint) => {
-    if (!io) return;
     const cid = getEntityId(complaint._id || complaint.id);
-    const complaintObj = complaint.toObject ? complaint.toObject() : complaint;
+    const complaintObj = sanitizeComplaintForSocket(complaint);
+    const version = complaint.version !== undefined ? complaint.version : (complaint.__v !== undefined ? complaint.__v : 0);
+    const eventId = generateEventId("complaint_assigned", cid, complaint.status, version);
+
     const payload = {
+        eventId,
+        version,
+        timestamp: new Date().toISOString(),
         complaintId: cid,
         assignedTo: complaint.assignedTo,
         status: complaint.status,
@@ -235,11 +452,7 @@ const emitComplaintAssigned = (complaint) => {
 
     if (isAntiRagging) {
         rooms.push("role:MAIN_ADMIN");
-        rooms.push("role:INCHARGE");
-        rooms.push("dept:ANTI_RAGGING");
-        if (complaint.departmentId) {
-            rooms.push(`dept:${getEntityId(complaint.departmentId)}`);
-        }
+        rooms.push("clearance:ANTI_RAGGING");
     } else {
         if (isWifi) {
             rooms.push("role:WIFI_INCHARGE");
@@ -255,52 +468,107 @@ const emitComplaintAssigned = (complaint) => {
         }
     }
 
-    io.to(rooms).emit("complaint:assigned", payload);
+    recordAndEmit("complaint:assigned", rooms, payload).catch(err => {
+        logger.error(`Error in emitComplaintAssigned: ${err.message}`);
+    });
 };
 
 const emitComplaintDeleted = (complaintId, studentId = null) => {
-    if (!io) return;
     const cid = getEntityId(complaintId);
-    const payload = { complaintId: cid };
+    const eventId = generateEventId("complaint_deleted", cid, "Deleted", 0);
+    const payload = {
+        eventId,
+        version: 0,
+        timestamp: new Date().toISOString(),
+        complaintId: cid
+    };
     const rooms = ["wardens", "role:WIFI_INCHARGE", "role:MAIN_ADMIN"];
     const studentIdStr = getEntityId(studentId);
     if (studentIdStr) rooms.push(`user:${studentIdStr}`);
-    io.to(rooms).emit("complaint:deleted", payload);
+
+    recordAndEmit("complaint:deleted", rooms, payload).catch(err => {
+        logger.error(`Error in emitComplaintDeleted: ${err.message}`);
+    });
 };
 
 // ─── Shared Incident Emitters ────────────────────────────────────────────────
 const emitIncidentCreated = (incident) => {
-    if (!io) return;
+    const iid = getEntityId(incident._id || incident.id);
+    const eventId = generateEventId("incident_created", iid, incident.status || "Created", incident.__v || 0);
     const payload = {
-        incidentId: getEntityId(incident._id || incident.id),
+        eventId,
+        version: incident.__v || 0,
+        timestamp: new Date().toISOString(),
+        incidentId: iid,
         incident: incident.toObject ? incident.toObject() : incident
     };
-    io.to("wardens").emit("incident:created", payload);
+    recordAndEmit("incident:created", ["wardens"], payload).catch(err => {
+        logger.error(`Error in emitIncidentCreated: ${err.message}`);
+    });
 };
 
 const emitIncidentUpdated = (incident) => {
-    if (!io) return;
+    const iid = getEntityId(incident._id || incident.id);
+    const eventId = generateEventId("incident_updated", iid, incident.status || "Updated", incident.__v || 0);
     const payload = {
-        incidentId: getEntityId(incident._id || incident.id),
+        eventId,
+        version: incident.__v || 0,
+        timestamp: new Date().toISOString(),
+        incidentId: iid,
         incident: incident.toObject ? incident.toObject() : incident
     };
-    io.to("wardens").emit("incident:updated", payload);
+    recordAndEmit("incident:updated", ["wardens"], payload).catch(err => {
+        logger.error(`Error in emitIncidentUpdated: ${err.message}`);
+    });
 };
 
 const emitServiceHeatmapUpdate = (delta) => {
-    if (!io) return;
     const cat = delta?.quickCategory || delta?.category;
     const isWifi = cat === "WIFI_NOT_WORKING" || cat === "Internet";
-    if (isWifi) {
-        io.to("role:WIFI_INCHARGE").emit("service:heatmap-update", delta);
-    } else {
-        io.to("wardens").emit("service:heatmap-update", delta);
+    const rooms = isWifi ? ["role:WIFI_INCHARGE"] : ["wardens"];
+    const eventId = generateEventId("heatmap_update", "delta", "Update", 0);
+    const payload = {
+        eventId,
+        timestamp: new Date().toISOString(),
+        ...delta
+    };
+    recordAndEmit("service:heatmap-update", rooms, payload).catch(err => {
+        logger.error(`Error in emitServiceHeatmapUpdate: ${err.message}`);
+    });
+};
+
+const getSocketDiagnostics = async () => {
+    const isInit = Boolean(io);
+    let connectedClients = 0;
+    let roomCount = 0;
+    if (isInit) {
+        try {
+            connectedClients = io.sockets?.sockets?.size || io.engine?.clientsCount || 0;
+            roomCount = io.sockets?.adapter?.rooms?.size || 0;
+        } catch (_) {}
     }
+    let pendingOutbox = 0;
+    try {
+        pendingOutbox = await SocketOutbox.countDocuments({ status: "PENDING" });
+    } catch (_) {}
+
+    return {
+        initialized: isInit,
+        connectedClients,
+        roomCount,
+        pendingOutbox
+    };
 };
 
 module.exports = {
     initSocket,
     getIO,
+    getSocketDiagnostics,
+    generateEventId,
+    recordAndEmit,
+    recoverPendingOutbox,
+    disconnectUserSockets,
+    removeUserFromRoom,
     emitComplaintCreated,
     emitComplaintStatusUpdated,
     emitComplaintAssigned,

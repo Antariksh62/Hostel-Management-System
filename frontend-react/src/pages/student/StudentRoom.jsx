@@ -31,6 +31,18 @@ export default function StudentRoom() {
     fetchRoomComplaints();
   }, [user]);
 
+  if (user?.isHostelResident === false) {
+    return (
+      <div className="py-12">
+        <EmptyState
+          icon={DoorOpen}
+          title="Hostel Room Details Unavailable"
+          description="You are currently registered as an off-campus PICT student. Hostel room allocations are reserved strictly for active hostel residents."
+        />
+      </div>
+    );
+  }
+
   return (
     <>
       <PageHeader

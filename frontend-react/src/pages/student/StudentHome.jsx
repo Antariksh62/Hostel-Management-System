@@ -110,17 +110,22 @@ export default function StudentHome() {
   );
 
   const firstName = (user?.fullName || user?.name || "").split(" ")[0] || "there";
+  const isResident = user?.isHostelResident !== false;
 
   return (
     <>
       <PageHeader
         title={`Hello, ${firstName}`}
-        description="Here's what's happening with your maintenance requests."
+        description={
+          isResident
+            ? "Here's what's happening with your maintenance requests."
+            : "PICT Institutional Anti-Ragging & Campus Safety Reporting Portal."
+        }
         action={
           <Button asChild className="min-h-11">
             <Link to="/student-dashboard/complaints">
               <Plus className="mr-1 size-4" aria-hidden />
-              Report a problem
+              {isResident ? "Report a problem" : "Report Confidential Incident"}
             </Link>
           </Button>
         }
@@ -128,10 +133,10 @@ export default function StudentHome() {
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <StatCard
-          label={t("dashboard.open_complaints", "Open requests")}
+          label={isResident ? t("dashboard.open_complaints", "Open requests") : "Active Reports"}
           value={open.length}
           tone={open.length > 0 ? "warning" : "neutral"}
-          hint="Need attention"
+          hint={isResident ? "Need attention" : "Under review"}
         />
         <StatCard
           label={t("dashboard.resolved", "Resolved")}
@@ -140,21 +145,30 @@ export default function StudentHome() {
           hint="Completed"
         />
         <StatCard
-          label={t("nav.my_room", "Your room")}
-          value={user?.doorNumber || "—"}
-          hint="Current allotment"
+          label={isResident ? t("nav.my_room", "Your room") : "Student Status"}
+          value={isResident ? (user?.doorNumber || "—") : "Off-Campus"}
+          hint={isResident ? "Current allotment" : "Institutional (PICT)"}
         />
       </div>
 
-      <div className="mt-6">
-        <QuickServiceReporter
-          onComplaintSubmitted={(created) => {
-            if (created) {
-              setComplaints((prev) => [created, ...prev.filter((c) => String(c._id || c.id) !== String(created._id || created.id))]);
-            }
-          }}
-        />
-      </div>
+      {isResident ? (
+        <div className="mt-6">
+          <QuickServiceReporter
+            onComplaintSubmitted={(created) => {
+              if (created) {
+                setComplaints((prev) => [created, ...prev.filter((c) => String(c._id || c.id) !== String(created._id || created.id))]);
+              }
+            }}
+          />
+        </div>
+      ) : (
+        <div className="mt-6 rounded-xl border border-blue-200 bg-blue-50/70 p-4 text-sm text-blue-900 dark:border-blue-900/40 dark:bg-blue-950/30 dark:text-blue-200">
+          <h3 className="font-semibold text-base mb-1">Confidential Anti-Ragging Protection</h3>
+          <p className="text-xs text-blue-800/80 dark:text-blue-300">
+            As an enrolled PICT student, you are fully entitled to institutional safety protections regardless of hostel residency. All anti-ragging incident reports are encrypted, strictly segregated from ordinary hostel operations, and routed directly to authorized Anti-Ragging Committee officers.
+          </p>
+        </div>
+      )}
 
       <div className="mt-8 mb-3 flex items-center justify-between gap-3">
         <div>

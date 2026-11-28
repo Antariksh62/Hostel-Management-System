@@ -70,7 +70,7 @@ exports.getStaffDrilldown = async (req, res) => {
         const { User } = require("../models/User");
 
         // Strict Wi-Fi isolation: Warden cannot inspect Wi-Fi Specialist drilldown
-        if (userRole === "WARDEN" && staffId !== "UNATTRIBUTED") {
+        if (userRole === "WARDEN" && staffId !== "UNATTRIBUTED" && staffId !== "ALL") {
             const targetUser = await User.findById(staffId).select("role staffRole department").lean();
             if (targetUser && (
                 targetUser.role === "WIFI_INCHARGE" ||

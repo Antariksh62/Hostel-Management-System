@@ -8,10 +8,13 @@ router.use(antiRaggingAccessMiddleware);
 
 router.get("/cases", controller.getAllCases);
 router.get("/cases/:id", controller.getCaseById);
+router.get("/cases/:id/export", controller.exportCaseReport);
 router.post("/cases", controller.createCase);
 router.patch("/cases/:id/status", controller.updateCaseStatus);
+router.patch("/cases/:id/assign", controller.assignCaseOfficer);
 router.post("/cases/:id/notes", controller.addInvestigationNote);
 router.post("/cases/:id/actions", controller.recordActionTaken);
+router.post("/cases/:id/evidence", controller.addEvidence);
 
 module.exports = router;
 

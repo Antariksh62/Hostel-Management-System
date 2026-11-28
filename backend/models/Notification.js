@@ -63,14 +63,14 @@ const NotificationSchema = new mongoose.Schema({
     // Deduplication key to prevent duplicate noise within a short time window
     dedupKey: {
         type: String,
-        default: null,
-        index: true
+        default: null
     }
 }, { timestamps: true });
 
 NotificationSchema.index({ recipient: 1, read: 1, createdAt: -1 });
 NotificationSchema.index({ recipientRole: 1, createdAt: -1 });
 NotificationSchema.index({ readBy: 1 });
+NotificationSchema.index({ dedupKey: 1, createdAt: -1 });
 NotificationSchema.index({ createdAt: -1 });
 
 module.exports = mongoose.model("Notification", NotificationSchema);

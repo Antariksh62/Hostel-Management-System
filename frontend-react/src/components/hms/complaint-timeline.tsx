@@ -9,6 +9,8 @@ export interface StatusEvent {
   timestamp?: string | Date;
   note?: string;
   actor?: string;
+  actorName?: string;
+  eventType?: string;
 }
 
 export interface TimelineComplaint {
@@ -17,18 +19,25 @@ export interface TimelineComplaint {
   title?: string;
   description?: string;
   status: string;
+  lifecycleState?: string;
   createdAt?: string | Date;
   updatedAt?: string | Date;
-  assignedTo?: { name?: string; email?: string } | string | null;
+  assignedTo?: { name?: string; email?: string; designation?: string; staffRole?: string } | string | null;
   assignedAt?: string | Date;
+  acceptedAt?: string | Date;
+  workStartedAt?: string | Date;
   resolvedAt?: string | Date;
   resolutionNote?: string;
+  departmentId?: any;
+  department?: string;
+  departmentCode?: string;
   feedback?: {
     isSatisfied?: boolean | null;
     text?: string;
     submittedAt?: string | Date | null;
   };
   statusHistory?: StatusEvent[];
+  events?: any[];
   timeline?: { status: string; at: string; note?: string }[];
 }
 
@@ -43,20 +52,27 @@ function getEventIcon(status: string) {
   const s = (status || "").toLowerCase();
   if (s.includes("reopen")) return { icon: AlertCircle, color: "text-amber-600 bg-amber-500/10 border-amber-500/40" };
   if (s.includes("feedback")) return { icon: MessageSquare, color: "text-purple-600 bg-purple-500/10 border-purple-500/40" };
-  if (s.includes("resolv")) return { icon: CheckCircle2, color: "text-emerald-600 bg-emerald-500/10 border-emerald-500/40" };
-  if (s.includes("progress")) return { icon: Wrench, color: "text-blue-600 bg-blue-500/10 border-blue-500/40" };
+  if (s.includes("delay") || s.includes("block")) return { icon: AlertCircle, color: "text-rose-600 bg-rose-500/10 border-rose-500/40" };
+  if (s.includes("resolv") || s.includes("complet")) return { icon: CheckCircle2, color: "text-emerald-600 bg-emerald-500/10 border-emerald-500/40" };
+  if (s.includes("progress") || s.includes("start") || s.includes("work")) return { icon: Wrench, color: "text-blue-600 bg-blue-500/10 border-blue-500/40" };
+  if (s.includes("accept") || s.includes("acknowledg")) return { icon: Check, color: "text-teal-600 bg-teal-500/10 border-teal-500/40" };
   if (s.includes("assign")) return { icon: UserCheck, color: "text-indigo-600 bg-indigo-500/10 border-indigo-500/40" };
+  if (s.includes("rout")) return { icon: ArrowRightCircle, color: "text-sky-600 bg-sky-500/10 border-sky-500/40" };
   return { icon: FileText, color: "text-primary bg-primary/10 border-primary/40" };
 }
 
 function getEventTitle(status: string, note?: string): string {
   const s = (status || "").toLowerCase();
   if (s === "pending" || s === "submitted") return "Complaint submitted";
+  if (s === "routed") return "Routed to department queue";
   if (s === "assigned") return "Assigned to staff";
-  if (s === "in progress" || s === "in_progress") return "Work started";
-  if (s === "resolved") return "Complaint resolved";
+  if (s === "acknowledged" || s === "accepted") return "Assignment acknowledged & accepted";
+  if (s === "in progress" || s === "in_progress" || s === "work_started") return "Work started";
+  if (s === "work_delayed" || s.includes("delay")) return "Work delayed / blocked";
+  if (s === "resolved" || s === "work_completed") return "Work completed & resolved";
   if (s === "reopened") return "Complaint reopened";
-  if (s === "feedback") return "Student feedback submitted";
+  if (s === "feedback" || s === "feedback_submitted") return "Student feedback recorded";
+  if (s === "note_added") return "Work note added";
   return status;
 }
 
@@ -74,7 +90,16 @@ export function ComplaintTimeline({
   // Extract or synthesize truthful activity events
   const rawEvents: StatusEvent[] = [];
 
-  if (complaint.statusHistory && complaint.statusHistory.length > 0) {
+  if (complaint.events && complaint.events.length > 0) {
+    rawEvents.push(
+      ...complaint.events.map((e: any) => ({
+        status: e.eventType || e.status,
+        timestamp: e.timestamp,
+        note: e.note,
+        actor: e.actor?.name || e.actor,
+      }))
+    );
+  } else if (complaint.statusHistory && complaint.statusHistory.length > 0) {
     rawEvents.push(...complaint.statusHistory);
   } else if (complaint.timeline && complaint.timeline.length > 0) {
     rawEvents.push(

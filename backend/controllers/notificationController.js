@@ -69,3 +69,20 @@ exports.markAllRead = async (req, res) => {
     }
 };
 
+/**
+ * Retry delivery of a notification
+ */
+exports.retryDelivery = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const result = await notificationService.retryNotificationDelivery(id);
+        if (!result.success && result.reason === "Notification not found") {
+            return res.status(404).json(result);
+        }
+        res.json(result);
+    } catch (err) {
+        logger.error("retryDelivery error:", err);
+        res.status(500).json({ message: "Failed to retry notification delivery", error: err.message });
+    }
+};
+

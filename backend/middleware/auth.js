@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const StudentRoster = require("../models/StudentRoster");
 const { User } = require("../models/User");
+const { getEffectivePermissions } = require("../services/permissionService");
 const JWT_SECRET = process.env.JWT_SECRET;
 
 const authMiddleware = async (req, res, next) => {
@@ -12,11 +13,14 @@ const authMiddleware = async (req, res, next) => {
 
     try {
         const decoded = jwt.verify(token, JWT_SECRET);
+        if (decoded.token_type && decoded.token_type !== "access") {
+            return res.status(401).json({ message: "Invalid token type: Access token required" });
+        }
         req.user = decoded; // Contains id, role, email
 
         // Validate account active status if ID present
         if (decoded.id) {
-            const liveUser = await User.findById(decoded.id, "isActive role name departmentId authorizedDepartments isSupervisor dashboardPermissions exportPermissions").lean();
+            const liveUser = await User.findById(decoded.id, "isActive role name departmentId authorizedDepartments isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions").lean();
             if (liveUser) {
                 if (liveUser.isActive === false) {
                     return res.status(403).json({
@@ -31,25 +35,40 @@ const authMiddleware = async (req, res, next) => {
                 req.user.isSupervisor = Boolean(liveUser.isSupervisor);
                 req.user.dashboardPermissions = liveUser.dashboardPermissions || [];
                 req.user.exportPermissions = Boolean(liveUser.exportPermissions);
+                req.user.grantedPermissions = liveUser.grantedPermissions || [];
+                req.user.revokedPermissions = liveUser.revokedPermissions || [];
+
+                // Resolve live effective permissions
+                req.user.permissions = await getEffectivePermissions(liveUser);
             }
         }
 
         // ELIGIBILITY ENFORCEMENT & ACTIVE SESSION REVOCATION:
-        // For STUDENT requests, verify active approved eligibility on the StudentRoster.
-        // If the student has been revoked or removed from the roster, reject immediately with HTTP 403.
+        // For STUDENT requests, determine institutional affiliation and hostel residency status.
         if (decoded.role === "STUDENT") {
             let email = decoded.email ? decoded.email.toLowerCase() : null;
-            if (!email && decoded.id) {
-                const u = await User.findById(decoded.id, "email");
-                if (u) email = u.email;
+            const studentDoc = await User.findById(decoded.id).lean();
+            if (studentDoc) {
+                email = studentDoc.email || email;
+                req.user.institution = studentDoc.institution || (email && email.endsWith("@ms.pict.edu") ? "PICT" : "EXTERNAL");
+                req.user.isHostelResident = Boolean(studentDoc.isHostelResident);
+                req.user.hostelAdmissionStatus = studentDoc.hostelAdmissionStatus || (req.user.isHostelResident ? "ACTIVE" : "NOT_ADMITTED");
+                req.user.doorNumber = studentDoc.doorNumber || null;
+                req.user.profileComplete = Boolean(studentDoc.profileComplete);
             }
-            if (email) {
-                const roster = await StudentRoster.findOne({ email }, "admissionStatus");
-                if (!roster || roster.admissionStatus !== "APPROVED") {
+
+            // For hostel residents, verify active approved eligibility on the StudentRoster.
+            // If the student has been revoked or removed from the roster, reject immediately with HTTP 403.
+            if (req.user.isHostelResident && email) {
+                const roster = await StudentRoster.findOne({ email }, "admissionStatus departureDate");
+                if (!roster || roster.admissionStatus === "REVOKED" || roster.admissionStatus === "REJECTED") {
                     return res.status(403).json({
                         message: "Access revoked: Your hostel admission eligibility has been revoked or removed.",
                         code: "ELIGIBILITY_REVOKED"
                     });
+                }
+                if (roster.departureDate && new Date(roster.departureDate) < new Date()) {
+                    req.user.hostelAdmissionStatus = "EXPIRED";
                 }
             }
         }
@@ -79,36 +98,43 @@ const staffManagementMiddleware = (req, res, next) => {
 };
 
 /**
- * Anti-Ragging Strict Confidentiality Barrier (Section 4 & 12).
+ * Anti-Ragging Strict Confidentiality Barrier (Section 4, 6 & 12).
  * Strictly accessible ONLY by:
  * 1. MAIN_ADMIN
- * 2. INCHARGE
- * 3. Authorized Anti-Ragging personnel (dashboardPermissions includes ANTI_RAGGING)
- * Absolute restriction: WARDEN, HEADWARDEN, SECURITY, MAINTENANCE, and STUDENT are BLOCKED.
+ * 2. Specifically authorized Anti-Ragging committee members (role === 'ANTI_RAGGING')
+ * 3. Users explicitly granted dashboardPermissions includes 'ANTI_RAGGING'
+ * 4. Users explicitly granted 'ANTIRAGGING:VIEW' in grantedPermissions
+ *
+ * INCHARGE, HEADWARDEN, WARDEN, SECURITY, STAFF, STUDENT are ALL BLOCKED
+ * unless they fall into one of the explicit grant categories above.
+ * Role-derived permissions alone do NOT grant access.
  */
 const antiRaggingAccessMiddleware = async (req, res, next) => {
     if (!req.user) {
         return res.status(401).json({ message: "Authentication required" });
     }
 
-    const isAuthorizedAdmin = req.user.role === "MAIN_ADMIN" || req.user.role === "INCHARGE";
-    let isAntiRaggingSpecialist = (req.user.dashboardPermissions || []).includes("ANTI_RAGGING");
-
-    if (!isAuthorizedAdmin && !isAntiRaggingSpecialist && req.user.departmentId) {
-        try {
-            const Department = require("../models/Department");
-            const dept = await Department.findById(req.user.departmentId, "code");
-            if (dept && dept.code === "ANTI_RAGGING") {
-                isAntiRaggingSpecialist = true;
-            }
-        } catch (_) {}
+    // Check if permission has been explicitly restricted for this user
+    if (Array.isArray(req.user.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW")) {
+        return res.status(403).json({
+            message: "Access denied: Anti-Ragging clearance explicitly restricted",
+            code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
+        });
     }
 
-    if (isAuthorizedAdmin || isAntiRaggingSpecialist) {
+    const isMainAdmin = req.user.role === "MAIN_ADMIN";
+    // Anti-Ragging role: dedicated committee member accounts
+    const isAntiRaggingRole = req.user.role === "ANTI_RAGGING";
+    // Explicitly granted via admin dashboard (must be manually set by Main Admin)
+    const hasExplicitDashboardGrant = (req.user.dashboardPermissions || []).includes("ANTI_RAGGING");
+    // Explicitly granted individual permission (not from role matrix — from grantedPermissions only)
+    const hasExplicitPermGrant = (Array.isArray(req.user.grantedPermissions) && req.user.grantedPermissions.includes("ANTIRAGGING:VIEW"));
+
+    if (isMainAdmin || isAntiRaggingRole || hasExplicitDashboardGrant || hasExplicitPermGrant) {
         next();
     } else {
         res.status(403).json({
-            message: "Access denied: Strictly confidential Anti-Ragging clearance required",
+            message: "Access denied: Strictly confidential Anti-Ragging clearance required. General operational visibility does not grant access.",
             code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
         });
     }
@@ -180,15 +206,15 @@ const residentAdminMiddleware = (req, res, next) => {
 };
 
 /**
- * Resident CSV Import and Export exclusive authorization.
- * Strictly HEADWARDEN role only (or MAIN_ADMIN).
- * Disallows WARDEN, INCHARGE, STAFF, WIFI_INCHARGE, and STUDENT.
+ * Resident CSV Import and Export authorized management.
+ * Allows HEADWARDEN, INCHARGE, and MAIN_ADMIN.
+ * Disallows WARDEN, STAFF, WIFI_INCHARGE, and STUDENT.
  */
 const headWardenOnlyMiddleware = (req, res, next) => {
-    if (req.user && ["HEADWARDEN", "MAIN_ADMIN"].includes(req.user.role)) {
+    if (req.user && ["HEADWARDEN", "INCHARGE", "MAIN_ADMIN"].includes(req.user.role)) {
         next();
     } else {
-        res.status(403).json({ message: "Access denied: Exclusive Head Warden permission required for CSV operations" });
+        res.status(403).json({ message: "Access denied: Authorized Head Warden, Hostel In-Charge, or Main Admin permission required for CSV operations" });
     }
 };
 
@@ -237,8 +263,65 @@ const managementOnlyMiddleware = (req, res, next) => {
     }
 };
 
+/**
+ * Centralized RBAC Permission enforcement middleware.
+ * Verifies effective permissions (Role defaults + Individual Grants - Individual Restrictions).
+ */
+const requirePermission = (permissionId) => {
+    return (req, res, next) => {
+        if (!req.user) {
+            return res.status(401).json({ message: "Authentication required" });
+        }
+
+        const cleanPerm = String(permissionId).toUpperCase().trim();
+
+        // Supreme admin default: allow unless explicit individual restriction exists
+        if (req.user.role === "MAIN_ADMIN") {
+            if (Array.isArray(req.user.revokedPermissions) && req.user.revokedPermissions.includes(cleanPerm)) {
+                return res.status(403).json({
+                    message: `Access denied: Permission '${permissionId}' has been explicitly restricted on your administrator account.`,
+                    code: "PERMISSION_DENIED",
+                    requiredPermission: permissionId
+                });
+            }
+            return next();
+        }
+
+        // Check computed effective permissions
+        if (Array.isArray(req.user.permissions) && req.user.permissions.includes(cleanPerm)) {
+            return next();
+        }
+
+        return res.status(403).json({
+            message: `Access denied: Missing required permission '${permissionId}'`,
+            code: "PERMISSION_DENIED",
+            requiredPermission: permissionId
+        });
+    };
+};
+
+/**
+ * Hostel Residency Enforcement Barrier:
+ * Verifies that the student is an active resident currently admitted to a hostel room.
+ * Non-resident institutional students (e.g. Day scholars) are strictly prohibited from
+ * accessing room allotments or submitting ordinary hostel maintenance requests.
+ */
+const requireHostelResident = (req, res, next) => {
+    if (req.user && req.user.role === "STUDENT") {
+        if (!req.user.isHostelResident || req.user.hostelAdmissionStatus !== "ACTIVE") {
+            return res.status(403).json({
+                message: "Access restricted: Active hostel residency required. Non-resident students cannot access hostel maintenance operations.",
+                code: "HOSTEL_RESIDENCY_REQUIRED"
+            });
+        }
+    }
+    next();
+};
+
 module.exports = {
     authMiddleware,
+    requireHostelResident,
+    requirePermission,
     mainAdminOnlyMiddleware,
     managementOnlyMiddleware,
     staffManagementMiddleware,

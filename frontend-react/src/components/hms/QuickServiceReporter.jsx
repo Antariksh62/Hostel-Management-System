@@ -50,6 +50,16 @@ export default function QuickServiceReporter({ onComplaintSubmitted }) {
   const [submitting, setSubmitting] = useState(false);
   const [activeCheckCategory, setActiveCheckCategory] = useState(null);
   const [duplicateWarning, setDuplicateWarning] = useState(null);
+  const [serviceKeys, setServiceKeys] = useState({});
+
+  const getServiceKey = (quickCat) => {
+    return (
+      serviceKeys[quickCat] ||
+      (typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `quick-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`)
+    );
+  };
 
   const quickServices = QUICK_SERVICES_CONFIG.map((s) => ({
     ...s,
@@ -57,6 +67,7 @@ export default function QuickServiceReporter({ onComplaintSubmitted }) {
   }));
 
   const handleQuickClick = async (service) => {
+    if (submitting) return; // Prevent double clicks
     if (!user?.doorNumber) {
       toast.error("Your room allotment is not registered. Please complete your profile or contact the hostel warden.");
       return;
@@ -94,6 +105,7 @@ export default function QuickServiceReporter({ onComplaintSubmitted }) {
 
   const executeSubmission = async (service, parentComplaintId = null) => {
     setSubmitting(true);
+    const key = getServiceKey(service.quickCategory);
     try {
       const payload = {
         title: service.title,
@@ -102,24 +114,43 @@ export default function QuickServiceReporter({ onComplaintSubmitted }) {
         quickCategory: service.quickCategory,
         doorNumber: user?.doorNumber,
         parentComplaintId: parentComplaintId || null,
+        idempotencyKey: key,
       };
 
-      const res = await api.post("/complaints", payload);
+      const res = await api.post("/complaints", payload, {
+        headers: { "X-Idempotency-Key": key }
+      });
       const created = res.data?.complaint || res.data;
 
       const ticketRef = created?.complaintId || created?._id?.slice(-6) || "registered";
-      if (parentComplaintId) {
+      if (res.data?.isDuplicate) {
+        toast.info(res.data?.message || `Existing report retrieved (#${ticketRef}).`);
+      } else if (parentComplaintId) {
         toast.success(`Associated report with active room issue! Ticket #${ticketRef}`);
       } else {
         toast.success(`${service.label} report submitted! Ticket #${ticketRef}`);
       }
       setDuplicateWarning(null);
 
+      // Generate a fresh key for this category on next use
+      setServiceKeys((prev) => ({
+        ...prev,
+        [service.quickCategory]:
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `quick-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+      }));
+
       if (onComplaintSubmitted) {
         onComplaintSubmitted(created);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Submission failed.");
+      // Preserve key on error so retry is idempotent
+      if (!err.response) {
+        toast.warning("Network issue. Server outcome unknown — please check your complaints list or retry.");
+      } else {
+        toast.error(err.response?.data?.message || "Submission failed.");
+      }
     } finally {
       setSubmitting(false);
       setActiveCheckCategory(null);

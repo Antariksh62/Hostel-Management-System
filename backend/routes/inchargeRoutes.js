@@ -8,7 +8,7 @@ const {
     getStudentComplaintCorrelation, getMonthlyTrend,
     getSLABreaches, getComparison, getTopComplainers, getDrillDown,
     getAnnouncements, createAnnouncement, deleteAnnouncement,
-    getKanban
+    getKanban, getOperationalDashboard
 } = require("../controllers/inchargeDashboardController");
 
 const { authMiddleware } = require("../middleware/auth");
@@ -20,6 +20,9 @@ const seniorOnly = (req, res, next) => {
 };
 
 router.use(authMiddleware, seniorOnly);
+
+// ─── Operational Dashboard ────────────────────────────────────────────────────
+router.get("/operational-dashboard", getOperationalDashboard);
 
 // ── Core analytics ────────────────────────────────────────────────────────────
 router.get("/overview",                       getOverview);

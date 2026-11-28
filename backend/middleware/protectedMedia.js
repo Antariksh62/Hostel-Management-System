@@ -2,6 +2,7 @@ const path = require("path");
 const fs = require("fs");
 const jwt = require("jsonwebtoken");
 const Complaint = require("../models/Complaint");
+const AntiRaggingCase = require("../models/AntiRaggingCase");
 const { User } = require("../models/User");
 const Department = require("../models/Department");
 
@@ -22,22 +23,32 @@ async function protectedMediaMiddleware(req, res, next) {
 
         const relativeUrl = `/uploads/${safeFilename}`;
 
-        // Find if this file belongs to a confidential / Anti-Ragging complaint
-        const complaint = await Complaint.findOne({
-            $or: [
-                { "media.url": relativeUrl },
-                { "feedback.media.url": relativeUrl },
-                { image: relativeUrl },
-                { beforePhotos: relativeUrl },
-                { afterPhotos: relativeUrl }
-            ]
-        }).select("isAntiRagging isConfidential category studentId departmentId").lean();
+        // Find if this file belongs to a confidential / Anti-Ragging complaint or case
+        const [complaint, arCase] = await Promise.all([
+            Complaint.findOne({
+                $or: [
+                    { "media.url": relativeUrl },
+                    { "feedback.media.url": relativeUrl },
+                    { image: relativeUrl },
+                    { beforePhotos: relativeUrl },
+                    { afterPhotos: relativeUrl }
+                ]
+            }).select("isAntiRagging isConfidential category studentId departmentId").lean(),
+            AntiRaggingCase.findOne({
+                $or: [
+                    { "evidenceMedia.url": relativeUrl },
+                    { "investigationNotes.attachments": relativeUrl }
+                ]
+            }).select("victimInfo assignedOfficer").lean()
+        ]);
 
-        const isConfidential = complaint && (
+        const isComplaintConfidential = complaint && (
             complaint.isAntiRagging ||
             complaint.isConfidential ||
             (complaint.category && complaint.category.match(/ragging/i))
         );
+
+        const isConfidential = Boolean(isComplaintConfidential || arCase);
 
         if (!isConfidential) {
             // Standard maintenance media (plumbing, electrical, furniture, cleaning, etc.)
@@ -67,21 +78,26 @@ async function protectedMediaMiddleware(req, res, next) {
             return res.status(401).json({ message: "Invalid or expired authorization token" });
         }
 
-        const user = await User.findById(decoded.id, "role isActive departmentId dashboardPermissions").lean();
+        const user = await User.findById(decoded.id, "role isActive departmentId dashboardPermissions grantedPermissions prn").lean();
         if (!user || user.isActive === false) {
             return res.status(403).json({ message: "Account inactive or unauthorized", code: "ACCOUNT_DEACTIVATED" });
         }
 
-        const isMainAdminOrIncharge = user.role === "MAIN_ADMIN" || user.role === "INCHARGE";
-        const hasAntiRaggingPermission = (user.dashboardPermissions || []).includes("ANTI_RAGGING");
-        const isStudentOwner = String(complaint.studentId) === String(user._id);
+        const isMainAdmin = user.role === "MAIN_ADMIN";
+        const hasAntiRaggingClearance = (user.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+            (user.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
+            user.role === "ANTI_RAGGING";
 
-        let isDeptMember = false;
-        if (complaint.departmentId && user.departmentId) {
-            isDeptMember = String(complaint.departmentId) === String(user.departmentId);
+        let isAuthorizedVictimOrStudent = false;
+        if (complaint && complaint.studentId && String(complaint.studentId) === String(user._id)) {
+            isAuthorizedVictimOrStudent = true;
+        }
+        if (arCase && arCase.victimInfo && arCase.victimInfo.prn && user.prn && String(arCase.victimInfo.prn).trim().toLowerCase() === String(user.prn).trim().toLowerCase()) {
+            isAuthorizedVictimOrStudent = true;
         }
 
-        if (isMainAdminOrIncharge || hasAntiRaggingPermission || isStudentOwner || isDeptMember) {
+        // Strict isolation: General Incharge / Wardens / Staff membership alone NEVER grants access to confidential Anti-Ragging evidence
+        if (isMainAdmin || hasAntiRaggingClearance || isAuthorizedVictimOrStudent) {
             return res.sendFile(filePath);
         }
 

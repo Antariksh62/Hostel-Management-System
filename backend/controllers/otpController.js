@@ -12,7 +12,7 @@ const generateTokens = require("../utils/generateTokens");
 const JWT_SECRET = process.env.JWT_SECRET;
 const OTP_BCRYPT_ROUNDS = 6;                    // Low rounds — OTP is short-lived anyway
 const OTP_EXPIRY_MS = 10 * 60 * 1000;       // 10 minutes
-const RESEND_COOLDOWN_S = 60;                    // 60-second cooldown between sends
+const RESEND_COOLDOWN_S = process.env.NODE_ENV === "production" ? 60 : 2;                    // Cooldown between sends (relaxed in dev)
 const MAX_ATTEMPTS = 5;
 
 // ─── Nodemailer transporter ───────────────────────────────────────────────────
@@ -92,9 +92,17 @@ exports.sendOTP = async (req, res) => {
         const existingUser = await User.findOne({ email });
         const isRegistered = !!existingUser;
 
-        if (!email.endsWith("@ms.pict.edu")) {
-            return res.status(400).json({
-                message: "Only PICT student emails (@ms.pict.edu) are allowed"
+        const isPictEmail = email.endsWith("@ms.pict.edu");
+        const roster = await StudentRoster.findOne({ email });
+
+        // Eligibility Gate across Institutional Affiliation and Hostel Residency:
+        // Case 1: PICT student on approved hostel roster -> Eligible (Hostel Resident)
+        // Case 2: PICT student NOT on hostel roster -> Eligible (Institutional Non-Resident, Anti-Ragging access)
+        // Case 3: External student on approved hostel roster -> Eligible (Hostel Resident)
+        // Case 4: Neither PICT student nor approved hostel resident -> Blocked
+        if (!isPictEmail && (!roster || roster.admissionStatus !== "APPROVED")) {
+            return res.status(403).json({
+                message: "Access restricted: Only verified PICT institutional students and approved hostel residents may access this portal."
             });
         }
 
@@ -105,8 +113,6 @@ exports.sendOTP = async (req, res) => {
                     message: `Account is registered with role ${existingUser.role}. Student OTP authentication is not permitted for administrative accounts.`
                 });
             }
-            // Prevent silently linking an existing email account to a different roster PRN
-            const roster = await StudentRoster.findOne({ email });
             if (roster && existingUser.prn && roster.prn && existingUser.prn.toUpperCase() !== roster.prn.toUpperCase()) {
                 return res.status(400).json({
                     message: `Email is already registered to PRN ${existingUser.prn}, cannot link to roster PRN ${roster.prn}.`
@@ -114,43 +120,22 @@ exports.sendOTP = async (req, res) => {
             }
         }
 
-        // Student Admission & Eligibility Gate:
-        // EVERY student (new or previously registered) MUST have an active APPROVED roster record.
-        // If a student is removed from the roster list, or their admission is REVOKED/REJECTED/PENDING,
-        // they are strictly blocked from receiving an OTP or logging into the hostel system.
-        const roster = await StudentRoster.findOne({ email });
-        if (!roster) {
-            return res.status(403).json({
-                message: "Access restricted: Your email is not present on the active hostel admission roster. Please contact the Head Warden or Hostel In-Charge."
-            });
+        // If a roster entry exists with revoked or rejected status, block immediately
+        if (roster) {
+            if (roster.admissionStatus === "REVOKED") {
+                return res.status(403).json({
+                    message: `Your hostel registration eligibility has been revoked. Reason: ${roster.rejectionReason || "Not specified"}.`
+                });
+            }
+            if (roster.admissionStatus === "REJECTED") {
+                return res.status(403).json({
+                    message: `Your hostel admission was not approved. Reason: ${roster.rejectionReason || "Not specified"}.`
+                });
+            }
         }
 
-        if (roster.admissionStatus === "PENDING_APPROVAL") {
-            return res.status(403).json({
-                message: "Your hostel admission is pending approval by the Head Warden or Hostel In-Charge."
-            });
-        }
-
-        if (roster.admissionStatus === "REJECTED") {
-            return res.status(403).json({
-                message: `Your hostel admission was not approved. Reason: ${roster.rejectionReason || "Not specified"}.`
-            });
-        }
-
-        if (roster.admissionStatus === "REVOKED") {
-            return res.status(403).json({
-                message: `Your hostel registration eligibility has been revoked. Reason: ${roster.rejectionReason || "Not specified"}.`
-            });
-        }
-
-        if (roster.admissionStatus !== "APPROVED") {
-            return res.status(403).json({
-                message: "You do not have an approved hostel admission record."
-            });
-        }
-
-        // Mark registration progress for first-time registrants
-        if (!isRegistered && roster.registrationStatus === "NOT_REGISTERED") {
+        // Mark registration progress for first-time registrants on hostel roster
+        if (roster && !isRegistered && roster.registrationStatus === "NOT_REGISTERED") {
             roster.registrationStatus = "REGISTRATION_STARTED";
             await roster.save();
         }
@@ -254,8 +239,13 @@ exports.verifyOTP = async (req, res) => {
         const isMatch = await bcrypt.compare(otp, record.otp);
 
         if (!isMatch) {
+            const nextAttempts = (record.attempts || 0) + 1;
+            if (nextAttempts >= MAX_ATTEMPTS) {
+                await OTP.deleteOne({ email });
+                return res.status(429).json({ message: "Too many incorrect attempts. Please request a new OTP." });
+            }
             await OTP.findOneAndUpdate({ email }, { $inc: { attempts: 1 } });
-            const remaining = MAX_ATTEMPTS - (record.attempts + 1);
+            const remaining = MAX_ATTEMPTS - nextAttempts;
             return res.status(400).json({ message: `Invalid OTP. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` });
         }
 
@@ -264,16 +254,28 @@ exports.verifyOTP = async (req, res) => {
         const prn = extractPRN(email);
         let user = await Student.findOne({ email });
 
-        // Check if matching roster record exists and is active/approved
+        const isPictEmail = email.endsWith("@ms.pict.edu");
         const roster = await StudentRoster.findOne({ email });
-        if (!roster || roster.admissionStatus !== "APPROVED") {
+
+        // Eligibility verification
+        if (roster && (roster.admissionStatus === "REVOKED" || roster.admissionStatus === "REJECTED")) {
             return res.status(403).json({
-                message: "Login denied: Student admission eligibility is not approved, has been revoked, or record was removed from the active roster."
+                message: `Login denied: Student admission eligibility was revoked or rejected. Reason: ${roster.rejectionReason || "Not specified"}.`
             });
         }
 
-        if (!user) {
+        if (!isPictEmail && (!roster || roster.admissionStatus !== "APPROVED")) {
+            return res.status(403).json({
+                message: "Login denied: External residents must have an active approved hostel admission record."
+            });
+        }
 
+        const isHostelResident = Boolean(roster && roster.admissionStatus === "APPROVED");
+        const institution = roster?.institution || (isPictEmail ? "PICT" : "External");
+        const hostelAdmissionStatus = isHostelResident ? "ACTIVE" : (roster ? roster.admissionStatus : "NOT_ADMITTED");
+        const doorNumber = isHostelResident ? (roster?.doorNumber || null) : null;
+
+        if (!user) {
             // Concurrency protection: verify no user account was concurrently created
             const concurrentUser = await User.findOne({
                 $or: [{ email }, { prn: (roster?.prn || prn).toUpperCase() }]
@@ -288,9 +290,8 @@ exports.verifyOTP = async (req, res) => {
 
         if (!user) {
             const { branch: parsedBranch, joiningYear } = parsePRN(prn);
-            const branch = roster?.branch || parsedBranch;
-            const doorNumber = roster?.doorNumber || null;
-            const fullName = roster?.name || prn;
+            const branch = roster?.branch || parsedBranch || "General";
+            const fullName = roster?.name || (isPictEmail ? prn : email.split("@")[0]);
             const rollNumber = roster?.rollNumber || null;
             const mobileNumber = roster?.studentMobile || null;
             const guardianPhone = roster?.parentMobile || "";
@@ -300,11 +301,14 @@ exports.verifyOTP = async (req, res) => {
             user = new Student({
                 email,
                 prn: roster?.prn || prn,
+                institution,
+                isHostelResident,
+                hostelAdmissionStatus,
                 branch,
                 joiningYear,
                 role: "STUDENT",
                 isVerified: true,
-                profileComplete: false,
+                profileComplete: !isHostelResident, // Non-residents do not require room registration
                 name: fullName,
                 fullName,
                 rollNumber,
@@ -330,6 +334,10 @@ exports.verifyOTP = async (req, res) => {
             }
         } else {
             user.isVerified = true;
+            user.institution = user.institution || institution;
+            user.isHostelResident = isHostelResident;
+            user.hostelAdmissionStatus = hostelAdmissionStatus;
+            if (doorNumber) user.doorNumber = doorNumber;
             await user.save();
             user = await Student.findById(user._id); // Refetch to ensure latest state
         }
@@ -340,7 +348,7 @@ exports.verifyOTP = async (req, res) => {
             await roster.save();
         }
 
-        const accessToken = generateTokens(res, user);
+        const accessToken = await generateTokens(res, user);
 
         res.json({
             message: "OTP verified successfully",
@@ -349,6 +357,9 @@ exports.verifyOTP = async (req, res) => {
                 id: user._id,
                 email: user.email,
                 prn: user.prn,
+                institution: user.institution || institution,
+                isHostelResident: Boolean(user.isHostelResident),
+                hostelAdmissionStatus: user.hostelAdmissionStatus || hostelAdmissionStatus,
                 branch: user.branch || null,
                 joiningYear: user.joiningYear || null,
                 role: user.role,

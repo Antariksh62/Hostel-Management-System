@@ -252,6 +252,53 @@ exports.getResidentById = async (req, res) => {
 
         const floorNum = student.doorNumber ? getFloorFromRoom(student.doorNumber) : null;
 
+        // Query roommates sharing the same room
+        let roommates = [];
+        if (student.doorNumber && isValidRoom(student.doorNumber)) {
+            roommates = await Student.find({
+                doorNumber: student.doorNumber,
+                _id: { $ne: student._id },
+                role: "STUDENT"
+            }).select("name fullName prn email rollNumber mobileNumber isHostelResident").lean();
+        }
+
+        // Query roster admission record
+        const StudentRoster = require("../models/StudentRoster");
+        const roster = await StudentRoster.findOne({
+            $or: [{ email: student.email }, { prn: student.prn }]
+        }).lean();
+
+        // Query recent complaints submitted by the student (strictly anti-ragging isolated)
+        const isAntiRaggingAuthorized = ["MAIN_ADMIN", "INCHARGE"].includes(req.user?.role) ||
+            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING");
+        const complaintFilter = { studentId: student._id };
+        if (!isAntiRaggingAuthorized) {
+            complaintFilter.isAntiRagging = { $ne: true };
+            complaintFilter.isConfidential = { $ne: true };
+            complaintFilter.category = { $nin: ["Anti-Ragging", "Anti Ragging", "Ragging"] };
+        }
+        const complaints = await Complaint.find(complaintFilter)
+            .select("title category priority status lifecycleState createdAt resolvedAt")
+            .sort({ createdAt: -1 })
+            .limit(10)
+            .lean();
+
+        // Elevated roles (MAIN_ADMIN, INCHARGE, HEADWARDEN) have direct unmasked contact access
+        const isElevated = ["MAIN_ADMIN", "INCHARGE", "HEADWARDEN"].includes(req.user?.role);
+        const mobileNumber = isElevated ? student.mobileNumber : null;
+        const guardianPhone = isElevated ? student.guardianPhone : null;
+        const emergencyPhone = isElevated ? student.emergencyPhone : null;
+
+        // Log sensitive audit access for elevated roles
+        if (isElevated) {
+            ResidentAuditLog.create({
+                action: "RESIDENT_PROFILE_VIEWED",
+                performedBy: { id: req.user.id, name: req.user.name, role: req.user.role },
+                target: { id: student._id, model: "Student", identifier: student.prn || student.email },
+                details: { studentName: student.name, doorNumber: student.doorNumber }
+            }).catch(() => {});
+        }
+
         res.json({
             id: student._id,
             name: student.fullName || student.name || "—",
@@ -268,6 +315,32 @@ exports.getResidentById = async (req, res) => {
             isAssigned: Boolean(student.doorNumber && isValidRoom(student.doorNumber)),
             profileComplete: Boolean(student.profileComplete),
 
+            // Operational student attributes
+            institution: student.institution || (student.email?.endsWith("@ms.pict.edu") ? "PICT" : "EXTERNAL"),
+            isHostelResident: Boolean(student.isHostelResident),
+            hostelAdmissionStatus: student.hostelAdmissionStatus || (student.isHostelResident ? "ACTIVE" : "NOT_ADMITTED"),
+            hostelName: "PICT Main Hostel",
+            accountStatus: student.isActive !== false ? "ACTIVE" : "DEACTIVATED",
+
+            // Admission & exit lifecycle dates
+            admissionDate: roster?.admissionDate || student.admissionDate || roster?.createdAt || student.createdAt,
+            departureDate: roster?.departureDate || student.departureDate || null,
+            rosterStatus: roster?.admissionStatus || (student.isHostelResident ? "ACTIVE" : "NOT_ADMITTED"),
+
+            // Roommates
+            roommates: roommates.map(rm => ({
+                id: rm._id,
+                name: rm.fullName || rm.name,
+                prn: rm.prn,
+                rollNumber: rm.rollNumber || "—",
+                email: rm.email
+            })),
+
+            // Direct contact access for elevated roles
+            mobileNumber,
+            guardianPhone,
+            emergencyPhone,
+
             // Masked contact information by default
             mobileNumberMasked: maskPhone(student.mobileNumber),
             guardianPhoneMasked: maskPhone(student.guardianPhone),
@@ -281,8 +354,9 @@ exports.getResidentById = async (req, res) => {
             emergencyName: student.emergencyName || "",
             emergencyRelationship: student.emergencyRelationship || "",
 
-            // Historical room assignments
+            // Historical room assignments & complaints
             roomHistory: student.roomHistory || [],
+            complaintHistory: complaints,
 
             createdAt: student.createdAt,
             updatedAt: student.updatedAt

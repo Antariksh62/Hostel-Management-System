@@ -536,7 +536,7 @@ async function getStaffPerformanceTable(userRole, filters = {}) {
 async function getStaffComplaintDrilldown(userRole, staffId, filters = {}) {
     const query = buildScopedQuery(userRole, filters);
 
-    if (staffId !== "UNATTRIBUTED") {
+    if (staffId && staffId !== "UNATTRIBUTED" && staffId !== "ALL") {
         query.$or = [
             { assignedTo: staffId },
             { "statusHistory.staffId": staffId },

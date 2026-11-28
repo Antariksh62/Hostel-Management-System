@@ -2,8 +2,8 @@ import React, { useContext } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from '@/components/ui/sonner';
-import { AuthContext } from './context/AuthContext';
-import { SocketProvider } from './context/SocketContext';
+import { AuthContext } from '@/context/AuthContext';
+import { SocketProvider } from '@/context/SocketContext';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -57,6 +57,9 @@ const PrivateRoute = ({ children, allowedRoles }) => {
     if (!user) return <Navigate to="/" />;
 
     if (allowedRoles && !allowedRoles.includes(user.role)) {
+        if (user.role === 'MAIN_ADMIN' && allowedRoles.some(r => ['HEADWARDEN', 'WARDEN', 'INCHARGE', 'STAFF', 'WIFI_INCHARGE'].includes(r))) {
+            return children;
+        }
         if (user.role === 'MAIN_ADMIN') return <Navigate to="/main-admin-dashboard" />;
         if (user.role === 'WIFI_INCHARGE') return <Navigate to="/wifi-dashboard" />;
         if (user.role === 'HEADWARDEN') return <Navigate to="/headwarden-dashboard" />;
@@ -77,6 +80,8 @@ const App = () => {
     const getDefaultRoute = () => {
         if (!user) return '/';
         if (user.role === 'MAIN_ADMIN') return '/main-admin-dashboard';
+        if (user.dashboardPermissions?.includes('SECURITY')) return '/security-dashboard';
+        if (user.dashboardPermissions?.includes('ANTI_RAGGING')) return '/anti-ragging-dashboard';
         if (user.role === 'WIFI_INCHARGE') return '/wifi-dashboard';
         if (user.role === 'HEADWARDEN') return '/headwarden-dashboard';
         if (user.role === 'INCHARGE') return '/incharge-dashboard';
@@ -98,6 +103,7 @@ const App = () => {
                         <Routes>
                         {/* Auth Entry */}
                         <Route path="/" element={user ? <Navigate to={getDefaultRoute()} /> : <Login />} />
+                        <Route path="/login" element={user ? <Navigate to={getDefaultRoute()} /> : <Login />} />
                         <Route path="/student-login" element={user ? <Navigate to={getDefaultRoute()} /> : <StudentLogin />} />
                         <Route path="/register" element={<Register />} />
                         

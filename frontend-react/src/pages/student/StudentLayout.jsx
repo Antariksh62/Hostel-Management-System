@@ -19,20 +19,25 @@ export default function StudentLayout() {
     }
   }, [i18n]);
 
-  const roomText = user?.doorNumber ? `${t("common.room", "Room")} ${user.doorNumber}` : t("common.residents", "Hostel Resident");
+  const isResident = user?.isHostelResident !== false;
+  const roomText = isResident
+    ? (user?.doorNumber ? `${t("common.room", "Room")} ${user.doorNumber}` : t("common.residents", "Hostel Resident"))
+    : "PICT Non-Resident Student";
+
+  const navItems = [
+    { to: "/student-dashboard", label: isResident ? t("nav.home", "Home") : "Safety Portal", icon: Home },
+    { to: "/student-dashboard/complaints", label: isResident ? t("nav.complaints", "Complaints") : "Incident Reports", icon: ClipboardList },
+    ...(isResident ? [{ to: "/student-dashboard/room", label: t("nav.my_room", "My room"), icon: DoorOpen }] : []),
+    { to: "/student-dashboard/profile", label: t("nav.profile", "Profile"), icon: User },
+  ];
 
   return (
     <AppShell
-      product={t("common.app_title", "Hostel Management")}
-      roleLabel={t("auth.student_tab", "Student")}
+      product={isResident ? t("common.app_title", "Hostel Management") : "PICT Safety & Anti-Ragging"}
+      roleLabel={isResident ? t("auth.student_tab", "Student") : "Day Scholar"}
       userName={user?.fullName || user?.name || "Student"}
       userSubtitle={roomText}
-      nav={[
-        { to: "/student-dashboard", label: t("nav.home", "Home"), icon: Home },
-        { to: "/student-dashboard/complaints", label: t("nav.complaints", "Complaints"), icon: ClipboardList },
-        { to: "/student-dashboard/room", label: t("nav.my_room", "My room"), icon: DoorOpen },
-        { to: "/student-dashboard/profile", label: t("nav.profile", "Profile"), icon: User },
-      ]}
+      nav={navItems}
       actions={
         <Button
           variant="ghost"

@@ -14,7 +14,7 @@ const {
     previewImportResidentsCSV,
     confirmImportResidentsCSV
 } = require("../controllers/residentController");
-const { authMiddleware, residentAdminMiddleware, headWardenOnlyMiddleware } = require("../middleware/auth");
+const { authMiddleware, residentAdminMiddleware, headWardenOnlyMiddleware, requirePermission } = require("../middleware/auth");
 
 // Base protection: Strictly exclusive to HEADWARDEN, WARDEN and INCHARGE roles
 router.use(authMiddleware, residentAdminMiddleware);
@@ -34,7 +34,7 @@ router.get("/", getResidents);
 router.get("/:id", getResidentById);
 router.post("/:id/reveal-contact", revealResidentContacts);
 router.patch("/:id/contacts", updateResidentContacts);
-router.patch("/:id/room", updateResidentRoom);
+router.patch("/:id/room", requirePermission("rooms:transfer"), updateResidentRoom);
 router.get("/:id/complaints", getResidentComplaints);
 
 module.exports = router;

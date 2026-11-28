@@ -99,12 +99,15 @@ export default function StudentProfile() {
   // Profile rows categorized by Locked vs Updatable
   const profileFields = [
     { label: "Full name", value: user.fullName || user.name || "—", updatable: false },
-    { label: "College email", value: user.email || "—", updatable: false },
-    { label: "PRN", value: user.prn || "—", updatable: false },
+    { label: "Institutional Affiliation", value: user.institution || (user.email?.endsWith("@ms.pict.edu") ? "PICT" : "External Institution"), updatable: false },
+    { label: "Hostel Residency", value: user.isHostelResident !== false ? "Current Hostel Resident" : "Off-Campus / Non-Resident", updatable: false },
+    { label: "Hostel Admission Status", value: user.hostelAdmissionStatus || (user.isHostelResident !== false ? "ACTIVE" : "NOT_ADMITTED"), updatable: false },
+    { label: "Email", value: user.email || "—", updatable: false },
+    { label: "PRN / Student ID", value: user.prn || "—", updatable: false },
     { label: "Joining year", value: user.joiningYear ? String(user.joiningYear) : "—", updatable: false },
     { label: "Academic year", value: user.year || "—", updatable: true },
     { label: "Registered mobile", value: user.mobileNumber || "Not registered", updatable: true, isMono: true },
-    { label: "Room number", value: user.doorNumber || "—", updatable: true },
+    { label: "Room number", value: user.isHostelResident !== false ? (user.doorNumber || "—") : "N/A (Off-Campus)", updatable: user.isHostelResident !== false },
     { label: "Roll number", value: user.rollNumber || "—", updatable: true },
     { label: "Division / Class", value: user.classDiv || "—", updatable: true },
     { label: "Branch", value: user.branch || "—", updatable: true },

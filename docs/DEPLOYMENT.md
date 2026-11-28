@@ -61,15 +61,24 @@ flowchart TD
 
 ## 2. Single-Instance Operational Assumptions & Concurrency
 
-The system is configured and tested under a single-instance Node.js architecture. The following architectural trade-offs exist in this mode:
+The system is configured and tested under a **strict single-instance Node.js architecture**. The following operational rules apply:
+
+> [!IMPORTANT]
+> **Enforce Single Instance in Production Orchestration:**
+> Container orchestrators (Docker Compose, Kubernetes, AWS ECS) must configure `replicas: 1` and disable horizontal autoscaling (HPA).
+> Running multiple instances without distributed coordination will cause duplicate background escalations, duplicate notifications, and partitioned Socket.IO room messaging.
 
 1. **In-Memory Submission Mutex:**
    - Rapid double-submission of identical complaints by the same resident is guarded by `inFlightSubmissions` (a JavaScript `Map` inside [`complaintController.js`](file:///D:/Desktop/Projects/Hostel-Management-System/backend/controllers/complaintController.js)).
    - This in-memory lock is thread-safe and non-blocking for a single Node.js process.
-2. **In-Memory Socket.IO Adapter:**
+2. **In-Memory Job Mutex:**
+   - The escalation evaluation worker utilizes an in-process boolean lock (`isEvaluating`). Overlapping evaluation ticks are rejected with `CONCURRENT_EXECUTION_BLOCKED`.
+3. **In-Memory Socket.IO Adapter:**
    - The Socket.IO server uses default in-memory room storage. Broadcasts reach all clients connected to this specific Node.js process.
-3. **Local Filesystem Media:**
+4. **Local Filesystem Media:**
    - Media attachments are written to `backend/uploads/` via Multer. Uploaded files must be mapped to a persistent volume (e.g. host directory mount or Kubernetes PVC) to prevent data loss across container redeployments.
+5. **MongoDB Replica Set Prerequisite for Transactions:**
+   - Multi-document atomic transactions between `Complaint`, `ComplaintEvent`, and `Incident` records require MongoDB deployed as a **Replica Set** (`rs.initiate()`) or MongoDB Atlas. On standalone single-node mongod instances, the backend gracefully falls back to sequential document writes.
 
 ---
 
@@ -121,7 +130,9 @@ flowchart TD
 ## 4. Environment Variables & Secret Hygiene
 
 - **Separation of Concerns:** Keep production `.env` files outside version control. Use `.env.example` templates as schemas.
-- **JWT Secret:** Must be a cryptographically strong 64-character hexadecimal string generated via `crypto.randomBytes(32).toString('hex')`.
+- **Distinct JWT Secrets:**
+  - `JWT_SECRET`: Used solely for short-lived access tokens (15-minute lifespan). Must be a cryptographically strong 64-character hexadecimal string.
+  - `JWT_REFRESH_SECRET`: Used solely for refresh tokens (7-day lifespan). Must be cryptographically generated and **strictly distinct from `JWT_SECRET`** to prevent token substitution attacks.
 - **CORS Allowed Origins:** Explicitly enumerate production web domains (e.g. `ALLOWED_ORIGINS=https://hostel.pict.edu`). Never use wildcards (`*`) with credentials enabled.
 
 ---
@@ -157,4 +168,20 @@ Hostel Hub operates with an **authoritative 77-room hostel inventory**:
 - Total: **77 rooms**, 2 students/room standard capacity (154 theoretical max residents).
 
 Room deletions are disabled with **HTTP 403 Forbidden** in production to prevent registry corruption.
+
+---
+
+## 7. Pre-Deployment Verification Checklist
+
+Before releasing Hostel Hub into a live collegiate pilot, execute this verification checklist:
+
+- [ ] **Node.js Runtime**: Node.js v20+ LTS installed.
+- [ ] **Express Version**: Express 5.2.1 verified with zero route registration or middleware errors.
+- [ ] **Replica Set**: MongoDB initialized as a Replica Set (`rs.status().ok === 1`) for multi-document ACID transactions.
+- [ ] **Secret Isolation**: `JWT_SECRET` and `JWT_REFRESH_SECRET` are distinct, cryptographically random 64-char strings.
+- [ ] **Single Instance Constraint**: Orchestration configured with `replicas: 1`; autoscaling disabled.
+- [ ] **Persistent Upload Disk**: `/backend/uploads/` mounted to persistent storage with write permissions.
+- [ ] **Reverse Proxy Timeouts**: Nginx configured with `proxy_read_timeout 300s` and WebSocket upgrade headers.
+- [ ] **77-Room Confirmation**: Floor inventory confirmed across Ground through 5th floor (77 rooms total).
+- [ ] **Disaster Recovery**: Automated daily backup cron configured with SHA-256 media validation.
 

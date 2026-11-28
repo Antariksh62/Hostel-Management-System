@@ -13,7 +13,7 @@ const INITIAL_DEPARTMENTS = [
         template: "PLUMBER",
         modules: ["assigned_work", "work_history", "spatial_map", "materials"],
         complaintCategories: ["Plumbing", "Tap broken", "Water leakage", "Water not coming"],
-        workloadPolicy: { maxActiveJobsPerEmployee: 10, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD" },
+        workloadPolicy: { maxActiveJobsPerEmployee: 10, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD", autoAssignIndividual: true },
         escalationPolicy: { ackDeadlineMinutes: 120, startDeadlineMinutes: 240, resolveDeadlineMinutes: 1440, reEscalationIntervalMinutes: 360 },
         isSystem: true
     },
@@ -24,7 +24,7 @@ const INITIAL_DEPARTMENTS = [
         template: "ELECTRICIAN",
         modules: ["assigned_work", "work_history", "spatial_map", "materials"],
         complaintCategories: ["Electrical", "Fan not working", "Socket damaged", "Switch broken"],
-        workloadPolicy: { maxActiveJobsPerEmployee: 10, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD" },
+        workloadPolicy: { maxActiveJobsPerEmployee: 10, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD", autoAssignIndividual: true },
         escalationPolicy: { ackDeadlineMinutes: 120, startDeadlineMinutes: 240, resolveDeadlineMinutes: 1440, reEscalationIntervalMinutes: 360 },
         isSystem: true
     },
@@ -35,7 +35,7 @@ const INITIAL_DEPARTMENTS = [
         template: "WORKSHOP",
         modules: ["assigned_work", "work_history", "spatial_map"],
         complaintCategories: ["Workshop", "Furniture", "Study table wobbling", "Bed frame broken", "Door hinge problem"],
-        workloadPolicy: { maxActiveJobsPerEmployee: 10, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD" },
+        workloadPolicy: { maxActiveJobsPerEmployee: 10, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD", autoAssignIndividual: true },
         escalationPolicy: { ackDeadlineMinutes: 180, startDeadlineMinutes: 360, resolveDeadlineMinutes: 2880, reEscalationIntervalMinutes: 720 },
         isSystem: true
     },
@@ -46,7 +46,7 @@ const INITIAL_DEPARTMENTS = [
         template: "CLEANING",
         modules: ["assigned_work", "work_history", "spatial_map"],
         complaintCategories: ["Cleaning", "Cleanliness", "Room cleaning", "Washroom cleaning"],
-        workloadPolicy: { maxActiveJobsPerEmployee: 15, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD" },
+        workloadPolicy: { maxActiveJobsPerEmployee: 15, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD", autoAssignIndividual: true },
         escalationPolicy: { ackDeadlineMinutes: 60, startDeadlineMinutes: 120, resolveDeadlineMinutes: 720, reEscalationIntervalMinutes: 240 },
         isSystem: true
     },
@@ -57,7 +57,7 @@ const INITIAL_DEPARTMENTS = [
         template: "WIFI",
         modules: ["assigned_work", "network_monitor", "router_map", "work_history"],
         complaintCategories: ["Wi-Fi", "Internet", "Wi-Fi not working"],
-        workloadPolicy: { maxActiveJobsPerEmployee: 20, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD" },
+        workloadPolicy: { maxActiveJobsPerEmployee: 20, weightPending: 1, weightOverdue: 2, balancingStrategy: "LEAST_ACTIVE_LOAD", autoAssignIndividual: true },
         escalationPolicy: { ackDeadlineMinutes: 60, startDeadlineMinutes: 120, resolveDeadlineMinutes: 720, reEscalationIntervalMinutes: 180 },
         isSystem: true
     },
@@ -68,7 +68,7 @@ const INITIAL_DEPARTMENTS = [
         template: "SECURITY",
         modules: ["incident_reporting", "assigned_incidents", "incident_history"],
         complaintCategories: ["Security", "Security incident"],
-        workloadPolicy: { maxActiveJobsPerEmployee: 5, weightPending: 1, weightOverdue: 3, balancingStrategy: "LEAST_ACTIVE_LOAD" },
+        workloadPolicy: { maxActiveJobsPerEmployee: 5, weightPending: 1, weightOverdue: 3, balancingStrategy: "LEAST_ACTIVE_LOAD", autoAssignIndividual: true },
         escalationPolicy: { ackDeadlineMinutes: 30, startDeadlineMinutes: 60, resolveDeadlineMinutes: 360, reEscalationIntervalMinutes: 60 },
         isSystem: true
     },
@@ -79,7 +79,7 @@ const INITIAL_DEPARTMENTS = [
         template: "ANTI_RAGGING",
         modules: ["confidential_cases", "investigation_workflow", "case_notes", "actions_taken"],
         complaintCategories: ["Anti-Ragging", "Ragging incident"],
-        workloadPolicy: { maxActiveJobsPerEmployee: 5, weightPending: 1, weightOverdue: 3, balancingStrategy: "LEAST_ACTIVE_LOAD" },
+        workloadPolicy: { maxActiveJobsPerEmployee: 5, weightPending: 1, weightOverdue: 3, balancingStrategy: "LEAST_ACTIVE_LOAD", autoAssignIndividual: true },
         escalationPolicy: { ackDeadlineMinutes: 15, startDeadlineMinutes: 30, resolveDeadlineMinutes: 1440, reEscalationIntervalMinutes: 120 },
         isSystem: true
     }
@@ -264,6 +264,113 @@ async function bootstrapDepartmentsAndTemplates() {
                 }
             }
             console.log("[BOOTSTRAP] ✅ Backfilled unlinked complaints.");
+        }
+
+        // 6. Ensure all departments in DB have autoAssignIndividual enabled
+        await Department.updateMany({}, { $set: { "workloadPolicy.autoAssignIndividual": true } });
+
+        // 7. Ensure default active staff accounts are seeded and assigned to standard departments
+        const staffSeeds = [
+            {
+                name: "Santosh Plumber",
+                email: "tech.plumber.537540@pict.edu",
+                role: "STAFF",
+                staffRole: "Plumber",
+                deptCode: "PLUMBING",
+                perms: ["PLUMBING"]
+            },
+            {
+                name: "Rajesh Electrician",
+                email: "electrician@pict.edu",
+                role: "STAFF",
+                staffRole: "Electrician",
+                deptCode: "ELECTRICAL",
+                perms: ["ELECTRICAL"]
+            },
+            {
+                name: "Mohan Carpenter",
+                email: "workshop.staff@pict.edu",
+                role: "STAFF",
+                staffRole: "Workshop Technician",
+                deptCode: "WORKSHOP",
+                perms: ["WORKSHOP"]
+            },
+            {
+                name: "Sunita Housekeeper",
+                email: "housekeeping.staff@pict.edu",
+                role: "STAFF",
+                staffRole: "Housekeeping Assistant",
+                deptCode: "CLEANING",
+                perms: ["CLEANING"]
+            },
+            {
+                name: "Havaldar Raghunath",
+                email: "security.guard.537540@pict.edu",
+                role: "STAFF",
+                staffRole: "Security Officer",
+                deptCode: "SECURITY",
+                perms: ["SECURITY"]
+            },
+            {
+                name: "Prof. Kulkarni (Anti-Ragging IO)",
+                email: "antiragging.prof.537540@pict.edu",
+                role: "STAFF",
+                staffRole: "Committee Member",
+                deptCode: "ANTI_RAGGING",
+                perms: ["ANTI_RAGGING"]
+            },
+            {
+                name: "Wi-Fi In-Charge",
+                email: "wifi@pict.edu",
+                role: "WIFI_INCHARGE",
+                staffRole: "Network Specialist",
+                deptCode: "WIFI",
+                perms: ["WIFI"]
+            }
+        ];
+
+        const defaultStaffPassword = await bcrypt.hash("StaffPass123!", 10);
+        for (const s of staffSeeds) {
+            const dept = deptMap[s.deptCode] || await Department.findOne({ code: s.deptCode });
+            const deptId = dept ? dept._id : null;
+            let existing = await User.findOne({ email: s.email });
+            if (!existing) {
+                const pwd = s.email === "wifi@pict.edu"
+                    ? await bcrypt.hash("Admin@123", 10)
+                    : (s.email.includes("security") ? await bcrypt.hash("SecurityPass123!", 10) : (s.email.includes("antiragging") ? await bcrypt.hash("AntiRaggingPass123!", 10) : defaultStaffPassword));
+                await User.create({
+                    name: s.name,
+                    email: s.email,
+                    password: pwd,
+                    role: s.role,
+                    staffRole: s.staffRole,
+                    departmentId: deptId,
+                    authorizedDepartments: deptId ? [deptId] : [],
+                    dashboardPermissions: s.perms,
+                    isActive: true,
+                    isAvailable: true
+                });
+                console.log(`[BOOTSTRAP] ✅ Seeded active staff: ${s.email} for ${s.deptCode}`);
+            } else {
+                let changed = false;
+                if (!existing.departmentId && deptId) {
+                    existing.departmentId = deptId;
+                    changed = true;
+                }
+                if (existing.isActive !== true) {
+                    existing.isActive = true;
+                    changed = true;
+                }
+                if (existing.isAvailable !== true) {
+                    existing.isAvailable = true;
+                    changed = true;
+                }
+                if (s.perms && (!existing.dashboardPermissions || existing.dashboardPermissions.length === 0)) {
+                    existing.dashboardPermissions = s.perms;
+                    changed = true;
+                }
+                if (changed) await existing.save();
+            }
         }
 
         console.log("[BOOTSTRAP] ✅ System departments, categories and templates successfully synchronized.");

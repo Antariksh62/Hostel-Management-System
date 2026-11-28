@@ -221,9 +221,17 @@ export default function ResidentDetailDrawer({
                     <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                       Verified Identity Record
                     </span>
-                    <Badge variant={resident?.profileComplete ? "default" : "secondary"}>
-                      {resident?.profileComplete ? "Profile Complete" : "Profile Incomplete"}
-                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={resident?.institution === "PICT" ? "default" : "secondary"}>
+                        {resident?.institution || "PICT"}
+                      </Badge>
+                      <Badge variant={resident?.hostelAdmissionStatus === "ACTIVE" ? "success" : "outline"}>
+                        {resident?.hostelAdmissionStatus || "Resident"}
+                      </Badge>
+                      <Badge variant={resident?.profileComplete ? "default" : "secondary"}>
+                        {resident?.profileComplete ? "Profile Complete" : "Incomplete"}
+                      </Badge>
+                    </div>
                   </div>
 
                   <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
@@ -260,6 +268,22 @@ export default function ResidentDetailDrawer({
                     <div>
                       <dt className="text-xs text-muted-foreground">Joining Year</dt>
                       <dd className="font-medium text-foreground mt-0.5">{resident?.joiningYear || "—"}</dd>
+                    </div>
+
+                    <div>
+                      <dt className="text-xs text-muted-foreground">Hostel & Admission</dt>
+                      <dd className="font-medium text-foreground mt-0.5">
+                        {resident?.hostelName || "PICT Main Hostel"} • {resident?.admissionDate ? new Date(resident.admissionDate).toLocaleDateString() : "—"}
+                      </dd>
+                    </div>
+
+                    <div>
+                      <dt className="text-xs text-muted-foreground">Account Status</dt>
+                      <dd className="font-medium text-foreground mt-0.5">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                          {resident?.accountStatus || "ACTIVE"}
+                        </span>
+                      </dd>
                     </div>
                   </dl>
                 </div>
@@ -310,6 +334,36 @@ export default function ResidentDetailDrawer({
                     Reassign Room
                   </Button>
                 </div>
+
+                {/* Roommates Section */}
+                {resident?.doorNumber && (
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Users className="size-3.5" />
+                      Room Occupancy & Roommates
+                    </h4>
+                    {(!resident?.roommates || resident.roommates.length === 0) ? (
+                      <div className="rounded-xl border border-dashed border-border/80 p-4 text-center text-xs text-muted-foreground">
+                        No roommates currently allocated to Room {resident.doorNumber} (Single occupant).
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                        {resident.roommates.map((rm) => (
+                          <div key={rm.id} className="flex items-center justify-between p-3.5 text-xs">
+                            <div>
+                              <p className="font-semibold text-foreground flex items-center gap-1.5">
+                                <User className="size-3.5 text-primary" />
+                                {rm.name}
+                              </p>
+                              <p className="text-muted-foreground mt-0.5">PRN: {rm.prn} • Roll: {rm.rollNumber}</p>
+                            </div>
+                            <span className="text-[11px] font-mono text-muted-foreground">{rm.email}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Room Movement History */}
                 <div className="space-y-3">

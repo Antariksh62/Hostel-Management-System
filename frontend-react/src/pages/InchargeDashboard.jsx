@@ -26,20 +26,25 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronRight,
   ClipboardList,
   Clock,
   DoorOpen,
   GraduationCap,
   Layers,
   Loader2,
+  RefreshCw,
   TrendingUp,
   UserCheck,
   Users,
   Wifi,
   Wrench,
 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import DepartmentDetailModal from '@/components/admin/DepartmentDetailModal';
 
 import { InvestigationProvider } from '@/components/hoidss/context';
 import { HeatmapBand } from '@/components/hoidss/heatmap';
@@ -49,7 +54,6 @@ import { OwnershipBand } from '@/components/hoidss/ownership';
 import { HostelSidebar, TopBar } from '@/components/hoidss/shell';
 import { SignalStrip } from '@/components/hoidss/signals';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { AuthContext } from '@/context/AuthContext';
 import { useSocket } from '@/context/SocketContext';
 import api from '@/services/api';
@@ -80,8 +84,31 @@ export default function InchargeDashboard() {
 
   // Active tab state: defaults to 'overview'
   const paramTab = searchParams.get('tab') || 'overview';
-  const validTabs = ['overview', 'complaints', 'residents', 'rooms', 'staff', 'admissions'];
+  const validTabs = ['overview', 'complaints', 'departments', 'residents', 'rooms', 'staff', 'admissions'];
   const activeTab = validTabs.includes(paramTab) ? (paramTab === 'rooms' ? 'residents' : paramTab) : 'overview';
+
+  // ── Operational Departments state ────────────────────────────────────────
+  const [selectedDept, setSelectedDept] = useState(null);
+  const [deptModalOpen, setDeptModalOpen] = useState(false);
+
+  const { data: operationalDepts, isLoading: deptsLoading, refetch: refetchDepts } = useQuery({
+    queryKey: ['incharge-operational-departments'],
+    queryFn: () =>
+      api.get('/admin/departments?operationalOnly=true').then((r) => {
+        const depts = Array.isArray(r.data) ? r.data : (r.data?.departments || []);
+        // Filter out Anti-Ragging unless user has explicit ANTI_RAGGING permission
+        const hasAntiRaggingAccess =
+          user?.dashboardPermissions?.includes('ANTI_RAGGING') ||
+          user?.permissions?.includes('ANTIRAGGING:VIEW') ||
+          user?.grantedPermissions?.includes('ANTIRAGGING:VIEW') ||
+          user?.role === 'MAIN_ADMIN';
+        return hasAntiRaggingAccess
+          ? depts
+          : depts.filter((d) => d.type !== 'ANTI_RAGGING' && !/anti.?ragging/i.test(d.name));
+      }),
+    staleTime: 60000,
+    enabled: activeTab === 'departments',
+  });
 
   const handleSelectTab = (tab, extraParams = {}) => {
     setSearchParams({ tab, ...extraParams });
@@ -183,6 +210,118 @@ export default function InchargeDashboard() {
           <TopBar activeTab={activeTab} onSelectTab={handleSelectTab} />
 
           <main className="mx-auto max-w-[1680px] px-4 pb-28 pt-6 sm:px-8 lg:px-12">
+            {/* 0. OPERATIONAL DEPARTMENTS — Institution-wide visibility (Anti-Ragging excluded) */}
+            {activeTab === 'departments' && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Operational Departments — Institution-wide Oversight</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => refetchDepts()}
+                      className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="size-3.5" />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('overview')}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
+                </div>
+
+                {deptsLoading ? (
+                  <div className="flex items-center justify-center p-16">
+                    <Loader2 className="size-7 text-primary animate-spin" />
+                    <span className="ml-3 text-sm text-muted-foreground">Loading departments…</span>
+                  </div>
+                ) : !operationalDepts?.length ? (
+                  <div className="rounded-2xl border border-dashed border-border bg-card p-12 text-center">
+                    <Building2 className="size-10 text-muted-foreground/40 mx-auto mb-3" />
+                    <p className="text-sm font-semibold text-muted-foreground">No operational departments found</p>
+                    <p className="text-xs text-muted-foreground/70 mt-1">
+                      Main Admin can create departments from the Admin dashboard.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {operationalDepts.map((dept) => {
+                      const openJobs = dept.stats?.openComplaints ?? dept.openComplaints ?? 0;
+                      const staffCount = dept.stats?.activeStaffCount ?? (dept.staff?.length || 0);
+                      const slaOk = dept.stats?.slaComplianceRate != null
+                        ? dept.stats.slaComplianceRate >= 80
+                        : null;
+
+                      return (
+                        <button
+                          key={dept._id}
+                          type="button"
+                          onClick={() => { setSelectedDept(dept); setDeptModalOpen(true); }}
+                          className="flex flex-col items-start rounded-2xl border border-border bg-card p-5 text-left hover:border-primary/40 hover:shadow-soft transition-all cursor-pointer group"
+                        >
+                          <div className="flex items-center justify-between w-full mb-3">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span className="p-2 rounded-xl bg-primary/10 text-primary group-hover:bg-primary group-hover:text-white transition-colors shrink-0">
+                                <Building2 className="size-4" />
+                              </span>
+                              <span className="font-bold text-sm truncate">{dept.name}</span>
+                            </span>
+                            {dept.isActive === false ? (
+                              <Badge variant="secondary" className="text-[10px] shrink-0">Inactive</Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px] text-emerald-600 border-emerald-200 bg-emerald-50 shrink-0">Active</Badge>
+                            )}
+                          </div>
+
+                          {dept.code && (
+                            <span className="text-[10px] font-mono text-muted-foreground mb-2 uppercase tracking-wider">{dept.code}</span>
+                          )}
+                          {dept.description && (
+                            <p className="text-xs text-muted-foreground mb-3 line-clamp-2">{dept.description}</p>
+                          )}
+
+                          <div className="flex items-center gap-4 text-xs text-muted-foreground mt-auto pt-2 border-t border-border w-full">
+                            <span className="flex items-center gap-1">
+                              <Users className="size-3.5" />
+                              {staffCount} staff
+                            </span>
+                            <span className={`flex items-center gap-1 font-semibold ${openJobs > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                              <ClipboardList className="size-3.5" />
+                              {openJobs} open
+                            </span>
+                            {slaOk != null && (
+                              <span className={`flex items-center gap-1 ml-auto ${slaOk ? 'text-emerald-600' : 'text-red-500'}`}>
+                                {slaOk ? <CheckCircle2 className="size-3.5" /> : <AlertTriangle className="size-3.5" />}
+                                {slaOk ? 'SLA OK' : 'SLA Breach'}
+                              </span>
+                            )}
+                            <ChevronRight className="size-3.5 ml-auto text-muted-foreground/50 group-hover:text-primary transition-colors" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Department Detail Modal */}
+                {selectedDept && (
+                  <DepartmentDetailModal
+                    open={deptModalOpen}
+                    onOpenChange={(v) => { setDeptModalOpen(v); if (!v) setSelectedDept(null); }}
+                    departmentId={selectedDept._id}
+                    readOnly={true}
+                  />
+                )}
+              </div>
+            )}
+
             {/* 1. COMPLAINTS & HOTSPOTS */}
             {activeTab === 'complaints' && (
               <div className="space-y-12">
@@ -292,7 +431,7 @@ export default function InchargeDashboard() {
                 <MorningBrief onSelectActivity={handleSelectActivity} />
 
                 {/* Operations Quick Action & Navigation Strip */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
                   <button
                     type="button"
                     onClick={() => handleSelectTab('complaints')}
@@ -306,6 +445,21 @@ export default function InchargeDashboard() {
                     </div>
                     <span className="text-xs font-bold text-foreground">Complaints & Hotspots</span>
                     <span className="text-[11px] text-muted-foreground mt-0.5">{pendingComplaints} pending review</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab('departments')}
+                    className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between w-full mb-3">
+                      <span className="p-2 rounded-xl bg-sky-500/10 text-sky-600 group-hover:bg-sky-600 group-hover:text-white transition-colors">
+                        <Building2 className="size-4.5" />
+                      </span>
+                      <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-sky-600">View →</span>
+                    </div>
+                    <span className="text-xs font-bold text-foreground">Departments</span>
+                    <span className="text-[11px] text-muted-foreground mt-0.5">Institution-wide oversight</span>
                   </button>
 
                   <button

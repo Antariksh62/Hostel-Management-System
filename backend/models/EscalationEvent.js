@@ -15,6 +15,8 @@ const EscalationEventSchema = new mongoose.Schema({
     triggerType: {
         type: String,
         enum: [
+            "UNRESOLVED_THRESHOLD",
+            "EMERGENCY_UNRESOLVED",
             "UNACKNOWLEDGED_DEADLINE",
             "UNSTARTED_DEADLINE",
             "IN_PROGRESS_OVERDUE",

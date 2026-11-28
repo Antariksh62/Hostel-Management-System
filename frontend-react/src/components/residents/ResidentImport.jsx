@@ -76,7 +76,7 @@ export default function ResidentImport() {
     if (!file) return;
 
     if (!file.name.endsWith(".csv")) {
-      toast.error("Please upload a valid .csv file");
+      toast.error("Unsupported file format. Note: PDF and scanned documents are not supported for automated ingestion. Please download the official CSV template and upload a valid .csv file.");
       return;
     }
 
@@ -210,6 +210,9 @@ export default function ResidentImport() {
             <p className="font-semibold text-sm text-foreground">Click to select or drop a resident CSV file</p>
             <p className="text-xs text-muted-foreground mt-1 max-w-md">
               Required 5 columns: <span className="font-mono text-foreground font-semibold">PRN, Branch, Room, Parent Contact Number, Student Contact Number</span>. All fields are mandatory.
+            </p>
+            <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-2">
+              Note: Scanned PDFs, paper documents, and images are not supported. Use the official CSV or Excel template.
             </p>
             <Button size="sm" className="mt-4 pointer-events-none" disabled={isParsing}>
               {isParsing ? <Loader2 className="size-4 mr-1.5 animate-spin" /> : <Upload className="size-4 mr-1.5" />}

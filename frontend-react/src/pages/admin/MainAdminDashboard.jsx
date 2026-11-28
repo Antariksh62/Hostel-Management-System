@@ -1,28 +1,152 @@
-import React, { useState, useEffect, useContext } from "react";
+/**
+ * MainAdminDashboard.jsx
+ *
+ * Route:    /main-admin-dashboard
+ * Role:     MAIN_ADMIN
+ *
+ * Central Operational Control Center for the Main System Administrator.
+ * Aligned with the HOIDSS design language and interaction architecture established
+ * by the Hostel Incharge Dashboard.
+ *
+ * Integrates:
+ *   - Shared HOIDSS Shell (HostelSidebar, TopBar with theme, search & notifications)
+ *   - Overview: Executive Brief, Quick Action Navigation, Signal Strip, Ownership Band
+ *   - 10 Approved Operational Categories (with drill-down CategoryDetailView)
+ *   - Authoritative 77-Room Spatial Heatmap, ComplaintsBand & Live Complaint Feed
+ *   - Dynamic Department & Staff Lifecycle Management (DepartmentDetailModal)
+ *   - Central User & Access Management (UserManagementView)
+ *   - Residents Directory, 77-Room Occupancy & Admissions (ResidentManagement, StudentAdmissionModule)
+ *   - Staff Oversight & Resolution Analytics (StaffPerformanceAnalytics)
+ *   - Campus Security Watch Incident Desk
+ *   - Protected Anti-Ragging Confidential Cell (AntiRaggingDetailModal)
+ *   - Immutable Administrative & Security Audit Logs (AuditLogsView)
+ */
+
+import React, { useState, useEffect, useContext, Suspense } from "react";
+import { useSearchParams, useNavigate } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ShieldAlert, Users, Layers, AlertTriangle, Activity, RefreshCw,
   Plus, ArrowRight, UserCheck, UserX, Clock, Phone, Building2,
   FileText, Search, Filter, CheckCircle2, ChevronRight, Lock, Eye,
-  Edit, KeyRound, ShieldCheck
+  Edit, KeyRound, ShieldCheck, Sparkles, ExternalLink, Wrench, Zap,
+  Hammer, Shield, ClipboardList, GraduationCap, Wifi, Loader2
 } from "lucide-react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { AppShell, PageHeader, EmptyState } from "@/components/hms/app-shell";
-import { StatCard } from "@/components/hms/stat-card";
+
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { AuthContext } from "@/context/AuthContext";
 import { useSocket } from "@/context/SocketContext";
 import api from "@/services/api";
 import { toast } from "sonner";
 
+// Shared HOIDSS Shell & Intelligence components
+import { InvestigationProvider } from "@/components/hoidss/context";
+import { HostelSidebar, TopBar, MAIN_ADMIN_NAV_ITEMS } from "@/components/hoidss/shell";
+import DepartmentComplaintAnalyticsChart from "@/components/admin/DepartmentComplaintAnalyticsChart";
+import { SignalStrip } from "@/components/hoidss/signals";
+import { HeatmapBand } from "@/components/hoidss/heatmap";
+import { ComplaintsBand } from "@/components/hoidss/complaints";
+import { OwnershipBand } from "@/components/hoidss/ownership";
+
+// Modals & submodules
+import DepartmentDetailModal from "@/components/admin/DepartmentDetailModal";
+import ComplaintDetailModal from "@/components/admin/ComplaintDetailModal";
+import AntiRaggingDetailModal from "@/components/admin/AntiRaggingDetailModal";
+import AuditLogsView from "@/components/admin/AuditLogsView";
+import SlaBadge from "@/components/admin/SlaBadge";
+import UserManagementView from "@/components/admin/UserManagementView";
+import CreateUserModal from "@/components/admin/CreateUserModal";
+import UserDetailModal from "@/components/admin/UserDetailModal";
+import CategoryDetailView from "@/components/admin/CategoryDetailView";
+
+// Lazy-loaded submodules shared with Incharge
+const ResidentManagement = React.lazy(() => import("@/pages/residents/ResidentManagement"));
+const StaffPerformanceAnalytics = React.lazy(() => import("@/components/analytics/StaffPerformanceAnalytics"));
+const StudentAdmissionModule = React.lazy(() => import("@/components/admissions/StudentAdmissionModule"));
+
+const OPERATIONAL_CATEGORY_ICONS = {
+  incharge: UserCheck,
+  headwarden: ShieldCheck,
+  warden: Building2,
+  students: Users,
+  plumbing: Wrench,
+  electrical: Zap,
+  workshop: Hammer,
+  cleaning: Sparkles,
+  security: Shield,
+  anti_ragging: Lock
+};
+
+function formatDeptName(dept) {
+  if (!dept) return "General";
+  let name = typeof dept === "string" ? dept : dept.name || "";
+  if (name && name === name.toUpperCase() && name.length > 3) {
+    return name.charAt(0) + name.slice(1).toLowerCase();
+  }
+  return name;
+}
+
+function isSyntheticDept(dept) {
+  if (!dept) return false;
+  if (dept.isSynthetic === true) return true;
+  const code = (dept.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "_");
+  const name = (dept.name || "").toUpperCase();
+  return code.startsWith("QA_") ||
+    code.startsWith("DEPT_") ||
+    code.startsWith("TEST_") ||
+    code.startsWith("HVAC_") ||
+    code.startsWith("ELEVATOR_") ||
+    code.startsWith("WOOD_") ||
+    code.startsWith("LIFT_") ||
+    name.startsWith("AUTOMATED QA") ||
+    name.includes("QA DEPT") ||
+    name.startsWith("SPECIALIZED") ||
+    name.startsWith("ELEVATOR &") ||
+    name.startsWith("HVAC") ||
+    name.startsWith("SPECIAL LIFT") ||
+    name.startsWith("CARPENTRY & WOODWORK") ||
+    name.includes("HVAC CELL") ||
+    name.includes("TEST") ||
+    code === "UNCONFIGURED_DEPT";
+}
+
+function LoadingFallback({ message = "Loading module..." }) {
+  return (
+    <div className="flex flex-col items-center justify-center p-16 space-y-3">
+      <Loader2 className="size-8 text-primary animate-spin" />
+      <p className="text-sm font-medium text-muted-foreground">{message}</p>
+    </div>
+  );
+}
+
 export default function MainAdminDashboard() {
   const { user, logout } = useContext(AuthContext);
   const queryClient = useQueryClient();
   const { socket } = useSocket();
-  const [activeTab, setActiveTab] = useState("overview");
+  const navigate = useNavigate();
+  const [collapsed, setCollapsed] = useState(false);
+
+  // Tab navigation state
+  const [searchParams, setSearchParams] = useSearchParams();
+  const paramTab = searchParams.get("tab") || "overview";
+  const [activeTab, setActiveTab] = useState(paramTab);
+  const [selectedCategoryKey, setSelectedCategoryKey] = useState(null);
+
+  useEffect(() => {
+    if (paramTab && paramTab !== activeTab) {
+      setActiveTab(paramTab);
+    }
+  }, [paramTab]);
+
+  const handleSelectTab = (tab, extraParams = {}) => {
+    setSearchParams({ tab, ...extraParams });
+    setActiveTab(tab);
+    setSelectedCategoryKey(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   // Filter states
   const [deptFilter, setDeptFilter] = useState("all");
@@ -30,6 +154,16 @@ export default function MainAdminDashboard() {
   const [searchQuery, setSearchQuery] = useState("");
 
   // Modal states
+  const [selectedDeptId, setSelectedDeptId] = useState(null);
+  const [showDeptDetailModal, setShowDeptDetailModal] = useState(false);
+  const [selectedComplaintId, setSelectedComplaintId] = useState(null);
+  const [showComplaintDetailModal, setShowComplaintDetailModal] = useState(false);
+  const [selectedCaseId, setSelectedCaseId] = useState(null);
+  const [showAntiRaggingDetailModal, setShowAntiRaggingDetailModal] = useState(false);
+  const [selectedManageUserId, setSelectedManageUserId] = useState(null);
+  const [showUserDetailModal, setShowUserDetailModal] = useState(false);
+  const [showCreateUserModal, setShowCreateUserModal] = useState(false);
+
   const [showCreateDept, setShowCreateDept] = useState(false);
   const [showEditDept, setShowEditDept] = useState(false);
   const [showCreateStaff, setShowCreateStaff] = useState(false);
@@ -38,15 +172,29 @@ export default function MainAdminDashboard() {
   const [showCreateCategory, setShowCreateCategory] = useState(false);
   const [showCreateInstance, setShowCreateInstance] = useState(false);
   const [showTransferWork, setShowTransferWork] = useState(false);
-  const [showPermConfirm, setShowPermConfirm] = useState(false);
-  const [selectedStaffForPerm, setSelectedStaffForPerm] = useState(null);
-  const [pendingPerms, setPendingPerms] = useState([]);
   const [showTimelineModal, setShowTimelineModal] = useState(false);
   const [timelineEvents, setTimelineEvents] = useState([]);
   const [selectedComplaintTitle, setSelectedComplaintTitle] = useState("");
 
   // Form states
-  const [deptForm, setDeptForm] = useState({ name: "", code: "", description: "", template: "GENERAL_STAFF", complaintCategories: "" });
+  const DEFAULT_DEPT_FORM = {
+    name: "",
+    code: "",
+    description: "",
+    template: "GENERAL_STAFF",
+    complaintCategories: "",
+    permissions: {
+      viewDept: true,
+      viewComplaints: true,
+      createComplaints: true,
+      assignStaff: true,
+      manageStaff: true,
+      slaConfig: true,
+      viewReports: true,
+      exportLogs: false
+    }
+  };
+  const [deptForm, setDeptForm] = useState(DEFAULT_DEPT_FORM);
   const [editDeptForm, setEditDeptForm] = useState({ id: "", name: "", description: "", supervisor: "", complaintCategories: "", isActive: true });
   const [staffForm, setStaffForm] = useState({
     name: "",
@@ -109,11 +257,6 @@ export default function MainAdminDashboard() {
     },
   });
 
-  const { data: auditLogs = [], isLoading: logsLoading } = useQuery({
-    queryKey: ["admin-audit-logs"],
-    queryFn: () => api.get("/admin/audit-logs?limit=50").then((r) => r.data?.logs || []),
-  });
-
   const { data: securityIncidents = [] } = useQuery({
     queryKey: ["admin-security"],
     queryFn: () => api.get("/security/incidents?limit=20").then((r) => r.data?.incidents || []).catch(() => []),
@@ -124,9 +267,9 @@ export default function MainAdminDashboard() {
     queryFn: () => api.get("/anti-ragging/cases?limit=20").then((r) => r.data?.cases || []).catch(() => []),
   });
 
-  const { data: overviewStats, isLoading: overviewLoading } = useQuery({
-    queryKey: ["admin-overview-stats"],
-    queryFn: () => api.get("/admin/overview/stats").then((r) => r.data || null).catch(() => null),
+  const { data: operationalCategories = [], isLoading: categoriesLoading, refetch: refetchCategories } = useQuery({
+    queryKey: ["admin-operational-categories"],
+    queryFn: () => api.get("/admin/operational-categories").then((r) => r.data?.categories || []),
   });
 
   // Socket updates
@@ -136,6 +279,8 @@ export default function MainAdminDashboard() {
       queryClient.invalidateQueries({ queryKey: ["admin-feed"] });
       queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
       queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["category-detail"] });
     };
 
     socket.on("complaint:created", refreshAll);
@@ -155,9 +300,9 @@ export default function MainAdminDashboard() {
     onSuccess: () => {
       toast.success("Department created successfully");
       setShowCreateDept(false);
-      setDeptForm({ name: "", code: "", description: "", template: "GENERAL_STAFF", complaintCategories: "" });
+      setDeptForm(DEFAULT_DEPT_FORM);
       queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-overview-stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -168,7 +313,7 @@ export default function MainAdminDashboard() {
       toast.success("Department updated successfully");
       setShowEditDept(false);
       queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-overview-stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -191,7 +336,7 @@ export default function MainAdminDashboard() {
         dashboardPermissions: []
       });
       queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-overview-stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -202,7 +347,6 @@ export default function MainAdminDashboard() {
       toast.success("Staff account updated successfully");
       setShowEditStaff(false);
       queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-overview-stats"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -213,37 +357,6 @@ export default function MainAdminDashboard() {
       toast.success("Password reset successfully");
       setShowResetPassword(false);
       setResetPasswordForm({ id: "", name: "", newPassword: "" });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
-
-  const toggleAvailabilityMutation = useMutation({
-    mutationFn: ({ id, isAvailable, reason }) => api.patch(`/admin/staff/${id}/availability`, { isAvailable, availabilityReason: reason }),
-    onSuccess: () => {
-      toast.success("Staff availability updated");
-      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
-
-  const toggleActiveMutation = useMutation({
-    mutationFn: ({ id, active, reason }) =>
-      active ? api.post(`/admin/staff/${id}/restore`) : api.post(`/admin/staff/${id}/deactivate`, { reason: reason || "Administrative action" }),
-    onSuccess: () => {
-      toast.success("Staff status updated");
-      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
-
-  const transferWorkMutation = useMutation({
-    mutationFn: (data) => api.post("/admin/staff/transfer-work", data),
-    onSuccess: (res) => {
-      toast.success(`Successfully transferred ${res.data?.transferredCount || 0} open jobs.`);
-      setShowTransferWork(false);
-      setTransferForm({ fromStaffId: "", toStaffId: "", reason: "" });
-      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-feed"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -278,28 +391,6 @@ export default function MainAdminDashboard() {
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
 
-  const updateExportMutation = useMutation({
-    mutationFn: ({ id, exportPermissions }) => api.patch(`/admin/staff/${id}/export-permissions`, { exportPermissions }),
-    onSuccess: () => {
-      toast.success("Export permissions updated");
-      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
-
-  const updatePermissionsMutation = useMutation({
-    mutationFn: ({ id, dashboardPermissions, confirmedMultipleAccess }) =>
-      api.post(`/admin/staff/${id}/permissions`, { dashboardPermissions, confirmedMultipleAccess }),
-    onSuccess: () => {
-      toast.success("Permissions updated successfully");
-      setShowPermConfirm(false);
-      setSelectedStaffForPerm(null);
-      setPendingPerms([]);
-      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
-
   const handleOpenTimeline = async (complaintId, title) => {
     try {
       setSelectedComplaintTitle(title);
@@ -311,873 +402,998 @@ export default function MainAdminDashboard() {
     }
   };
 
+  const handleSelectActivity = (filter) => {
+    if (filter?.recent24h) {
+      handleSelectTab("monitoring", { status: "all", time: "today" });
+    } else if (filter?.status === "Resolved" || filter?.thisMonth) {
+      handleSelectTab("monitoring", { status: "Resolved", time: "this_month" });
+    } else if (filter?.overdue) {
+      handleSelectTab("monitoring", { status: "Overdue" });
+    } else if (filter?.category) {
+      handleSelectTab("monitoring", { category: filter.category });
+    } else if (filter?.status) {
+      handleSelectTab("monitoring", { status: filter.status });
+    } else {
+      handleSelectTab("monitoring");
+    }
+  };
+
   // Metrics
   const departments = deptData || [];
   const complaints = monitoringData?.complaints || [];
   const totalComplaints = monitoringData?.total || 0;
   const pendingCount = complaints.filter(c => c.status === "Pending").length;
   const inProgressCount = complaints.filter(c => c.status === "In Progress").length;
-  const resolvedCount = complaints.filter(c => c.status === "Resolved").length;
-  const escalatedCount = complaints.filter(c => (c.escalationLevel || 0) > 0).length;
+  const activeStaffCount = staffList.filter(s => s.isActive).length;
+
+  const getAdminTabTitle = (tab) => {
+    if (selectedCategoryKey) {
+      const cat = operationalCategories.find(c => c.key === selectedCategoryKey);
+      return cat ? `${cat.title} Operations & Overview` : "Category Operations";
+    }
+    switch (tab) {
+      case "departments":
+        return "Department Catalog & Staff Lifecycle Management";
+      case "monitoring":
+      case "complaints":
+        return "Live Complaints Feed & Spatial Hotspots";
+      case "users":
+        return "User & Administrative Access Management";
+      case "residents":
+        return "Residents Directory & 77-Room Occupancy";
+      case "staff":
+        return "Staff Workload Oversight & Attribution";
+      case "security":
+        return "Campus Security Incident Desk";
+      case "antiragging":
+        return "Strictly Confidential Anti-Ragging Vault";
+      case "audit":
+        return "Administrative & Security Audit Logs";
+      case "overview":
+      default:
+        return "Central Operational Control Center";
+    }
+  };
 
   return (
-    <AppShell
-      product="Hostel Management System"
-      roleLabel="Main System Administrator"
-      userName={user?.name || "Main Admin"}
-      userSubtitle="Central Operational Control"
-      nav={[
-        { to: "/main-admin-dashboard", label: "Control Center", icon: Building2 },
-      ]}
-      actions={
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => triggerEscalationMutation.mutate()}
-            disabled={triggerEscalationMutation.isPending}
-            className="cursor-pointer"
-          >
-            <Clock className="w-4 h-4 mr-1.5" />
-            Check SLA Escalations
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={logout}
-            className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 cursor-pointer"
-          >
-            Sign Out
-          </Button>
-        </div>
-      }
-    >
-      <div className="max-w-7xl mx-auto space-y-6">
-        <PageHeader
-          title="Central Operational Control Center"
-          description="Supreme administrative management across all hostel departments, employee allocation, escalation policies, and operational audit."
+    <InvestigationProvider>
+      <div className="flex min-h-screen w-full bg-canvas text-foreground">
+        <HostelSidebar
+          collapsed={collapsed}
+          onToggle={() => setCollapsed((c) => !c)}
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          navItems={MAIN_ADMIN_NAV_ITEMS}
+          brandTitle="HMS CENTRAL"
+          brandSubtitle="Supreme Administration"
+          sectionEyebrow="Administrative Control"
+          roleTitle="Main System Administrator"
         />
 
-        {/* Global Metric Strips */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <StatCard title="Total Complaints" value={totalComplaints} />
-          <StatCard title="Active Departments" value={departments.length} />
-          <StatCard title="Active Staff" value={staffList.filter(s => s.isActive).length} />
-          <StatCard title="Pending Assignment" value={pendingCount} />
-          <StatCard title="In Progress" value={inProgressCount} />
-          <StatCard
-            title="SLA Escalated"
-            value={escalatedCount}
-            variant={escalatedCount > 0 ? "critical" : "default"}
+        <div className="min-w-0 flex-1">
+          <TopBar
+            activeTab={activeTab}
+            onSelectTab={handleSelectTab}
+            navItems={MAIN_ADMIN_NAV_ITEMS}
+            getTabTitle={getAdminTabTitle}
+            brandTitle="HMS CENTRAL"
+            brandSubtitle="Supreme Administration"
+            sectionEyebrow="Administrative Control"
+            roleTitle="Main System Administrator"
+            extraActions={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => triggerEscalationMutation.mutate()}
+                disabled={triggerEscalationMutation.isPending}
+                className="hidden md:inline-flex items-center gap-1.5 text-xs rounded-xl h-9 border-border bg-surface hover:bg-muted cursor-pointer shrink-0"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">Check SLA Escalations</span>
+                <span className="xl:hidden">SLA Check</span>
+              </Button>
+            }
           />
-        </div>
 
-        {/* Navigation Tabs */}
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex flex-wrap h-auto gap-1">
-            <TabsTrigger value="overview" className="rounded-lg text-xs font-semibold cursor-pointer">Overview</TabsTrigger>
-            <TabsTrigger value="monitoring" className="rounded-lg text-xs font-semibold cursor-pointer">Live Complaint Feed ({totalComplaints})</TabsTrigger>
-            <TabsTrigger value="departments" className="rounded-lg text-xs font-semibold cursor-pointer">Departments ({departments.length})</TabsTrigger>
-            <TabsTrigger value="staff" className="rounded-lg text-xs font-semibold cursor-pointer">Staff & Permissions ({staffList.length})</TabsTrigger>
-            <TabsTrigger value="security" className="rounded-lg text-xs font-semibold cursor-pointer">Security ({securityIncidents.length})</TabsTrigger>
-            <TabsTrigger value="antiragging" className="rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-red-500" />
-              Anti-Ragging ({antiRaggingCases.length})
-            </TabsTrigger>
-            <TabsTrigger value="audit" className="rounded-lg text-xs font-semibold cursor-pointer">Audit Logs</TabsTrigger>
-          </TabsList>
-
-          {/* TAB 1: OVERVIEW */}
-          <TabsContent value="overview" className="space-y-6 mt-4">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Department Overview Cards */}
-              <div className="lg:col-span-2 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Building2 className="w-5 h-5 text-blue-600" />
-                    Operational Departments Status
-                  </h3>
-                  <Button size="sm" onClick={() => setShowCreateDept(true)} className="cursor-pointer">
-                    <Plus className="w-4 h-4 mr-1.5" />
-                    New Department
-                  </Button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {departments.map((d) => (
-                    <div key={d._id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-900 dark:text-white">{d.name}</span>
-                          <Badge variant="outline" className="text-[10px] uppercase font-mono">{d.code}</Badge>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-1 line-clamp-2">{d.description}</p>
-                      </div>
-                      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <span className="text-slate-600 dark:text-slate-400">
-                          <strong>{d.employeeCount || 0}</strong> staff active
-                        </span>
-                        <span className={d.openJobsCount > 0 ? "text-amber-600 font-semibold" : "text-emerald-600 font-semibold"}>
-                          <strong>{d.openJobsCount || 0}</strong> open jobs
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Quick Actions & Recent Security / Anti-Ragging */}
-              <div className="space-y-4">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <ShieldAlert className="w-5 h-5 text-red-600" />
-                  Protected Modules Summary
-                </h3>
-
-                <div className="p-4 rounded-xl border border-red-200 dark:border-red-950/40 bg-red-50/50 dark:bg-red-950/10 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-red-900 dark:text-red-400 uppercase tracking-wider flex items-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5" />
-                      Anti-Ragging Confidential Cell
-                    </span>
-                    <Badge variant="destructive" className="text-xs">{antiRaggingCases.length} Cases</Badge>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Confidential case records with direct investigation logs, hearing hearings, and administrative sanctions.
-                  </p>
-                  <Button variant="outline" size="sm" onClick={() => setActiveTab("antiragging")} className="w-full text-xs font-medium cursor-pointer">
-                    Open Anti-Ragging Vault
-                  </Button>
-                </div>
-
-                <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-950/40 bg-blue-50/50 dark:bg-blue-950/10 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-blue-900 dark:text-blue-400 uppercase tracking-wider">
-                      Campus Security Watch
-                    </span>
-                    <Badge variant="outline" className="text-xs font-semibold">{securityIncidents.length} Alerts</Badge>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Real-time safety patrols, checkpoint unauthorized access, and perimeter incident logging.
-                  </p>
-                  <Button variant="outline" size="sm" onClick={() => setActiveTab("security")} className="w-full text-xs font-medium cursor-pointer">
-                    View Security Desk
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            {/* Department Breakdown Overview Table */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-blue-600" />
-                    Department Workload & SLA Breakdown
-                  </h4>
-                  <p className="text-xs text-slate-500">Live tally of active, in-progress, resolved, and overdue complaints by operational department.</p>
-                </div>
-                <Button size="sm" variant="outline" onClick={() => queryClient.invalidateQueries({ queryKey: ["admin-overview-stats"] })} className="cursor-pointer h-8 text-xs">
-                  <RefreshCw className="w-3.5 h-3.5 mr-1" />
-                  Refresh
-                </Button>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="p-3">Department</th>
-                      <th className="p-3">Code</th>
-                      <th className="p-3 text-center">Pending</th>
-                      <th className="p-3 text-center">In Progress</th>
-                      <th className="p-3 text-center">Resolved</th>
-                      <th className="p-3 text-center">Overdue</th>
-                      <th className="p-3 text-right">Total Assigned</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {(overviewStats?.departmentBreakdown || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={7} className="p-6 text-center text-slate-400">
-                          No department metrics recorded.
-                        </td>
-                      </tr>
-                    ) : (
-                      overviewStats.departmentBreakdown.map((row) => (
-                        <tr key={row.departmentId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                          <td className="p-3 font-semibold text-slate-900 dark:text-white">{row.name}</td>
-                          <td className="p-3 font-mono text-[11px] text-slate-500">{row.code}</td>
-                          <td className="p-3 text-center">
-                            <span className={row.pending > 0 ? "font-bold text-amber-600" : "text-slate-400"}>
-                              {row.pending}
-                            </span>
-                          </td>
-                          <td className="p-3 text-center">
-                            <span className={row.inProgress > 0 ? "font-bold text-blue-600" : "text-slate-400"}>
-                              {row.inProgress}
-                            </span>
-                          </td>
-                          <td className="p-3 text-center">
-                            <span className="font-semibold text-emerald-600">{row.resolved}</span>
-                          </td>
-                          <td className="p-3 text-center">
-                            {row.overdue > 0 ? (
-                              <Badge variant="destructive" className="text-[10px] font-bold">
-                                {row.overdue}
-                              </Badge>
-                            ) : (
-                              <span className="text-slate-400">0</span>
-                            )}
-                          </td>
-                          <td className="p-3 text-right font-bold text-slate-900 dark:text-white">
-                            {row.total}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Staff Workloads Overview Table */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Users className="w-4 h-4 text-emerald-600" />
-                    Staff Capacity & Workload Balance
-                  </h4>
-                  <p className="text-xs text-slate-500">Active assigned jobs and historical completions per staff member.</p>
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="p-3">Staff Member</th>
-                      <th className="p-3">Department</th>
-                      <th className="p-3">Designation</th>
-                      <th className="p-3 text-center">Active Workload</th>
-                      <th className="p-3 text-center">Completed Work</th>
-                      <th className="p-3 text-right">Account Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {(overviewStats?.staffWorkloads || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="p-6 text-center text-slate-400">
-                          No staff data available.
-                        </td>
-                      </tr>
-                    ) : (
-                      overviewStats.staffWorkloads.map((s) => (
-                        <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                          <td className="p-3 font-medium text-slate-900 dark:text-white">
-                            <div className="flex items-center gap-1.5">
-                              <span>{s.name}</span>
-                              {s.isSupervisor && (
-                                <Badge variant="outline" className="text-[9px] bg-purple-50 text-purple-700 border-purple-200">
-                                  Supervisor
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-mono">{s.email}</div>
-                          </td>
-                          <td className="p-3">{s.department || "General"}</td>
-                          <td className="p-3 text-slate-600 dark:text-slate-400">{s.designation || "Staff"}</td>
-                          <td className="p-3 text-center">
-                            <Badge variant={s.activeJobs > 3 ? "critical" : s.activeJobs > 0 ? "warning" : "secondary"}>
-                              {s.activeJobs} jobs
-                            </Badge>
-                          </td>
-                          <td className="p-3 text-center font-semibold text-emerald-600">
-                            {s.resolvedJobs} completed
-                          </td>
-                          <td className="p-3 text-right">
-                            <Badge variant={s.isActive ? "success" : "secondary"}>
-                              {s.isActive ? "Active" : "Deactivated"}
-                            </Badge>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </TabsContent>
-
-          {/* TAB 2: LIVE GLOBAL COMPLAINT FEED */}
-          <TabsContent value="monitoring" className="space-y-4 mt-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative w-64">
-                  <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-                  <Input
-                    placeholder="Search complaint or room..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-9 h-9 text-xs"
+          <main className="mx-auto max-w-[1680px] px-4 pb-28 pt-6 sm:px-8 lg:px-12">
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 1: OVERVIEW (CONTROL CENTER)
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "overview" && (
+              <div className="space-y-12">
+                {selectedCategoryKey ? (
+                  <CategoryDetailView
+                    categoryKey={selectedCategoryKey}
+                    onBack={() => setSelectedCategoryKey(null)}
+                    onComplaintClick={(complaintId) => {
+                      setSelectedComplaintId(complaintId);
+                      setShowComplaintDetailModal(true);
+                    }}
+                    onManageDepartment={(deptId) => {
+                      setSelectedDeptId(deptId);
+                      setShowDeptDetailModal(true);
+                    }}
+                    onUserClick={(userId) => {
+                      setSelectedManageUserId(userId);
+                      setShowUserDetailModal(true);
+                    }}
                   />
-                </div>
-                <select
-                  value={deptFilter}
-                  onChange={(e) => setDeptFilter(e.target.value)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
-                >
-                  <option value="all">All Departments</option>
-                  {departments.map(d => (
-                    <option key={d._id} value={d.code}>{d.name}</option>
-                  ))}
-                </select>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
-                >
-                  <option value="all">All Statuses</option>
-                  <option value="Pending">Pending</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Resolved">Resolved</option>
-                  <option value="Reopened">Reopened</option>
-                </select>
-              </div>
-              <Button size="sm" variant="outline" onClick={() => queryClient.invalidateQueries({ queryKey: ["admin-feed"] })} className="cursor-pointer">
-                <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                Refresh Feed
-              </Button>
-            </div>
+                ) : (
+                  <>
+                    {/* Live Department-Wise Complaint Analytics (Screenshot 1) */}
+                    <DepartmentComplaintAnalyticsChart
+                      onSelectDepartment={(deptCode, fullName) => {
+                        const targetDept = departments.find(d => d.code === deptCode || d.name === fullName);
+                        if (targetDept) {
+                          setSelectedDeptId(targetDept._id);
+                          setShowDeptDetailModal(true);
+                        } else {
+                          handleSelectTab("departments");
+                        }
+                      }}
+                    />
 
-            {/* Complaints Table */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="p-3">Complaint</th>
-                      <th className="p-3">Department</th>
-                      <th className="p-3">Room</th>
-                      <th className="p-3">Resident</th>
-                      <th className="p-3">Assigned Staff</th>
-                      <th className="p-3">Status</th>
-                      <th className="p-3">SLA / Escalation</th>
-                      <th className="p-3 text-right">Timeline</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {complaints.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="p-8 text-center text-slate-400">
-                          No complaints match the current filter.
-                        </td>
-                      </tr>
-                    ) : (
-                      complaints.map((c) => (
-                        <tr key={c._id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                          <td className="p-3 font-medium text-slate-900 dark:text-white max-w-xs truncate">
-                            {c.title}
-                          </td>
-                          <td className="p-3">
-                            <Badge variant="outline" className="font-mono text-[10px]">
-                              {c.departmentId?.name || c.category || "General"}
-                            </Badge>
-                          </td>
-                          <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">
-                            {c.doorNumber || "General"}
-                          </td>
-                          <td className="p-3 text-slate-600 dark:text-slate-400">
-                            {c.studentId?.name || "Student"}
-                          </td>
-                          <td className="p-3">
-                            {c.assignedTo ? (
-                              <span className="font-medium text-slate-800 dark:text-slate-200">
-                                {c.assignedTo.name}
-                              </span>
-                            ) : (
-                              <span className="text-amber-600 font-semibold italic">Unassigned Exception</span>
-                            )}
-                          </td>
-                          <td className="p-3">
-                            <Badge variant={c.status === "Resolved" ? "success" : c.status === "In Progress" ? "warning" : "default"}>
-                              {c.status}
-                            </Badge>
-                          </td>
-                          <td className="p-3">
-                            {(c.escalationLevel || 0) > 0 ? (
-                              <Badge variant="destructive" className="font-semibold text-[10px]">
-                                Level {c.escalationLevel} Escalated
-                              </Badge>
-                            ) : (
-                              <span className="text-slate-400 text-[11px]">Normal SLA</span>
-                            )}
-                          </td>
-                          <td className="p-3 text-right">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleOpenTimeline(c._id, c.title)}
-                              className="text-xs text-blue-600 hover:text-blue-700 cursor-pointer h-7 px-2"
-                            >
-                              <Clock className="w-3.5 h-3.5 mr-1" />
-                              Events
-                            </Button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </TabsContent>
+                    {/* Operations Quick Action & Navigation Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-4">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab("monitoring")}
+                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between w-full mb-3">
+                          <span className="p-2 rounded-xl bg-amber-500/10 text-amber-600 group-hover:bg-amber-600 group-hover:text-white transition-colors">
+                            <ClipboardList className="size-4.5" />
+                          </span>
+                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-amber-600">Open →</span>
+                        </div>
+                        <span className="text-xs font-bold text-foreground">Complaints Feed</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">{totalComplaints} total records</span>
+                      </button>
 
-          {/* TAB 3: DEPARTMENTS */}
-          <TabsContent value="departments" className="space-y-4 mt-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Department Catalog & Configuration</h3>
-                <p className="text-xs text-slate-500">Configure workload balancing strategies and automated escalation thresholds per department.</p>
-              </div>
-              <Button size="sm" onClick={() => setShowCreateDept(true)} className="cursor-pointer">
-                <Plus className="w-4 h-4 mr-1.5" />
-                Add Department
-              </Button>
-            </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab("departments")}
+                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between w-full mb-3">
+                          <span className="p-2 rounded-xl bg-sky-500/10 text-sky-600 group-hover:bg-sky-600 group-hover:text-white transition-colors">
+                            <Building2 className="size-4.5" />
+                          </span>
+                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-sky-600">Manage →</span>
+                        </div>
+                        <span className="text-xs font-bold text-foreground">Departments</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">{departments.filter(d => !isSyntheticDept(d)).length || 7} active depts</span>
+                      </button>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {departments.map((dept) => (
-                <div key={dept._id} className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3 flex flex-col justify-between">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-base font-bold text-slate-900 dark:text-white">{dept.name}</span>
-                      <div className="flex items-center gap-1.5">
-                        <Badge variant="outline" className="text-[10px] uppercase font-mono">{dept.code}</Badge>
-                        <Badge variant={dept.isActive ? "default" : "secondary"}>
-                          {dept.isActive ? "Active" : "Inactive"}
-                        </Badge>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab("users")}
+                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between w-full mb-3">
+                          <span className="p-2 rounded-xl bg-blue-500/10 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                            <Users className="size-4.5" />
+                          </span>
+                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-blue-600">Roster →</span>
+                        </div>
+                        <span className="text-xs font-bold text-foreground">User & Access</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">Admin & Staff roles</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab("residents")}
+                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between w-full mb-3">
+                          <span className="p-2 rounded-xl bg-teal-500/10 text-teal-600 group-hover:bg-teal-600 group-hover:text-white transition-colors">
+                            <UserCheck className="size-4.5" />
+                          </span>
+                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-teal-600">Rooms →</span>
+                        </div>
+                        <span className="text-xs font-bold text-foreground">Residents & Rooms</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">77 rooms · 154 beds</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab("staff")}
+                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between w-full mb-3">
+                          <span className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                            <Wrench className="size-4.5" />
+                          </span>
+                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-emerald-600">Oversight →</span>
+                        </div>
+                        <span className="text-xs font-bold text-foreground">Staff Oversight</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">{activeStaffCount} active employees</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab("security")}
+                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between w-full mb-3">
+                          <span className="p-2 rounded-xl bg-indigo-500/10 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                            <Shield className="size-4.5" />
+                          </span>
+                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-indigo-600">Desk →</span>
+                        </div>
+                        <span className="text-xs font-bold text-foreground">Security Watch</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">{securityIncidents.length} perimeter alerts</span>
+                      </button>
                     </div>
-                    <p className="text-xs text-slate-500 line-clamp-2">{dept.description || "Operational hostel department."}</p>
 
-                    <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-lg text-xs space-y-1.5">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500 font-medium">Supervisor:</span>
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {dept.supervisor?.name || "None Assigned"}
-                        </span>
+                    {/* Operational Categories & Protected Modules Grid */}
+                    <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                      {/* Operational Categories Grid */}
+                      <div className="xl:col-span-2 space-y-4">
+                        <div className="flex items-center justify-between pb-3 border-b border-border">
+                          <div>
+                            <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                              <Building2 className="size-5 text-primary" />
+                              Operational Departments Status
+                            </h3>
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              Central operational overview. Select any category to view focused telemetry, staff capacity, and clickable SLA complaints.
+                            </p>
+                          </div>
+                          <Button size="sm" onClick={() => setShowCreateDept(true)} className="rounded-xl h-8 text-xs cursor-pointer gap-1.5">
+                            <Plus className="size-3.5" />
+                            New Department
+                          </Button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          {operationalCategories.map((cat) => {
+                            const IconComp = OPERATIONAL_CATEGORY_ICONS[cat.key] || Building2;
+                            return (
+                              <div
+                                key={cat.key}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => setSelectedCategoryKey(cat.key)}
+                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSelectedCategoryKey(cat.key); }}
+                                className="p-5 rounded-2xl border border-border bg-card shadow-soft flex flex-col justify-between cursor-pointer hover:border-primary/40 hover:shadow-lift transition-all text-left group"
+                              >
+                                <div>
+                                  <div className="flex items-center justify-between mb-2">
+                                    <span className="text-foreground group-hover:text-primary transition-colors flex items-center gap-2">
+                                      <span className="p-2 rounded-xl bg-primary/10 text-primary group-hover:bg-primary group-hover:text-white transition-colors">
+                                        <IconComp className="size-4" />
+                                      </span>
+                                      <span className="font-bold">{cat.title}</span>
+                                      <ChevronRight className="size-3.5 opacity-0 group-hover:opacity-100 transition-opacity text-primary" />
+                                    </span>
+                                    <Badge variant="outline" className="text-[10px] font-medium border-border">
+                                      {cat.status}
+                                    </Badge>
+                                  </div>
+                                  <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{cat.description}</p>
+                                </div>
+                                <div className="mt-4 pt-3 border-t border-border flex items-center justify-between text-xs w-full">
+                                  <span className="text-muted-foreground font-medium">
+                                    {cat.summary}
+                                  </span>
+                                  <span className="text-primary font-semibold text-[11px] group-hover:underline flex items-center gap-0.5">
+                                    View Details →
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500 font-medium">Active Staff:</span>
-                        <span className="font-semibold">{dept.staffMembers?.length || dept.employeeCount || 0} members</span>
-                      </div>
-                      <div className="pt-1 border-t border-slate-200 dark:border-slate-700">
-                        <span className="text-[11px] text-slate-500 block mb-1">Handled Categories:</span>
-                        <div className="flex flex-wrap gap-1">
-                          {(dept.complaintCategories || []).length === 0 ? (
-                            <span className="text-[10px] text-slate-400 italic">None configured</span>
-                          ) : (
-                            dept.complaintCategories.map((c) => (
-                              <span key={c} className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 text-[10px] font-medium">
-                                {c}
-                              </span>
-                            ))
-                          )}
+
+                      {/* Protected Modules Summary */}
+                      <div className="space-y-4">
+                        <div className="flex items-center gap-2 pb-3 border-b border-border">
+                          <ShieldAlert className="size-5 text-red-500" />
+                          <span className="text-sm font-semibold">Protected Modules Summary</span>
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="p-5 rounded-2xl border border-red-200 dark:border-red-950/60 bg-red-50/40 dark:bg-red-950/20 shadow-soft space-y-3 flex flex-col justify-between">
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-red-700 dark:text-red-400 uppercase tracking-wider flex items-center gap-1.5">
+                                  <Lock className="size-3.5" />
+                                  Anti-Ragging Confidential Cell
+                                </span>
+                                <Badge variant="destructive" className="text-xs">{antiRaggingCases.length} Cases</Badge>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                Confidential case records with direct investigation logs, hearing proceedings, and administrative sanctions.
+                              </p>
+                            </div>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setSelectedCategoryKey("anti_ragging")}
+                              className="w-full text-xs font-medium cursor-pointer rounded-xl border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100/50 dark:hover:bg-red-900/40"
+                            >
+                              Open Anti-Ragging Vault
+                            </Button>
+                          </div>
+
+                          <div className="p-5 rounded-2xl border border-border bg-card shadow-soft space-y-3 flex flex-col justify-between">
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+                                  <Shield className="size-3.5 text-primary" />
+                                  Campus Security Watch
+                                </span>
+                                <Badge variant="outline" className="text-xs font-semibold">{securityIncidents.length} Alerts</Badge>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                Real-time safety patrols, checkpoint unauthorized access, and perimeter incident logging.
+                              </p>
+                            </div>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setSelectedCategoryKey("security")}
+                              className="w-full text-xs font-medium cursor-pointer rounded-xl"
+                            >
+                              View Security Desk
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    {/* Real-time Operational KPI Strip */}
+                    <SignalStrip />
+
+                    {/* Complaint & Staff Ownership Band */}
+                    <div className="space-y-12">
+                      <OwnershipBand />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 2: COMPLAINTS & LIVE FEED
+               ═══════════════════════════════════════════════════════════════ */}
+            {(activeTab === "monitoring" || activeTab === "complaints") && (
+              <div className="space-y-8">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <ClipboardList className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Authoritative 77-Room Spatial Heatmap & Complaint Intelligence</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Overview
+                  </button>
+                </div>
+
+                {/* Spatial Heatmap across 77 rooms */}
+                <HeatmapBand />
+
+                {/* Complaint analytics & repeat issues */}
+                <ComplaintsBand />
+
+                {/* Live Complaints Feed Table & Controls */}
+                <div className="rounded-2xl border border-border bg-card p-6 shadow-soft space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative w-64">
+                        <Search className="size-4 absolute left-3 top-2.5 text-muted-foreground" />
+                        <Input
+                          placeholder="Search complaint or room..."
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          className="pl-9 h-9 text-xs rounded-xl"
+                        />
+                      </div>
+                      <select
+                        value={deptFilter}
+                        onChange={(e) => setDeptFilter(e.target.value)}
+                        className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
+                      >
+                        <option value="all">All Departments</option>
+                        {departments.map((d) => (
+                          <option key={d._id} value={d.code}>{d.name}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={statusFilter}
+                        onChange={(e) => setStatusFilter(e.target.value)}
+                        className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="Pending">Pending</option>
+                        <option value="In Progress">In Progress</option>
+                        <option value="Resolved">Resolved</option>
+                        <option value="Reopened">Reopened</option>
+                      </select>
+                    </div>
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => {
-                        setEditDeptForm({
-                          id: dept._id,
-                          name: dept.name,
-                          description: dept.description || "",
-                          supervisor: dept.supervisor?._id || dept.supervisor || "",
-                          complaintCategories: (dept.complaintCategories || []).join(", "),
-                          isActive: dept.isActive !== false
-                        });
-                        setShowEditDept(true);
-                      }}
-                      className="h-8 text-xs cursor-pointer flex-1"
+                      onClick={() => queryClient.invalidateQueries({ queryKey: ["admin-feed"] })}
+                      className="rounded-xl h-8 text-xs cursor-pointer gap-1.5"
                     >
-                      <Edit className="w-3.5 h-3.5 mr-1" />
-                      Configure
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => updateDeptMutation.mutate({ id: dept._id, isActive: !dept.isActive })}
-                      className={`h-8 text-xs cursor-pointer ${dept.isActive ? "text-amber-600 hover:text-amber-700" : "text-emerald-600"}`}
-                    >
-                      {dept.isActive ? "Deactivate" : "Activate"}
+                      <RefreshCw className="size-3.5" />
+                      Refresh Feed
                     </Button>
                   </div>
-                </div>
-              ))}
-            </div>
 
-            {/* Complaint Categories Catalog */}
-            <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">Complaint Categories & Routing Rules</h4>
-                  <p className="text-xs text-slate-500">Student selection categories mapped to operational departments with priority and SLA rules.</p>
-                </div>
-                <Button size="sm" variant="outline" onClick={() => setShowCreateCategory(true)} className="cursor-pointer">
-                  <Plus className="w-4 h-4 mr-1.5" />
-                  Add Category
-                </Button>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="p-3">Category Name</th>
-                      <th className="p-3">Code</th>
-                      <th className="p-3">Target Department</th>
-                      <th className="p-3">Default Priority</th>
-                      <th className="p-3">Confidentiality</th>
-                      <th className="p-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {categoryData.map((cat) => (
-                      <tr key={cat._id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                        <td className="p-3 font-semibold text-slate-900 dark:text-white">{cat.name}</td>
-                        <td className="p-3 font-mono text-[11px] text-slate-400">{cat.code}</td>
-                        <td className="p-3 font-medium text-slate-700 dark:text-slate-300">
-                          {cat.departmentId?.name || "General"}
-                        </td>
-                        <td className="p-3">
-                          <Badge variant={cat.defaultPriority === "Emergency" || cat.defaultPriority === "High" ? "critical" : "secondary"}>
-                            {cat.defaultPriority}
-                          </Badge>
-                        </td>
-                        <td className="p-3">
-                          {cat.isConfidential ? (
-                            <Badge variant="outline" className="border-red-500 text-red-600 bg-red-50 dark:bg-red-950/20 font-bold">
-                              Confidential
-                            </Badge>
+                  <div className="rounded-xl border border-border overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-muted/40 text-muted-foreground uppercase tracking-wider font-semibold border-b border-border">
+                          <tr>
+                            <th className="p-3">Complaint</th>
+                            <th className="p-3">Department</th>
+                            <th className="p-3">Room</th>
+                            <th className="p-3">Resident</th>
+                            <th className="p-3">Assigned Staff</th>
+                            <th className="p-3">Status</th>
+                            <th className="p-3">SLA / Escalation</th>
+                            <th className="p-3 text-right">Timeline</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {complaints.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} className="p-8 text-center text-muted-foreground">
+                                No complaints match the current filter.
+                              </td>
+                            </tr>
                           ) : (
-                            <span className="text-slate-400">Standard</span>
+                            complaints.map((c) => (
+                              <tr
+                                key={c._id}
+                                onClick={() => {
+                                  setSelectedComplaintId(c._id);
+                                  setShowComplaintDetailModal(true);
+                                }}
+                                className="hover:bg-muted/50 cursor-pointer transition-colors group"
+                              >
+                                <td className="p-3 font-medium text-foreground max-w-xs truncate group-hover:text-primary transition-colors">
+                                  {c.title}
+                                </td>
+                                <td className="p-3">
+                                  <Badge variant="outline" className="font-mono text-[10px]">
+                                    {formatDeptName(c.departmentId?.name || c.category || "General")}
+                                  </Badge>
+                                </td>
+                                <td className="p-3 font-semibold text-foreground">
+                                  {c.doorNumber || "General"}
+                                </td>
+                                <td className="p-3 text-muted-foreground">
+                                  {c.studentId?.name || "Student"}
+                                </td>
+                                <td className="p-3">
+                                  {c.assignedTo ? (
+                                    <span className="font-medium text-foreground">
+                                      {c.assignedTo.name}
+                                    </span>
+                                  ) : (
+                                    <span className="text-amber-600 font-semibold italic">Unassigned Exception</span>
+                                  )}
+                                </td>
+                                <td className="p-3">
+                                  <Badge variant={c.status === "Resolved" ? "success" : c.status === "In Progress" ? "warning" : "default"}>
+                                    {c.status}
+                                  </Badge>
+                                </td>
+                                <td className="p-3" onClick={(e) => e.stopPropagation()}>
+                                  <SlaBadge
+                                    level={c.escalationLevel || 0}
+                                    status={c.status}
+                                    createdAt={c.createdAt}
+                                    onClick={() => {
+                                      setSelectedComplaintId(c._id);
+                                      setShowComplaintDetailModal(true);
+                                    }}
+                                  />
+                                </td>
+                                <td className="p-3 text-right space-x-1" onClick={(e) => e.stopPropagation()}>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      setSelectedComplaintId(c._id);
+                                      setShowComplaintDetailModal(true);
+                                    }}
+                                    className="text-xs h-7 px-2 rounded-lg cursor-pointer"
+                                  >
+                                    <Eye className="size-3.5 mr-1" />
+                                    Inspect
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => handleOpenTimeline(c._id, c.title)}
+                                    className="text-xs text-primary hover:text-primary/80 h-7 px-2 rounded-lg cursor-pointer"
+                                  >
+                                    <Clock className="size-3.5 mr-1" />
+                                    Events
+                                  </Button>
+                                </td>
+                              </tr>
+                            ))
                           )}
-                        </td>
-                        <td className="p-3">
-                          <Badge variant={cat.isActive !== false ? "success" : "secondary"}>
-                            {cat.isActive !== false ? "Active" : "Disabled"}
-                          </Badge>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Independent Dashboard Instances */}
-            <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">Dashboard Templates & Operational Instances</h4>
-                  <p className="text-xs text-slate-500">Configured workspace instances for specialized staff roles without hardcoded employee limits.</p>
-                </div>
-                <Button size="sm" variant="outline" onClick={() => setShowCreateInstance(true)} className="cursor-pointer">
-                  <Plus className="w-4 h-4 mr-1.5" />
-                  Create Instance
-                </Button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {instanceData.map((inst) => (
-                  <div key={inst._id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-sm text-slate-900 dark:text-white">{inst.name}</span>
-                      <Badge variant="outline" className="text-[10px]">{inst.templateId}</Badge>
-                    </div>
-                    <div className="text-xs text-slate-500 font-mono">ID: {inst.instanceId}</div>
-                    <div className="text-xs text-slate-600 dark:text-slate-400">
-                      Department: <strong className="text-slate-800 dark:text-slate-200">{inst.departmentId?.name || "General"}</strong>
-                    </div>
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {(inst.activeModules || []).map((m) => (
-                        <span key={m} className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300">
-                          {m}
-                        </span>
-                      ))}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
-                ))}
+                </div>
               </div>
-            </div>
-          </TabsContent>
+            )}
 
-          {/* TAB 4: STAFF & PERMISSIONS */}
-          <TabsContent value="staff" className="space-y-4 mt-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Staff Management & Operational Workload</h3>
-                <p className="text-xs text-slate-500">Create operational accounts, adjust management-controlled availability, transfer unfinished work, and grant dashboard permissions.</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button size="sm" variant="outline" onClick={() => setShowTransferWork(true)} className="cursor-pointer">
-                  Transfer Open Work
-                </Button>
-                <Button size="sm" onClick={() => setShowCreateStaff(true)} className="cursor-pointer">
-                  <Plus className="w-4 h-4 mr-1.5" />
-                  Add Staff Account
-                </Button>
-              </div>
-            </div>
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 3: DEPARTMENTS MANAGEMENT
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "departments" && (
+              <div className="space-y-8">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Department Catalog & Operational Staff Lifecycle</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" onClick={() => setShowCreateDept(true)} className="rounded-xl h-8 text-xs cursor-pointer gap-1.5">
+                      <Plus className="size-3.5" />
+                      Add Department
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
+                </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="p-3">Staff Member</th>
-                      <th className="p-3">Employee ID & Phone</th>
-                      <th className="p-3">Department & Designation</th>
-                      <th className="p-3">Role & Supervisor</th>
-                      <th className="p-3">Workload</th>
-                      <th className="p-3">Account Status</th>
-                      <th className="p-3">Joined Date</th>
-                      <th className="p-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {staffList.map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                        <td className="p-3 font-medium text-slate-900 dark:text-white">
-                          <div className="font-semibold">{s.name}</div>
-                          <div className="text-[11px] text-slate-400 font-mono">{s.email}</div>
-                        </td>
-                        <td className="p-3">
-                          <div className="font-mono text-[11px]">{s.employeeId || "—"}</div>
-                          <div className="text-[11px] text-slate-500">{s.phoneNumber || "—"}</div>
-                        </td>
-                        <td className="p-3">
-                          <div className="font-semibold text-slate-800 dark:text-slate-200">{s.department || "General"}</div>
-                          <div className="text-[11px] text-slate-500">{s.designation || "Staff"}</div>
-                        </td>
-                        <td className="p-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {departments.filter(d => !isSyntheticDept(d)).map((dept) => (
+                    <div
+                      key={dept._id}
+                      className="p-5 rounded-2xl border border-border bg-card space-y-3 flex flex-col justify-between shadow-soft hover:shadow-lift transition-all"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-base font-bold text-foreground flex items-center gap-1.5">
+                            {formatDeptName(dept)}
+                          </span>
                           <div className="flex items-center gap-1.5">
-                            <span>{s.staffRole || "Technician"}</span>
-                            {s.isSupervisor && (
-                              <Badge variant="outline" className="text-[9px] bg-purple-50 text-purple-700 border-purple-200">
-                                Supervisor
+                            {isSyntheticDept(dept) && (
+                              <Badge variant="outline" className="text-[9px] bg-amber-500/10 text-amber-600 border-amber-300">
+                                Synthetic
                               </Badge>
                             )}
+                            <Badge variant="outline" className="text-[10px] uppercase font-mono">{dept.code}</Badge>
+                            <Badge variant={dept.isActive ? "default" : "secondary"}>
+                              {dept.isActive ? "Active" : "Inactive"}
+                            </Badge>
                           </div>
-                        </td>
-                        <td className="p-3">
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">
-                            {s.activeWorkload || 0} active
-                          </span>
-                          <span className="text-[11px] text-slate-400 ml-1.5">(Score: {s.workloadScore || 0})</span>
-                        </td>
-                        <td className="p-3">
-                          <Badge variant={s.isActive ? "success" : "secondary"}>
-                            {s.isActive ? "Active" : "Deactivated"}
-                          </Badge>
-                        </td>
-                        <td className="p-3 text-slate-500 font-mono text-[11px]">
-                          {s.createdAt ? new Date(s.createdAt).toLocaleDateString() : "—"}
-                        </td>
-                        <td className="p-3 text-right space-x-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setEditStaffForm({
-                                id: s.id,
-                                name: s.name,
-                                email: s.email,
-                                employeeId: s.employeeId || "",
-                                phoneNumber: s.phoneNumber || "",
-                                departmentId: s.departmentId || "",
-                                designation: s.designation || "",
-                                staffRole: s.staffRole || "Technician",
-                                isSupervisor: Boolean(s.isSupervisor),
-                                isActive: s.isActive !== false
-                              });
-                              setShowEditStaff(true);
-                            }}
-                            className="h-7 text-xs px-2 cursor-pointer"
-                          >
-                            <Edit className="w-3 h-3 mr-1" />
-                            Edit
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setResetPasswordForm({ id: s.id, name: s.name, newPassword: "" });
-                              setShowResetPassword(true);
-                            }}
-                            className="h-7 text-xs px-2 cursor-pointer text-amber-600 hover:text-amber-700"
-                          >
-                            <KeyRound className="w-3 h-3 mr-1" />
-                            Reset PW
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setSelectedStaffForPerm(s);
-                              setPendingPerms(s.dashboardPermissions || []);
-                              setShowPermConfirm(true);
-                            }}
-                            className="h-7 text-xs px-2 cursor-pointer"
-                          >
-                            Perms
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => toggleActiveMutation.mutate({ id: s.id, active: !s.isActive })}
-                            className={`h-7 text-xs px-2 cursor-pointer ${s.isActive ? "text-red-600 hover:text-red-700" : "text-emerald-600"}`}
-                          >
-                            {s.isActive ? "Deactivate" : "Restore"}
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </TabsContent>
+                        </div>
+                        <p className="text-xs text-muted-foreground line-clamp-2">{dept.description || "Operational hostel department."}</p>
 
-          {/* TAB 5: SECURITY */}
-          <TabsContent value="security" className="space-y-4 mt-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Campus Security Incident Desk</h3>
-                <p className="text-xs text-slate-500">Security checkpoint incidents, perimeter safety alerts, and night inspection records.</p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {securityIncidents.length === 0 ? (
-                <div className="col-span-2 p-8 text-center text-slate-400 border border-dashed rounded-xl">
-                  No active security incidents reported.
-                </div>
-              ) : (
-                securityIncidents.map((sec) => (
-                  <div key={sec._id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900 dark:text-white">{sec.title}</span>
-                      <Badge variant={sec.severity === "CRITICAL" ? "destructive" : "warning"}>{sec.severity}</Badge>
-                    </div>
-                    <p className="text-xs text-slate-500">{sec.description}</p>
-                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      📍 Location: {sec.location}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Reported: {new Date(sec.createdAt).toLocaleString()} · Status: <strong>{sec.status}</strong>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </TabsContent>
-
-          {/* TAB 6: ANTI-RAGGING */}
-          <TabsContent value="antiragging" className="space-y-4 mt-4">
-            <div className="p-4 rounded-xl border border-red-200 dark:border-red-950/60 bg-red-50 dark:bg-red-950/20 flex items-center justify-between">
-              <div className="space-y-1">
-                <span className="text-sm font-bold text-red-900 dark:text-red-300 flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-red-600" />
-                  Anti-Ragging Strict Confidentiality Vault
-                </span>
-                <p className="text-xs text-red-700 dark:text-red-400">
-                  Protected under Central Statutory Regulations. Only Main Admin, Incharge, and designated Anti-Ragging committee members can view these records.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3">
-              {antiRaggingCases.length === 0 ? (
-                <div className="p-8 text-center text-slate-400 border border-dashed rounded-xl">
-                  No anti-ragging cases registered in the confidential database.
-                </div>
-              ) : (
-                antiRaggingCases.map((arc) => (
-                  <div key={arc._id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        <span className="font-mono text-red-600">{arc.caseNumber}</span>
-                        <span>{arc.title}</span>
+                        <div className="bg-muted/30 p-3 rounded-xl text-xs space-y-1.5 border border-border/50">
+                          <div className="flex justify-between items-center">
+                            <span className="text-muted-foreground font-medium">Supervisor:</span>
+                            <span className="font-semibold text-foreground">
+                              {dept.supervisor?.name || "None Assigned"}
+                            </span>
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <span className="text-muted-foreground font-medium">Active Staff:</span>
+                            <span className="font-semibold">{dept.staffMembers?.length || dept.employeeCount || 0} members</span>
+                          </div>
+                          <div className="pt-1 border-t border-border/60">
+                            <span className="text-[11px] text-muted-foreground block mb-1">Handled Categories:</span>
+                            <div className="flex flex-wrap gap-1">
+                              {(dept.complaintCategories || []).length === 0 ? (
+                                <span className="text-[10px] text-muted-foreground italic">None configured</span>
+                              ) : (
+                                dept.complaintCategories.map((c) => (
+                                  <span key={c} className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-medium">
+                                    {c}
+                                  </span>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                      <Badge variant="destructive">{arc.severity}</Badge>
+
+                      <div className="pt-3 border-t border-border flex flex-wrap items-center justify-between gap-1.5">
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setSelectedDeptId(dept._id);
+                            setShowDeptDetailModal(true);
+                          }}
+                          className="h-8 text-xs cursor-pointer rounded-xl flex-1"
+                        >
+                          <Eye className="size-3.5 mr-1" />
+                          View & Staff
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setEditDeptForm({
+                              id: dept._id,
+                              name: dept.name,
+                              description: dept.description || "",
+                              supervisor: dept.supervisor?._id || dept.supervisor || "",
+                              complaintCategories: (dept.complaintCategories || []).join(", "),
+                              isActive: dept.isActive !== false
+                            });
+                            setShowEditDept(true);
+                          }}
+                          className="h-8 text-xs rounded-xl cursor-pointer"
+                        >
+                          <Edit className="size-3.5 mr-1" />
+                          Config
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => updateDeptMutation.mutate({ id: dept._id, isActive: !dept.isActive })}
+                          className={`h-8 text-xs rounded-xl cursor-pointer ${dept.isActive ? "text-amber-600 hover:text-amber-700" : "text-emerald-600"}`}
+                        >
+                          {dept.isActive ? "Deactivate" : "Activate"}
+                        </Button>
+                      </div>
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">{arc.description}</p>
-                    <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      <span>Status: <strong>{arc.status}</strong></span>
-                      <span>Location: <strong>{arc.location}</strong></span>
-                      <span>Notes Count: <strong>{arc.investigationNotes?.length || 0}</strong></span>
-                      <span>Actions Taken: <strong>{arc.actionsTaken?.length || 0}</strong></span>
+                  ))}
+                </div>
+
+                {/* Complaint Categories Catalog */}
+                <div className="pt-6 border-t border-border space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-bold text-foreground">Complaint Categories & Routing Rules</h4>
+                      <p className="text-xs text-muted-foreground">Student selection categories mapped to operational departments with priority and SLA rules.</p>
                     </div>
+                    <Button size="sm" variant="outline" onClick={() => setShowCreateCategory(true)} className="rounded-xl h-8 text-xs cursor-pointer gap-1.5">
+                      <Plus className="size-3.5" />
+                      Add Category
+                    </Button>
                   </div>
-                ))
-              )}
-            </div>
-          </TabsContent>
 
-          {/* TAB 7: AUDIT LOGS */}
-          <TabsContent value="audit" className="space-y-4 mt-4">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm">
-                System-Wide Administrative Audit Trail
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="p-3">Timestamp</th>
-                      <th className="p-3">Action</th>
-                      <th className="p-3">Performed By</th>
-                      <th className="p-3">Target</th>
-                      <th className="p-3">Details</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {auditLogs.map((log) => (
-                      <tr key={log._id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                        <td className="p-3 text-slate-500 font-mono text-[11px]">
-                          {new Date(log.timestamp).toLocaleString()}
-                        </td>
-                        <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">
-                          {log.action}
-                        </td>
-                        <td className="p-3 text-slate-600 dark:text-slate-400">
-                          {log.performedBy?.name} ({log.performedBy?.role})
-                        </td>
-                        <td className="p-3 text-slate-600 dark:text-slate-400">
-                          {log.target?.identifier || log.target?.model || "—"}
-                        </td>
-                        <td className="p-3 text-slate-500 font-mono text-[10px] max-w-xs truncate">
-                          {JSON.stringify(log.details)}
-                        </td>
-                      </tr>
+                  <div className="rounded-xl border border-border overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-muted/40 text-muted-foreground uppercase tracking-wider font-semibold border-b border-border">
+                        <tr>
+                          <th className="p-3">Category Name</th>
+                          <th className="p-3">Code</th>
+                          <th className="p-3">Target Department</th>
+                          <th className="p-3">Default Priority</th>
+                          <th className="p-3">Confidentiality</th>
+                          <th className="p-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {categoryData.map((cat) => (
+                          <tr key={cat._id} className="hover:bg-muted/40">
+                            <td className="p-3 font-semibold text-foreground">{cat.name}</td>
+                            <td className="p-3 font-mono text-[11px] text-muted-foreground">{cat.code}</td>
+                            <td className="p-3 font-medium text-foreground">
+                              {cat.departmentId?.name || "General"}
+                            </td>
+                            <td className="p-3">
+                              <Badge variant={cat.defaultPriority === "Emergency" || cat.defaultPriority === "High" ? "critical" : "secondary"}>
+                                {cat.defaultPriority}
+                              </Badge>
+                            </td>
+                            <td className="p-3">
+                              {cat.isConfidential ? (
+                                <Badge variant="outline" className="border-red-500 text-red-600 bg-red-50 dark:bg-red-950/20 font-bold">
+                                  Confidential
+                                </Badge>
+                              ) : (
+                                <span className="text-muted-foreground">Standard</span>
+                              )}
+                            </td>
+                            <td className="p-3">
+                              <Badge variant={cat.isActive !== false ? "success" : "secondary"}>
+                                {cat.isActive !== false ? "Active" : "Disabled"}
+                              </Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Independent Dashboard Instances */}
+                <div className="pt-6 border-t border-border space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-bold text-foreground">Dashboard Templates & Operational Instances</h4>
+                      <p className="text-xs text-muted-foreground">Configured workspace instances for specialized staff roles without hardcoded employee limits.</p>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => setShowCreateInstance(true)} className="rounded-xl h-8 text-xs cursor-pointer gap-1.5">
+                      <Plus className="size-3.5" />
+                      Create Instance
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {instanceData.map((inst) => (
+                      <div key={inst._id} className="p-4 rounded-2xl border border-border bg-card space-y-2 shadow-soft">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-sm text-foreground">{inst.name}</span>
+                          <Badge variant="outline" className="text-[10px]">{inst.templateId}</Badge>
+                        </div>
+                        <div className="text-xs text-muted-foreground font-mono">ID: {inst.instanceId}</div>
+                        <div className="text-xs text-muted-foreground">
+                          Department: <strong className="text-foreground">{inst.departmentId?.name || "General"}</strong>
+                        </div>
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {(inst.activeModules || []).map((m) => (
+                            <span key={m} className="px-2 py-0.5 rounded-md bg-muted text-[10px] font-medium text-muted-foreground">
+                              {m}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
                     ))}
-                  </tbody>
-                </table>
+                  </div>
+                </div>
               </div>
-            </div>
-          </TabsContent>
-        </Tabs>
+            )}
 
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 4: CENTRAL USER & ACCESS MANAGEMENT
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "users" && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <Users className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">User & Administrative Access Management</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Overview
+                  </button>
+                </div>
+                <UserManagementView
+                  onUserClick={(id) => {
+                    setSelectedManageUserId(id);
+                    setShowUserDetailModal(true);
+                  }}
+                  onAddUserClick={() => setShowCreateUserModal(true)}
+                  departments={departments}
+                />
+              </div>
+            )}
+
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 5: RESIDENTS & ROOMS
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "residents" && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <UserCheck className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Residents Directory & 77-Room Occupancy (Capacity: Max 2/Room)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Overview
+                  </button>
+                </div>
+                <Suspense fallback={<LoadingFallback message="Loading Resident & Room Management..." />}>
+                  <ResidentManagement />
+                </Suspense>
+              </div>
+            )}
+
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 6: STAFF OVERSIGHT
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "staff" && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <Wrench className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Staff Workload Oversight & Verified Resolution Attribution</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Overview
+                  </button>
+                </div>
+                <Suspense fallback={<LoadingFallback message="Loading Staff Oversight..." />}>
+                  <StaffPerformanceAnalytics />
+                </Suspense>
+              </div>
+            )}
+
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 7: CAMPUS SECURITY DESK
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "security" && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <Shield className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Campus Security Incident Desk & Perimeter Safety Alerts</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Overview
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {securityIncidents.length === 0 ? (
+                    <div className="col-span-2 p-12 text-center text-muted-foreground border border-dashed rounded-2xl bg-card">
+                      No active security incidents reported.
+                    </div>
+                  ) : (
+                    securityIncidents.map((sec) => (
+                      <div key={sec._id} className="p-5 rounded-2xl border border-border bg-card space-y-2 shadow-soft">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-foreground">{sec.title}</span>
+                          <Badge variant={sec.severity === "CRITICAL" ? "destructive" : "warning"}>{sec.severity}</Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{sec.description}</p>
+                        <div className="text-xs font-semibold text-foreground">
+                          📍 Location: {sec.location}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground pt-1 border-t border-border">
+                          Reported: {new Date(sec.createdAt).toLocaleString()} · Status: <strong>{sec.status}</strong>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 8: ANTI-RAGGING STRICT CONFIDENTIALITY VAULT
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "antiragging" && (
+              <div className="space-y-6">
+                <div className="p-5 rounded-2xl border border-red-200 dark:border-red-950/60 bg-red-50/50 dark:bg-red-950/20 flex items-center justify-between shadow-soft">
+                  <div className="space-y-1">
+                    <span className="text-sm font-bold text-red-700 dark:text-red-300 flex items-center gap-2">
+                      <Lock className="size-4 text-red-600" />
+                      Anti-Ragging Strict Confidentiality Vault
+                    </span>
+                    <p className="text-xs text-muted-foreground">
+                      Protected under Central Statutory Regulations. Only Main Admin and designated committee members can view these records.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Overview
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3">
+                  {antiRaggingCases.length === 0 ? (
+                    <div className="p-12 text-center text-muted-foreground border border-dashed rounded-2xl bg-card">
+                      No anti-ragging cases registered in the confidential database.
+                    </div>
+                  ) : (
+                    antiRaggingCases.map((arc) => (
+                      <div
+                        key={arc._id}
+                        onClick={() => {
+                          setSelectedCaseId(arc._id);
+                          setShowAntiRaggingDetailModal(true);
+                        }}
+                        className="p-5 rounded-2xl border border-border bg-card space-y-2 cursor-pointer hover:border-red-400 dark:hover:border-red-600 hover:shadow-lift transition-all group"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="font-bold text-foreground flex items-center gap-2">
+                            <span className="font-mono text-red-600 group-hover:underline">{arc.caseNumber}</span>
+                            <span>{arc.title}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge variant="destructive">{arc.severity}</Badge>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCaseId(arc._id);
+                                setShowAntiRaggingDetailModal(true);
+                              }}
+                              className="h-7 text-xs rounded-xl border-red-300 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20"
+                            >
+                              <Eye className="size-3.5 mr-1" />
+                              Inspect Dossier
+                            </Button>
+                          </div>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{arc.description}</p>
+                        <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground pt-2 border-t border-border">
+                          <span>Status: <strong>{arc.status}</strong></span>
+                          <span>Location: <strong>{arc.location}</strong></span>
+                          <span>Notes Count: <strong>{arc.investigationNotes?.length || 0}</strong></span>
+                          <span>Actions Taken: <strong>{arc.actionsTaken?.length || 0}</strong></span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ═══════════════════════════════════════════════════════════════
+                TAB 9: AUDIT LOGS
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "audit" && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <FileText className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Administrative & Security Audit Trail</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Overview
+                  </button>
+                </div>
+                <AuditLogsView
+                  onTargetClick={(model, id) => {
+                    if (model === "Complaint") {
+                      setSelectedComplaintId(id);
+                      setShowComplaintDetailModal(true);
+                    } else if (model === "Department") {
+                      setSelectedDeptId(id);
+                      setShowDeptDetailModal(true);
+                    } else if (model === "AntiRaggingCase") {
+                      setSelectedCaseId(id);
+                      setShowAntiRaggingDetailModal(true);
+                    }
+                  }}
+                />
+              </div>
+            )}
+          </main>
+        </div>
+
+        {/* ═══════════════════════════════════════════════════════════════
+            GLOBAL DIALOGS & MODALS
+           ═══════════════════════════════════════════════════════════════ */}
         {/* TIMELINE EVENT MODAL */}
         <Dialog open={showTimelineModal} onOpenChange={setShowTimelineModal}>
           <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
-                <Clock className="w-5 h-5 text-blue-600" />
+                <Clock className="size-5 text-primary" />
                 Authoritative Event History: {selectedComplaintTitle}
               </DialogTitle>
               <DialogDescription>
@@ -1186,20 +1402,20 @@ export default function MainAdminDashboard() {
             </DialogHeader>
             <div className="space-y-4 my-2">
               {timelineEvents.length === 0 ? (
-                <div className="text-center p-6 text-slate-400">No events recorded.</div>
+                <div className="text-center p-6 text-muted-foreground">No events recorded.</div>
               ) : (
-                <div className="relative border-l-2 border-slate-200 dark:border-slate-800 ml-4 space-y-4 pl-4">
+                <div className="relative border-l-2 border-border ml-4 space-y-4 pl-4">
                   {timelineEvents.map((evt, idx) => (
                     <div key={idx} className="relative">
-                      <div className="absolute -left-[21px] top-1 w-2.5 h-2.5 rounded-full bg-blue-600 ring-4 ring-white dark:ring-slate-900" />
-                      <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center justify-between">
+                      <div className="absolute -left-[21px] top-1 size-2.5 rounded-full bg-primary ring-4 ring-background" />
+                      <div className="text-xs font-semibold text-foreground flex items-center justify-between">
                         <span>{evt.eventType}</span>
-                        <span className="text-[11px] text-slate-400 font-mono">
+                        <span className="text-[11px] text-muted-foreground font-mono">
                           {new Date(evt.timestamp).toLocaleString()}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{evt.note}</p>
-                      <span className="text-[10px] text-slate-400">
+                      <p className="text-xs text-muted-foreground mt-0.5">{evt.note}</p>
+                      <span className="text-[10px] text-muted-foreground">
                         Actor: {evt.actor?.name} ({evt.actor?.role})
                       </span>
                     </div>
@@ -1215,59 +1431,251 @@ export default function MainAdminDashboard() {
 
         {/* CREATE DEPARTMENT MODAL */}
         <Dialog open={showCreateDept} onOpenChange={setShowCreateDept}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Create New Department</DialogTitle>
-              <DialogDescription>Set department code, name, and operational dashboard template.</DialogDescription>
+          <DialogContent className="max-w-lg max-h-[88vh] overflow-y-auto p-6">
+            <DialogHeader className="border-b border-border pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-xl bg-primary/10 text-primary">
+                  <Building2 className="size-4" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold">Create New Department</DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Define department identifiers, operational dashboard template, and RBAC permissions.
+                  </DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
-            <div className="space-y-3 py-2">
-              <div>
-                <label className="text-xs font-semibold">Department Name</label>
-                <Input
-                  placeholder="e.g. Elevators / Lifts"
-                  value={deptForm.name}
-                  onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
-                />
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!deptForm.name.trim() || deptForm.name.trim().length < 3) {
+                  toast.error("Department name must be at least 3 characters.");
+                  return;
+                }
+                if (!deptForm.code.trim() || deptForm.code.trim().length < 3) {
+                  toast.error("Department code must be at least 3 characters (e.g. ELEVATORS).");
+                  return;
+                }
+                createDeptMutation.mutate(deptForm);
+              }}
+              className="space-y-4 py-2"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">
+                    Department Name <span className="text-destructive">*</span>
+                  </label>
+                  <Input
+                    placeholder="e.g. Elevator Maintenance"
+                    value={deptForm.name}
+                    onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
+                    className="h-9 text-xs"
+                    required
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">
+                    Uppercase Code <span className="text-destructive">*</span>
+                  </label>
+                  <Input
+                    placeholder="e.g. ELEVATORS"
+                    value={deptForm.code}
+                    onChange={(e) =>
+                      setDeptForm({
+                        ...deptForm,
+                        code: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "")
+                      })
+                    }
+                    className="h-9 text-xs font-mono uppercase"
+                    required
+                  />
+                </div>
               </div>
-              <div>
-                <label className="text-xs font-semibold">Uppercase Code</label>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Operational Description</label>
                 <Input
-                  placeholder="e.g. ELEVATORS"
-                  value={deptForm.code}
-                  onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value.toUpperCase() })}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Description</label>
-                <Input
-                  placeholder="Maintenance responsibility description"
+                  placeholder="Scope of technical maintenance and service responsibilities"
                   value={deptForm.description}
                   onChange={(e) => setDeptForm({ ...deptForm, description: e.target.value })}
+                  className="h-9 text-xs"
                 />
               </div>
-              <div>
-                <label className="text-xs font-semibold">Dashboard Template</label>
-                <select
-                  value={deptForm.template}
-                  onChange={(e) => setDeptForm({ ...deptForm, template: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
-                >
-                  <option value="GENERAL_STAFF">General Staff</option>
-                  <option value="PLUMBER">Plumber</option>
-                  <option value="ELECTRICIAN">Electrician</option>
-                  <option value="WORKSHOP">Workshop</option>
-                  <option value="CLEANING">Cleaning</option>
-                  <option value="SECURITY">Security</option>
-                  <option value="ANTI_RAGGING">Anti-Ragging</option>
-                </select>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Dashboard Template</label>
+                  <select
+                    value={deptForm.template}
+                    onChange={(e) => setDeptForm({ ...deptForm, template: e.target.value })}
+                    className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
+                  >
+                    <option value="GENERAL_STAFF">General Staff</option>
+                    <option value="PLUMBER">Plumber</option>
+                    <option value="ELECTRICIAN">Electrician</option>
+                    <option value="WORKSHOP">Workshop</option>
+                    <option value="CLEANING">Cleaning</option>
+                    <option value="SECURITY">Security</option>
+                    <option value="ANTI_RAGGING">Anti-Ragging (Confidential)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Handled Categories</label>
+                  <Input
+                    placeholder="Comma separated categories"
+                    value={deptForm.complaintCategories}
+                    onChange={(e) => setDeptForm({ ...deptForm, complaintCategories: e.target.value })}
+                    className="h-9 text-xs"
+                  />
+                </div>
               </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setShowCreateDept(false)}>Cancel</Button>
-              <Button onClick={() => createDeptMutation.mutate(deptForm)} disabled={createDeptMutation.isPending}>
-                Create Department
-              </Button>
-            </DialogFooter>
+
+              {/* Department-Specific Permissions Configuration Panel (Screenshot 2 requirement) */}
+              <div className="pt-2 border-t border-border space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                    <Shield className="size-3.5 text-primary" />
+                    <span>Department RBAC Permissions Configuration</span>
+                  </div>
+                  <span className="text-[10px] text-muted-foreground font-mono">Role Capabilities</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Configure default operational grants allocated to staff in this department.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-muted/20 p-3 rounded-xl border border-border/60">
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.viewDept ?? true}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, viewDept: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>View Department Console</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.viewComplaints ?? true}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, viewComplaints: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>View Department Tickets</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.createComplaints ?? true}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, createComplaints: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>File Work Orders</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.assignStaff ?? true}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, assignStaff: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>Assign & Reassign Staff</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.manageStaff ?? true}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, manageStaff: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>Manage Department Staff</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.slaConfig ?? true}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, slaConfig: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>Workload & SLA Config</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.viewReports ?? true}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, viewReports: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>View Analytics & Heatmaps</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={deptForm.permissions?.exportLogs ?? false}
+                      onChange={(e) =>
+                        setDeptForm({
+                          ...deptForm,
+                          permissions: { ...deptForm.permissions, exportLogs: e.target.checked }
+                        })
+                      }
+                      className="rounded border-border text-primary focus:ring-primary size-3.5 cursor-pointer"
+                    />
+                    <span>Export Department Logs</span>
+                  </label>
+                </div>
+              </div>
+
+              <DialogFooter className="pt-2 border-t border-border/80">
+                <Button variant="outline" type="button" onClick={() => setShowCreateDept(false)} className="rounded-xl h-9 text-xs">
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={createDeptMutation.isPending} className="rounded-xl h-9 text-xs">
+                  {createDeptMutation.isPending ? "Creating..." : "Create Department"}
+                </Button>
+              </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
 
@@ -1336,7 +1744,7 @@ export default function MainAdminDashboard() {
                   <select
                     value={staffForm.staffRole}
                     onChange={(e) => setStaffForm({ ...staffForm, staffRole: e.target.value })}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                    className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                   >
                     <option value="Technician">Technician</option>
                     <option value="Attendant">Attendant</option>
@@ -1351,7 +1759,7 @@ export default function MainAdminDashboard() {
                 <select
                   value={staffForm.departmentId}
                   onChange={(e) => setStaffForm({ ...staffForm, departmentId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
                   <option value="">Select Department</option>
                   {departments.map((d) => (
@@ -1365,9 +1773,9 @@ export default function MainAdminDashboard() {
                   id="supervisorCheck"
                   checked={staffForm.isSupervisor}
                   onChange={(e) => setStaffForm({ ...staffForm, isSupervisor: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-border"
                 />
-                <label htmlFor="supervisorCheck" className="text-xs text-slate-700 dark:text-slate-300 font-medium">
+                <label htmlFor="supervisorCheck" className="text-xs text-foreground font-medium">
                   Designate as Department Supervisor (Can assign complaints to colleagues)
                 </label>
               </div>
@@ -1386,7 +1794,7 @@ export default function MainAdminDashboard() {
 
         {/* EDIT DEPARTMENT MODAL */}
         <Dialog open={showEditDept} onOpenChange={setShowEditDept}>
-          <DialogContent className="max-w-md">
+          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Configure Department</DialogTitle>
               <DialogDescription>Update department details, supervisor, handled categories, and status.</DialogDescription>
@@ -1411,7 +1819,7 @@ export default function MainAdminDashboard() {
                 <select
                   value={editDeptForm.supervisor}
                   onChange={(e) => setEditDeptForm({ ...editDeptForm, supervisor: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
                   <option value="">None Assigned</option>
                   {staffList.filter(s => s.isActive).map((s) => (
@@ -1426,7 +1834,7 @@ export default function MainAdminDashboard() {
                   value={editDeptForm.complaintCategories}
                   onChange={(e) => setEditDeptForm({ ...editDeptForm, complaintCategories: e.target.value })}
                 />
-                <span className="text-[10px] text-slate-400">Separate multiple categories with commas.</span>
+                <span className="text-[10px] text-muted-foreground">Separate multiple categories with commas.</span>
               </div>
               <div className="flex items-center gap-2 pt-2">
                 <input
@@ -1434,9 +1842,9 @@ export default function MainAdminDashboard() {
                   id="activeDeptCheck"
                   checked={editDeptForm.isActive}
                   onChange={(e) => setEditDeptForm({ ...editDeptForm, isActive: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-border"
                 />
-                <label htmlFor="activeDeptCheck" className="text-xs text-slate-700 dark:text-slate-300 font-medium">
+                <label htmlFor="activeDeptCheck" className="text-xs text-foreground font-medium">
                   Department Active (Inactive departments retain historical complaints safely)
                 </label>
               </div>
@@ -1497,77 +1905,41 @@ export default function MainAdminDashboard() {
                 </div>
               </div>
               <div>
-                <label className="text-xs font-semibold">Email / Login ID</label>
+                <label className="text-xs font-semibold">Designation</label>
                 <Input
-                  value={editStaffForm.email}
-                  onChange={(e) => setEditStaffForm({ ...editStaffForm, email: e.target.value })}
+                  value={editStaffForm.designation}
+                  onChange={(e) => setEditStaffForm({ ...editStaffForm, designation: e.target.value })}
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-semibold">Designation</label>
-                  <Input
-                    value={editStaffForm.designation}
-                    onChange={(e) => setEditStaffForm({ ...editStaffForm, designation: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold">Staff Role</label>
-                  <select
-                    value={editStaffForm.staffRole}
-                    onChange={(e) => setEditStaffForm({ ...editStaffForm, staffRole: e.target.value })}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
-                  >
-                    <option value="Technician">Technician</option>
-                    <option value="Attendant">Attendant</option>
-                    <option value="Supervisor">Supervisor</option>
-                    <option value="Security Officer">Security Officer</option>
-                    <option value="Committee Member">Committee Member</option>
-                  </select>
-                </div>
-              </div>
               <div>
-                <label className="text-xs font-semibold">Department Assignment / Transfer</label>
+                <label className="text-xs font-semibold">Department Assignment (Transfer)</label>
                 <select
                   value={editStaffForm.departmentId}
                   onChange={(e) => setEditStaffForm({ ...editStaffForm, departmentId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
-                  <option value="">Select Department</option>
                   {departments.map((d) => (
                     <option key={d._id} value={d._id}>{d.name} ({d.code})</option>
                   ))}
                 </select>
               </div>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex items-center gap-2 pt-2">
                 <input
                   type="checkbox"
                   id="editSupervisorCheck"
                   checked={editStaffForm.isSupervisor}
                   onChange={(e) => setEditStaffForm({ ...editStaffForm, isSupervisor: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-border"
                 />
-                <label htmlFor="editSupervisorCheck" className="text-xs text-slate-700 dark:text-slate-300 font-medium">
-                  Department Supervisor Privileges
+                <label htmlFor="editSupervisorCheck" className="text-xs text-foreground font-medium">
+                  Designate as Department Supervisor
                 </label>
               </div>
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowEditStaff(false)}>Cancel</Button>
               <Button
-                onClick={() => {
-                  updateStaffMutation.mutate({
-                    id: editStaffForm.id,
-                    name: editStaffForm.name,
-                    email: editStaffForm.email,
-                    employeeId: editStaffForm.employeeId,
-                    phoneNumber: editStaffForm.phoneNumber,
-                    departmentId: editStaffForm.departmentId,
-                    designation: editStaffForm.designation,
-                    staffRole: editStaffForm.staffRole,
-                    isSupervisor: editStaffForm.isSupervisor
-                  });
-                }}
+                onClick={() => updateStaffMutation.mutate(editStaffForm)}
                 disabled={updateStaffMutation.isPending}
               >
                 Save Changes
@@ -1578,33 +1950,25 @@ export default function MainAdminDashboard() {
 
         {/* RESET PASSWORD MODAL */}
         <Dialog open={showResetPassword} onOpenChange={setShowResetPassword}>
-          <DialogContent className="max-w-sm">
+          <DialogContent className="max-w-sm max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-amber-600" />
-                Reset Password
-              </DialogTitle>
-              <DialogDescription>
-                Set a new password for <strong>{resetPasswordForm.name}</strong>.
-              </DialogDescription>
+              <DialogTitle>Reset Employee Password</DialogTitle>
+              <DialogDescription>Assign a new password for {resetPasswordForm.name}.</DialogDescription>
             </DialogHeader>
-            <div className="space-y-3 py-2">
-              <div>
-                <label className="text-xs font-semibold">New Password (minimum 6 characters)</label>
-                <Input
-                  type="password"
-                  placeholder="Enter new password"
-                  value={resetPasswordForm.newPassword}
-                  onChange={(e) => setResetPasswordForm({ ...resetPasswordForm, newPassword: e.target.value })}
-                />
-              </div>
+            <div className="py-2">
+              <label className="text-xs font-semibold">New Password</label>
+              <Input
+                type="password"
+                placeholder="Enter new password"
+                value={resetPasswordForm.newPassword}
+                onChange={(e) => setResetPasswordForm({ ...resetPasswordForm, newPassword: e.target.value })}
+              />
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowResetPassword(false)}>Cancel</Button>
               <Button
-                onClick={() => resetPasswordMutation.mutate({ id: resetPasswordForm.id, newPassword: resetPasswordForm.newPassword })}
-                disabled={resetPasswordMutation.isPending || !resetPasswordForm.newPassword || resetPasswordForm.newPassword.length < 6}
-                className="bg-amber-600 hover:bg-amber-700 text-white"
+                onClick={() => resetPasswordMutation.mutate(resetPasswordForm)}
+                disabled={resetPasswordMutation.isPending || !resetPasswordForm.newPassword}
               >
                 Reset Password
               </Button>
@@ -1612,70 +1976,18 @@ export default function MainAdminDashboard() {
           </DialogContent>
         </Dialog>
 
-        {/* TRANSFER WORK MODAL */}
-        <Dialog open={showTransferWork} onOpenChange={setShowTransferWork}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Transfer Unfinished Work</DialogTitle>
-              <DialogDescription>Reassign all open complaints from a departing or overloaded employee to another staff member.</DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3 py-2">
-              <div>
-                <label className="text-xs font-semibold">From Staff Member</label>
-                <select
-                  value={transferForm.fromStaffId}
-                  onChange={(e) => setTransferForm({ ...transferForm, fromStaffId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
-                >
-                  <option value="">Select Source Staff</option>
-                  {staffList.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.department}) - {s.activeWorkload} active</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold">To Staff Member</label>
-                <select
-                  value={transferForm.toStaffId}
-                  onChange={(e) => setTransferForm({ ...transferForm, toStaffId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
-                >
-                  <option value="">Select Target Staff</option>
-                  {staffList.filter(s => s.id !== transferForm.fromStaffId && s.isActive).map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.department})</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Mandatory Transfer Reason</label>
-                <Input
-                  placeholder="e.g. Employee on extended leave / departed hostel operations"
-                  value={transferForm.reason}
-                  onChange={(e) => setTransferForm({ ...transferForm, reason: e.target.value })}
-                />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setShowTransferWork(false)}>Cancel</Button>
-              <Button onClick={() => transferWorkMutation.mutate(transferForm)} disabled={transferWorkMutation.isPending}>
-                Execute Work Transfer
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
         {/* CREATE CATEGORY MODAL */}
         <Dialog open={showCreateCategory} onOpenChange={setShowCreateCategory}>
-          <DialogContent>
+          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Add Complaint Category</DialogTitle>
-              <DialogDescription>Map a new student-facing complaint category to a target maintenance department.</DialogDescription>
+              <DialogTitle>Create Complaint Category</DialogTitle>
+              <DialogDescription>Define a new issue category selectable by students with default routing.</DialogDescription>
             </DialogHeader>
             <div className="space-y-3 py-2">
               <div>
                 <label className="text-xs font-semibold">Category Name</label>
                 <Input
-                  placeholder="e.g. Geyser Breakdown / Hot Water"
+                  placeholder="e.g. WiFi Signal Drop"
                   value={categoryForm.name}
                   onChange={(e) => setCategoryForm({ ...categoryForm, name: e.target.value })}
                 />
@@ -1685,7 +1997,7 @@ export default function MainAdminDashboard() {
                 <select
                   value={categoryForm.departmentId}
                   onChange={(e) => setCategoryForm({ ...categoryForm, departmentId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
                   <option value="">Select Department</option>
                   {departments.map((d) => (
@@ -1698,7 +2010,7 @@ export default function MainAdminDashboard() {
                 <select
                   value={categoryForm.defaultPriority}
                   onChange={(e) => setCategoryForm({ ...categoryForm, defaultPriority: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
                   <option value="Low">Low</option>
                   <option value="Medium">Medium</option>
@@ -1706,24 +2018,16 @@ export default function MainAdminDashboard() {
                   <option value="Emergency">Emergency</option>
                 </select>
               </div>
-              <div>
-                <label className="text-xs font-semibold">Description</label>
-                <Input
-                  placeholder="Issue description and scope"
-                  value={categoryForm.description}
-                  onChange={(e) => setCategoryForm({ ...categoryForm, description: e.target.value })}
-                />
-              </div>
-              <div className="flex items-center gap-2 pt-2">
+              <div className="flex items-center gap-2 pt-1">
                 <input
                   type="checkbox"
-                  id="confidentialCheck"
+                  id="confidentialCategoryCheck"
                   checked={categoryForm.isConfidential}
                   onChange={(e) => setCategoryForm({ ...categoryForm, isConfidential: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-border"
                 />
-                <label htmlFor="confidentialCheck" className="text-xs text-slate-700 dark:text-slate-300">
-                  Strict Confidentiality (Air-gapped from regular monitoring feeds)
+                <label htmlFor="confidentialCategoryCheck" className="text-xs text-foreground font-medium">
+                  Confidential Category (Restricted visibility)
                 </label>
               </div>
             </div>
@@ -1741,16 +2045,16 @@ export default function MainAdminDashboard() {
 
         {/* CREATE INSTANCE MODAL */}
         <Dialog open={showCreateInstance} onOpenChange={setShowCreateInstance}>
-          <DialogContent>
+          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Create Dashboard Instance</DialogTitle>
-              <DialogDescription>Deploy an independent workspace instance for specialized operational personnel.</DialogDescription>
+              <DialogTitle>Deploy Dashboard Instance</DialogTitle>
+              <DialogDescription>Create a dedicated dashboard instance for specialized roles.</DialogDescription>
             </DialogHeader>
             <div className="space-y-3 py-2">
               <div>
                 <label className="text-xs font-semibold">Instance Name</label>
                 <Input
-                  placeholder="e.g. Wi-Fi Specialist Node Beta"
+                  placeholder="e.g. Lift Engineering Portal"
                   value={instanceForm.name}
                   onChange={(e) => setInstanceForm({ ...instanceForm, name: e.target.value })}
                 />
@@ -1760,7 +2064,7 @@ export default function MainAdminDashboard() {
                 <select
                   value={instanceForm.departmentId}
                   onChange={(e) => setInstanceForm({ ...instanceForm, departmentId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
                   <option value="">Select Department</option>
                   {departments.map((d) => (
@@ -1769,20 +2073,18 @@ export default function MainAdminDashboard() {
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold">Template</label>
+                <label className="text-xs font-semibold">Role Template</label>
                 <select
                   value={instanceForm.templateId}
                   onChange={(e) => setInstanceForm({ ...instanceForm, templateId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
                   <option value="GENERAL_STAFF">General Staff</option>
-                  <option value="PLUMBING_OPS">Plumbing Ops</option>
-                  <option value="ELECTRICAL_OPS">Electrical Ops</option>
-                  <option value="WORKSHOP_OPS">Workshop Ops</option>
-                  <option value="CLEANING_OPS">Cleaning Ops</option>
-                  <option value="WIFI_OPS">Wi-Fi Ops</option>
-                  <option value="SECURITY_DESK">Security Desk</option>
-                  <option value="ANTI_RAGGING_VAULT">Anti-Ragging Vault</option>
+                  <option value="PLUMBER">Plumber</option>
+                  <option value="ELECTRICIAN">Electrician</option>
+                  <option value="WORKSHOP">Workshop</option>
+                  <option value="CLEANING">Cleaning</option>
+                  <option value="SECURITY">Security</option>
                 </select>
               </div>
             </div>
@@ -1798,91 +2100,57 @@ export default function MainAdminDashboard() {
           </DialogContent>
         </Dialog>
 
-        {/* MULTIPLE PERMISSION ASSIGNMENT & CONFIRMATION MODAL */}
-        <Dialog open={showPermConfirm} onOpenChange={setShowPermConfirm}>
-          <DialogContent className="max-w-lg">
-            <DialogHeader>
-              <DialogTitle>Configure Dashboard Permissions</DialogTitle>
-              <DialogDescription>
-                Assign operational dashboard access for <strong>{selectedStaffForPerm?.name}</strong> ({selectedStaffForPerm?.email}).
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-4 py-2">
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Select Accessible Operational Dashboards:
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  { code: "PLUMBING", label: "Plumbing Operations" },
-                  { code: "ELECTRICAL", label: "Electrical Operations" },
-                  { code: "WORKSHOP", label: "Workshop & Furniture" },
-                  { code: "CLEANING", label: "Cleaning & Housekeeping" },
-                  { code: "WIFI", label: "Wi-Fi Operations" },
-                  { code: "SECURITY", label: "Campus Security Desk" },
-                  { code: "ANTI_RAGGING", label: "Anti-Ragging Squad (Confidential)" },
-                ].map((item) => {
-                  const isChecked = pendingPerms.includes(item.code);
-                  return (
-                    <label
-                      key={item.code}
-                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${isChecked ? "border-primary bg-primary/5 dark:bg-primary/10" : "border-slate-200 dark:border-slate-800"}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setPendingPerms([...pendingPerms, item.code]);
-                          } else {
-                            setPendingPerms(pendingPerms.filter((p) => p !== item.code));
-                          }
-                        }}
-                        className="mt-0.5 rounded border-slate-300"
-                      />
-                      <div>
-                        <div className="font-semibold text-slate-900 dark:text-white">{item.label}</div>
-                        <div className="text-[10px] text-slate-500 font-mono">{item.code}</div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
+        {/* SHARED INSPECTION & ACTION MODALS */}
+        {selectedDeptId && (
+          <DepartmentDetailModal
+            open={showDeptDetailModal}
+            onOpenChange={(v) => {
+              setShowDeptDetailModal(v);
+              if (!v) setSelectedDeptId(null);
+            }}
+            departmentId={selectedDeptId}
+          />
+        )}
 
-              {/* Exact permissions & cross-department warning */}
-              {pendingPerms.length > 1 && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1.5 text-amber-900 dark:text-amber-200">
-                  <div className="flex items-center gap-1.5 font-bold">
-                    <AlertTriangle className="size-4 text-amber-600 shrink-0" />
-                    CROSS-DEPARTMENT DATA ACCESS WARNING
-                  </div>
-                  <p className="text-[11px] leading-relaxed">
-                    Assigning multiple permissions ({pendingPerms.join(", ")}) authorizes this employee to view and handle complaints, rooms, and student contact details across {pendingPerms.length} separate departments.
-                  </p>
-                  <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                    By clicking Confirm, you verify that this employee has official management authorization for multi-department operations.
-                  </p>
-                </div>
-              )}
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setShowPermConfirm(false)}>Cancel</Button>
-              <Button
-                onClick={() =>
-                  updatePermissionsMutation.mutate({
-                    id: selectedStaffForPerm?.id,
-                    dashboardPermissions: pendingPerms,
-                    confirmedMultipleAccess: pendingPerms.length > 1
-                  })
-                }
-                disabled={updatePermissionsMutation.isPending}
-              >
-                Confirm & Apply Permissions
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {selectedComplaintId && (
+          <ComplaintDetailModal
+            open={showComplaintDetailModal}
+            onOpenChange={(v) => {
+              setShowComplaintDetailModal(v);
+              if (!v) setSelectedComplaintId(null);
+            }}
+            complaintId={selectedComplaintId}
+          />
+        )}
+
+        {selectedCaseId && (
+          <AntiRaggingDetailModal
+            open={showAntiRaggingDetailModal}
+            onOpenChange={(v) => {
+              setShowAntiRaggingDetailModal(v);
+              if (!v) setSelectedCaseId(null);
+            }}
+            caseId={selectedCaseId}
+          />
+        )}
+
+        {selectedManageUserId && (
+          <UserDetailModal
+            open={showUserDetailModal}
+            onOpenChange={(v) => {
+              setShowUserDetailModal(v);
+              if (!v) setSelectedManageUserId(null);
+            }}
+            userId={selectedManageUserId}
+          />
+        )}
+
+        <CreateUserModal
+          open={showCreateUserModal}
+          onOpenChange={setShowCreateUserModal}
+          departments={departments}
+        />
       </div>
-    </AppShell>
+    </InvestigationProvider>
   );
 }
-

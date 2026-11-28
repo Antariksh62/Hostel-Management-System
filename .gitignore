@@ -98,3 +98,7 @@ VID_*.mp4
 **/*.jpg
 **/*.jpeg
 **/*.txt
+
+# Scratch and Chrome profiles
+scratch/
+chrome_audit_profile_*

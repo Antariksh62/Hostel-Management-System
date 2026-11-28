@@ -75,6 +75,15 @@ export default function Login() {
     setPassword("");
   }
 
+  function quickFill(roleKey, testEmail, testPassword) {
+    setRole(roleKey);
+    setEmail(testEmail);
+    setPassword(testPassword);
+    setStep("password");
+    setError(null);
+    setNotice(null);
+  }
+
   // Handle identity submission (email)
   async function handleIdentity(e) {
     e.preventDefault();
@@ -82,8 +91,8 @@ export default function Login() {
 
     if (role === "student") {
       const cleanEmail = email.trim().toLowerCase();
-      if (!cleanEmail.endsWith(STUDENT_EMAIL_DOMAIN)) {
-        setError(`Please use your college email ending in ${STUDENT_EMAIL_DOMAIN}`);
+      if (!cleanEmail || !cleanEmail.includes("@")) {
+        setError("Please enter a valid institutional or registered resident email address.");
         return;
       }
 
@@ -236,6 +245,10 @@ export default function Login() {
 
       if (loggedUser?.role === "MAIN_ADMIN") {
         navigate("/main-admin-dashboard");
+      } else if (loggedUser?.dashboardPermissions?.includes("SECURITY")) {
+        navigate("/security-dashboard");
+      } else if (loggedUser?.dashboardPermissions?.includes("ANTI_RAGGING")) {
+        navigate("/anti-ragging-dashboard");
       } else if (loggedUser?.role === "HEADWARDEN") {
         navigate("/headwarden-dashboard");
       } else if (loggedUser?.role === "WARDEN") {
@@ -250,7 +263,11 @@ export default function Login() {
         navigate("/student-dashboard");
       }
     } catch (err) {
-      setError(err.response?.data?.message || "Incorrect email or password.");
+      if (!err.response) {
+        setError("Network error: Unable to connect to backend server on port 5000.");
+      } else {
+        setError(err.response?.data?.message || "Incorrect email or password.");
+      }
     } finally {
       setBusy(false);
     }
@@ -277,32 +294,39 @@ export default function Login() {
           </p>
 
           <Tabs value={role} onValueChange={switchRole} className="mt-6">
-            <TabsList className="grid w-full grid-cols-4 h-11 p-1 bg-muted/70 rounded-xl gap-1.5 border border-border/40">
+            <TabsList className="grid w-full grid-cols-5 h-11 p-1 bg-muted/70 rounded-xl gap-1 border border-border/40">
               <TabsTrigger
                 value="student"
                 onClick={() => switchRole("student")}
-                className="rounded-lg text-xs font-semibold px-2 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
+                className="rounded-lg text-xs font-semibold px-1.5 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
               >
                 {t("auth.student_tab", "Student")}
               </TabsTrigger>
               <TabsTrigger
+                value="admin"
+                onClick={() => switchRole("admin")}
+                className="rounded-lg text-xs font-semibold px-1.5 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
+              >
+                {t("auth.admin_tab", "Admin")}
+              </TabsTrigger>
+              <TabsTrigger
                 value="staff"
                 onClick={() => switchRole("staff")}
-                className="rounded-lg text-xs font-semibold px-2 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
+                className="rounded-lg text-xs font-semibold px-1.5 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
               >
                 {t("auth.staff_tab", "Staff")}
               </TabsTrigger>
               <TabsTrigger
                 value="warden"
                 onClick={() => switchRole("warden")}
-                className="rounded-lg text-xs font-semibold px-2 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
+                className="rounded-lg text-xs font-semibold px-1.5 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
               >
                 {t("auth.warden_tab", "Warden")}
               </TabsTrigger>
               <TabsTrigger
                 value="incharge"
                 onClick={() => switchRole("incharge")}
-                className="rounded-lg text-xs font-semibold px-2 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
+                className="rounded-lg text-xs font-semibold px-1.5 py-1.5 transition-all truncate data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs"
               >
                 {t("auth.incharge_tab", "Incharge")}
               </TabsTrigger>
@@ -326,17 +350,19 @@ export default function Login() {
                     placeholder={
                       role === "student"
                         ? `you${STUDENT_EMAIL_DOMAIN}`
+                        : role === "admin"
+                        ? "mainadmin@pict.edu"
                         : role === "incharge"
                         ? "incharge@pict.edu"
                         : role === "warden"
-                        ? "warden@hostel.com"
-                        : "staff@hostel.com"
+                        ? "warden@pict.edu"
+                        : "staff@pict.edu"
                     }
                     className="h-11"
                   />
                   {role === "student" ? (
                     <p className="text-xs text-muted-foreground">
-                      Only institutional {STUDENT_EMAIL_DOMAIN} addresses can log in.
+                      PICT students ({STUDENT_EMAIL_DOMAIN}) and registered hostel resident emails.
                     </p>
                   ) : null}
                 </div>
@@ -470,6 +496,43 @@ export default function Login() {
                 </Button>
               </form>
             ) : null}
+          </div>
+
+          <div className="mt-4 p-4 rounded-xl border border-dashed border-border/80 bg-muted/30 text-xs">
+            <p className="font-semibold text-muted-foreground mb-2">Quick Sign-in Credentials (Click to Autofill):</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => quickFill("admin", "mainadmin@pict.edu", "Admin@123")}
+                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+              >
+                Admin (mainadmin@pict.edu)
+              </button>
+              <button
+                type="button"
+                onClick={() => quickFill("incharge", "incharge@pict.edu", "Incharge@123")}
+                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+              >
+                Incharge (incharge@pict.edu)
+              </button>
+              <button
+                type="button"
+                onClick={() => quickFill("warden", "warden@pict.edu", "Admin@123")}
+                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+              >
+                Warden (warden@pict.edu)
+              </button>
+              <button
+                type="button"
+                onClick={() => quickFill("staff", "staff@pict.edu", "Admin@123")}
+                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+              >
+                Staff (staff@pict.edu)
+              </button>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-2">
+              Default Password: <code className="bg-muted px-1 py-0.5 rounded">Admin@123</code> (or <code className="bg-muted px-1 py-0.5 rounded">Incharge@123</code> for Incharge)
+            </p>
           </div>
         </div>
       </main>

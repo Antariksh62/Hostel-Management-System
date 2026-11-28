@@ -6,13 +6,16 @@ import {
   ChevronsRight,
   ClipboardList,
   CornerUpLeft,
+  FileText,
   Gauge,
   GraduationCap,
   LayoutGrid,
+  Lock,
   LogOut,
   Menu,
   Moon,
   Search,
+  Shield,
   Sun,
   TrendingUp,
   UserCheck,
@@ -36,13 +39,37 @@ import { scopeLabel, useInvestigation, type Scope } from "./context";
 import { HOSTEL, NOTIFICATIONS } from "./data";
 import { healthRail, StatusPill } from "./primitives";
 
-export const INCHARGE_NAV_ITEMS = [
+export interface NavItem {
+  id: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  desc?: string;
+  badge?: string | number;
+  badgeVariant?: "default" | "secondary" | "destructive" | "outline";
+  isExternal?: boolean;
+}
+
+export const INCHARGE_NAV_ITEMS: NavItem[] = [
   { id: "overview", label: "Overview", icon: Gauge, desc: "Executive brief & operational KPIs" },
   { id: "complaints", label: "Complaints & Hotspots", icon: ClipboardList, desc: "77-room heat map & triage" },
+  { id: "departments", label: "Operational Departments", icon: Building2, desc: "Institution-wide department oversight" },
   { id: "residents", label: "Residents & Rooms", icon: UserCheck, desc: "Directory & room occupancy" },
   { id: "staff", label: "Staff Oversight", icon: Users, desc: "Workload & verified resolutions" },
   { id: "admissions", label: "Student Admissions & Eligibility", icon: GraduationCap, desc: "Roster, OTP access & bulk upload" },
   { id: "wifi", label: "Wi-Fi Dashboard", icon: Wifi, desc: "Specialist networking portal", isExternal: true },
+];
+
+export const MAIN_ADMIN_NAV_ITEMS: NavItem[] = [
+  { id: "overview", label: "Control Center", icon: Gauge, desc: "Operational categories & executive brief" },
+  { id: "monitoring", label: "Complaints & Live Feed", icon: ClipboardList, desc: "Live feed, heatmap & SLA triage" },
+  { id: "departments", label: "Departments", icon: Building2, desc: "Configure departments & lifecycle" },
+  { id: "users", label: "User & Access Management", icon: Users, desc: "Incharge, Wardens, Staff & permissions" },
+  { id: "residents", label: "Residents & Rooms", icon: UserCheck, desc: "Directory, admissions & 77-room occupancy" },
+  { id: "staff", label: "Staff Oversight", icon: Wrench, desc: "Workload balancing & resolution analytics" },
+  { id: "security", label: "Security Watch", icon: Shield, desc: "Campus patrols & perimeter incidents" },
+  { id: "antiragging", label: "Anti-Ragging Vault", icon: Lock, desc: "Confidential cell & hearings" },
+  { id: "audit", label: "Audit Logs", icon: FileText, desc: "Administrative & security audit trail" },
+  { id: "wifi", label: "Wi-Fi Portal", icon: Wifi, desc: "Specialist networking dashboard", isExternal: true },
 ];
 
 export function HostelSidebar({
@@ -50,17 +77,27 @@ export function HostelSidebar({
   onToggle,
   activeTab = "overview",
   onSelectTab,
+  navItems = INCHARGE_NAV_ITEMS,
+  brandTitle = "HOIDSS",
+  brandSubtitle = "Operations Intelligence",
+  sectionEyebrow = "Operations",
+  roleTitle,
 }: {
   collapsed: boolean;
   onToggle: () => void;
   activeTab?: string;
   onSelectTab?: (tab: string) => void;
+  navItems?: NavItem[];
+  brandTitle?: string;
+  brandSubtitle?: string;
+  sectionEyebrow?: string;
+  roleTitle?: string;
 }) {
   const { t } = useTranslation();
   const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
 
-  const handleNavClick = (item: (typeof INCHARGE_NAV_ITEMS)[0]) => {
+  const handleNavClick = (item: NavItem) => {
     if (item.isExternal) {
       navigate("/wifi-dashboard");
       return;
@@ -68,7 +105,7 @@ export function HostelSidebar({
     if (onSelectTab) {
       onSelectTab(item.id);
     } else {
-      navigate(`/incharge-dashboard?tab=${item.id}`);
+      navigate(`?tab=${item.id}`);
     }
   };
 
@@ -80,42 +117,42 @@ export function HostelSidebar({
         .join("")
         .slice(0, 2)
         .toUpperCase()
-    : "IC";
+    : (user?.role === "MAIN_ADMIN" ? "AD" : "IC");
 
   return (
     <aside
       className={cn(
-        "sticky top-0 hidden h-screen shrink-0 flex-col justify-between border-r border-sidebar-border bg-sidebar transition-[width] duration-200 lg:flex z-40",
+        "sticky top-0 hidden h-screen shrink-0 flex-col justify-between border-r border-sidebar-border bg-sidebar transition-[width] duration-200 lg:flex z-40 overflow-hidden",
         collapsed ? "w-[76px]" : "w-[260px]",
       )}
       aria-label="Hostel operations navigation"
     >
-      <div>
-        <div className="flex h-[76px] items-center gap-3.5 px-5">
+      <div className="flex flex-col min-h-0 flex-1 overflow-hidden">
+        <div className="flex h-[76px] shrink-0 items-center gap-3.5 px-5">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/15 text-primary">
             <Building2 className="h-5 w-5" aria-hidden />
           </span>
           {!collapsed && (
             <span className="min-w-0">
-              <span className="block truncate text-base font-bold">HOIDSS</span>
-              <span className="block truncate text-xs text-muted-foreground font-medium">Operations Intelligence</span>
+              <span className="block truncate text-base font-bold">{brandTitle}</span>
+              <span className="block truncate text-xs text-muted-foreground font-medium">{brandSubtitle}</span>
             </span>
           )}
         </div>
 
         {!collapsed && (
-          <div className="mx-4 mb-6 rounded-2xl border border-sidebar-border bg-sidebar-accent/60 p-4">
+          <div className="mx-4 mb-4 shrink-0 rounded-2xl border border-sidebar-border bg-sidebar-accent/60 p-4">
             <p className="text-sm font-semibold leading-5">{HOSTEL.name}</p>
             <p className="mt-1 text-xs text-muted-foreground font-medium">{HOSTEL.shift}</p>
           </div>
         )}
 
-        <nav className="px-4">
+        <nav className="flex-1 min-h-0 overflow-y-auto px-4 pb-2">
           <p className={cn("label-eyebrow mb-3 px-2 font-bold tracking-widest", collapsed && "sr-only")}>
-            {t("nav.operations", "Operations")}
+            {sectionEyebrow}
           </p>
           <ul className="space-y-1.5">
-            {INCHARGE_NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const isActive = !item.isExternal && activeTab === item.id;
               const Icon = item.icon;
 
@@ -123,6 +160,8 @@ export function HostelSidebar({
                 <li key={item.id}>
                   <button
                     type="button"
+                    value={item.id}
+                    data-tab={item.id}
                     onClick={() => handleNavClick(item)}
                     className={cn(
                       "flex w-full items-center gap-3.5 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none cursor-pointer",
@@ -149,7 +188,7 @@ export function HostelSidebar({
         </nav>
       </div>
 
-      <div className="space-y-2 px-4 pb-6 border-t border-sidebar-border/70 pt-4">
+      <div className="shrink-0 space-y-2 px-4 pb-4 border-t border-sidebar-border/70 pt-3">
         {/* Dynamic Authenticated User Info */}
         <div className="flex items-center gap-3 rounded-xl px-2 py-2">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary/15 text-primary text-xs font-bold">
@@ -157,8 +196,8 @@ export function HostelSidebar({
           </span>
           {!collapsed && (
             <div className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold">{user?.name || "Hostel In-Charge"}</span>
-              <span className="block truncate text-xs text-muted-foreground font-medium">Hostel In-Charge</span>
+              <span className="block truncate text-sm font-semibold">{user?.name || roleTitle || (user?.role === "MAIN_ADMIN" ? "System Administrator" : "Hostel In-Charge")}</span>
+              <span className="block truncate text-xs text-muted-foreground font-medium">{roleTitle || (user?.role === "MAIN_ADMIN" ? "Main System Administrator" : "Hostel In-Charge")}</span>
             </div>
           )}
         </div>
@@ -198,9 +237,23 @@ export function HostelSidebar({
 export function TopBar({
   activeTab = "overview",
   onSelectTab,
+  navItems = INCHARGE_NAV_ITEMS,
+  getTabTitle,
+  extraActions,
+  brandTitle = "HOIDSS",
+  brandSubtitle = "Operations Intelligence",
+  sectionEyebrow = "Operations",
+  roleTitle,
 }: {
   activeTab?: string;
   onSelectTab?: (tab: string) => void;
+  navItems?: NavItem[];
+  getTabTitle?: (tab: string) => string;
+  extraActions?: React.ReactNode;
+  brandTitle?: string;
+  brandSubtitle?: string;
+  sectionEyebrow?: string;
+  roleTitle?: string;
 }) {
   const { theme, toggleTheme } = useTheme();
   const { user, logout } = useContext(AuthContext);
@@ -230,16 +283,29 @@ export function TopBar({
     setSearchOpen(false);
   };
 
-  const getTabTitle = () => {
+  const resolveTitle = () => {
+    if (getTabTitle) return getTabTitle(activeTab);
     switch (activeTab) {
+      case "departments":
+        return "Operational Departments Oversight";
       case "complaints":
         return "Complaints & Spatial Hotspots";
+      case "monitoring":
+        return "Live Complaints Feed & Triage";
       case "residents":
         return "Residents Directory & Room Occupancy";
       case "staff":
         return "Staff Oversight & Resolution Attribution";
       case "admissions":
         return "Student Admissions & Eligibility Management";
+      case "users":
+        return "User & Access Management";
+      case "security":
+        return "Campus Security & Perimeter Watch";
+      case "antiragging":
+        return "Strictly Confidential Anti-Ragging Cell";
+      case "audit":
+        return "Administrative & Security Audit Logs";
       case "overview":
       default:
         return "Today's Operational Status";
@@ -254,7 +320,7 @@ export function TopBar({
         .join("")
         .slice(0, 2)
         .toUpperCase()
-    : "IC";
+    : (user?.role === "MAIN_ADMIN" ? "AD" : "IC");
 
   return (
     <>
@@ -277,7 +343,7 @@ export function TopBar({
                 <span className="truncate font-semibold text-foreground">{HOSTEL.name}</span>
               </nav>
               <div className="mt-1 flex min-w-0 items-center gap-2.5 sm:gap-3.5">
-                <h1 className="truncate text-base font-bold sm:text-xl">{getTabTitle()}</h1>
+                <h1 className="truncate text-base font-bold sm:text-xl">{resolveTitle()}</h1>
                 <StatusPill health={HOSTEL.status === "Stable" ? "ok" : HOSTEL.status === "Strained" ? "warn" : "crit"}>
                   {HOSTEL.status}
                 </StatusPill>
@@ -286,16 +352,18 @@ export function TopBar({
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
+            {extraActions}
             {/* Functional Search Bar */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setSearchOpen((v) => !v)}
-                className="hidden items-center gap-2.5 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:border-border-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:flex cursor-pointer"
+                className="hidden items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:border-border-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:flex cursor-pointer"
               >
-                <Search className="h-4 w-4" aria-hidden />
-                <span>{searchQuery ? `Searching: ${searchQuery}` : "Search rooms, staff, complaints"}</span>
-                <kbd className="ml-6 rounded border border-border px-2 py-0.5 text-[0.625rem] font-mono">⌘K</kbd>
+                <Search className="h-4 w-4 shrink-0" aria-hidden />
+                <span className="hidden xl:inline">{searchQuery ? `Searching: ${searchQuery}` : "Search rooms, staff, complaints"}</span>
+                <span className="xl:hidden hidden md:inline">{searchQuery ? `Search: ${searchQuery}` : "Search"}</span>
+                <kbd className="ml-2 hidden xl:inline-block rounded border border-border px-1.5 py-0.5 text-[0.625rem] font-mono">⌘K</kbd>
               </button>
 
               {searchOpen && (
@@ -340,10 +408,13 @@ export function TopBar({
               <button
                 type="button"
                 onClick={() => setDateOpen((v) => !v)}
-                className="hidden items-center gap-2.5 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:border-border-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:flex cursor-pointer"
+                className="hidden items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:border-border-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden xl:flex cursor-pointer"
               >
-                <Calendar className="h-4 w-4" aria-hidden />
-                <span>{scope.dateRange || "Last 14 days"}</span>
+                <Calendar className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+                <div className="text-left leading-tight">
+                  <span className="block font-semibold text-foreground text-xs">{scope.dateRange || "Last 7 days"}</span>
+                  <span className="block text-[10px] text-muted-foreground">{scopeLabel(scope)} · All departments</span>
+                </div>
               </button>
 
               {dateOpen && (
@@ -384,7 +455,6 @@ export function TopBar({
             <AdminNotificationBell />
           </div>
         </div>
-        <ContextBar />
       </header>
 
       {/* Mobile Operations Navigation Drawer */}
@@ -396,9 +466,9 @@ export function TopBar({
                 <Building2 className="h-5 w-5" aria-hidden />
               </span>
               <div className="min-w-0">
-                <SheetTitle className="text-base font-bold">HOIDSS</SheetTitle>
+                <SheetTitle className="text-base font-bold">{brandTitle}</SheetTitle>
                 <SheetDescription className="text-xs text-muted-foreground font-medium">
-                  Operations Intelligence
+                  {brandSubtitle}
                 </SheetDescription>
               </div>
             </div>
@@ -411,10 +481,10 @@ export function TopBar({
 
           <div className="flex-1 overflow-y-auto px-3 py-2">
             <p className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {t("nav.operations", "Operations")}
+              {sectionEyebrow}
             </p>
             <ul className="space-y-1">
-              {INCHARGE_NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const isActive = !item.isExternal && activeTab === item.id;
                 const Icon = item.icon;
 
@@ -422,6 +492,8 @@ export function TopBar({
                   <li key={item.id}>
                     <button
                       type="button"
+                      value={item.id}
+                      data-tab={item.id}
                       onClick={() => {
                         setMobileNavOpen(false);
                         if (item.isExternal) {
@@ -429,7 +501,7 @@ export function TopBar({
                         } else if (onSelectTab) {
                           onSelectTab(item.id);
                         } else {
-                          navigate(`/incharge-dashboard?tab=${item.id}`);
+                          navigate(`?tab=${item.id}`);
                         }
                       }}
                       className={cn(
@@ -460,8 +532,8 @@ export function TopBar({
                 {initials}
               </span>
               <div className="min-w-0">
-                <span className="block truncate text-xs font-semibold">{user?.name || "Hostel In-Charge"}</span>
-                <span className="block truncate text-[10px] text-muted-foreground">Hostel In-Charge</span>
+                <span className="block truncate text-xs font-semibold">{user?.name || roleTitle || (user?.role === "MAIN_ADMIN" ? "System Administrator" : "Hostel In-Charge")}</span>
+                <span className="block truncate text-[10px] text-muted-foreground">{roleTitle || (user?.role === "MAIN_ADMIN" ? "Main System Administrator" : "Hostel In-Charge")}</span>
               </div>
             </div>
             <button

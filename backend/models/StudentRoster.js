@@ -79,6 +79,23 @@ const StudentRosterSchema = new mongoose.Schema({
         required: true,
         trim: true
     },
+    institution: {
+        type: String,
+        default: "PICT",
+        trim: true
+    },
+    isHostelResident: {
+        type: Boolean,
+        default: true
+    },
+    admissionDate: {
+        type: Date,
+        default: null
+    },
+    departureDate: {
+        type: Date,
+        default: null
+    },
     admissionStatus: {
         type: String,
         enum: ["PENDING_APPROVAL", "APPROVED", "REJECTED", "REVOKED"],
@@ -108,7 +125,6 @@ const StudentRosterSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 StudentRosterSchema.index({ doorNumber: 1 });
-StudentRosterSchema.index({ admissionStatus: 1 });
 StudentRosterSchema.index({ admissionStatus: 1, updatedAt: -1 });
 StudentRosterSchema.index({ registrationStatus: 1 });
 StudentRosterSchema.index({ branch: 1 });

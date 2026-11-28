@@ -2,13 +2,13 @@ const express = require("express");
 const router = express.Router();
 const Room = require("../models/Room");
 const { Student } = require("../models/User");
-const { authMiddleware, wardenMiddleware, wardenOrStaffMiddleware } = require("../middleware/auth");
+const { authMiddleware, wardenMiddleware, wardenOrStaffMiddleware, requirePermission } = require("../middleware/auth");
 const { roomLimiter } = require("../middleware/rateLimiter");
 const { isValidRoom, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
 const { checkRoomCapacity, assignStudentRoomAtomic } = require("../services/roomOccupancyService");
 
 // ================= CREATE ROOM =================
-router.post("/create", authMiddleware, wardenMiddleware, async (req, res) => {
+router.post("/create", authMiddleware, requirePermission("rooms:allocate"), async (req, res) => {
     try {
         const { roomNumber, capacity } = req.body;
         const cleanRoom = String(roomNumber || "").trim();
@@ -39,7 +39,7 @@ router.post("/create", authMiddleware, wardenMiddleware, async (req, res) => {
 });
 
 // ================= ALLOCATE ROOM =================
-router.post("/", authMiddleware, wardenMiddleware, roomLimiter, async (req, res) => {
+router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimiter, async (req, res) => {
     try {
         const { name, room } = req.body;
         if (!name || !room) {

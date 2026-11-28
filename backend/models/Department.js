@@ -6,17 +6,73 @@ const WorkloadPolicySchema = new mongoose.Schema({
     weightOverdue: { type: Number, default: 2 },
     balancingStrategy: {
         type: String,
-        enum: ["LEAST_ACTIVE_LOAD", "ROUND_ROBIN", "SKILL_WEIGHTED"],
-        default: "LEAST_ACTIVE_LOAD"
+        enum: [
+            "LEAST_ACTIVE_LOAD",
+            "LOWEST_WORKLOAD",
+            "ROUND_ROBIN",
+            "PRIORITY_AWARE",
+            "MANUAL_FALLBACK",
+            "SKILL_WEIGHTED"
+        ],
+        default: "LOWEST_WORKLOAD"
     },
-    autoAssignIndividual: { type: Boolean, default: false }
+    autoAssignIndividual: { type: Boolean, default: true },
+    ackDeadlineMinutes: { type: Number, default: 60 },
+    autoReassignOnAckTimeout: { type: Boolean, default: false },
+    slaMinutes: {
+        emergency: { type: Number, default: 120 }, // 2 hours
+        high: { type: Number, default: 360 },      // 6 hours
+        normal: { type: Number, default: 1440 },   // 24 hours
+        low: { type: Number, default: 2880 }       // 48 hours
+    }
+}, { _id: false });
+
+const PriorityEscalationThresholdsSchema = new mongoose.Schema({
+    emergency: { type: Number, default: 2 },   // 2 hours for urgent safety/emergency
+    high: { type: Number, default: 12 },       // 12 hours for high priority
+    normal: { type: Number, default: 48 },     // 48 hours (2 days) default standard threshold
+    low: { type: Number, default: 72 }         // 72 hours (3 days) default low threshold
 }, { _id: false });
 
 const EscalationPolicySchema = new mongoose.Schema({
+    unresolvedThresholdHours: { type: Number, default: 48 }, // 48-72 hours default standard threshold
+    priorityThresholdsHours: {
+        type: PriorityEscalationThresholdsSchema,
+        default: () => ({ emergency: 2, high: 12, normal: 48, low: 72 })
+    },
     ackDeadlineMinutes: { type: Number, default: 120 },       // 2 hours to acknowledge assignment
     startDeadlineMinutes: { type: Number, default: 240 },     // 4 hours to start work
-    resolveDeadlineMinutes: { type: Number, default: 1440 },  // 24 hours to resolve
+    resolveDeadlineMinutes: { type: Number, default: 2880 },  // 48 hours to resolve
     reEscalationIntervalMinutes: { type: Number, default: 360 } // Repeat escalation every 6 hours
+}, { _id: false });
+
+const NotificationConfigSchema = new mongoose.Schema({
+    notifySupervisor: {
+        type: Boolean,
+        default: true
+    },
+    notifyIncharge: {
+        type: Boolean,
+        default: true
+    },
+    notifyAssignedStaff: {
+        type: Boolean,
+        default: true
+    },
+    notifyCustomRecipients: {
+        type: Boolean,
+        default: true
+    },
+    events: {
+        onNewComplaint: { type: Boolean, default: true },
+        onAssignment: { type: Boolean, default: true },
+        onUnassigned: { type: Boolean, default: true },
+        onAckDelay: { type: Boolean, default: true },
+        onStartDelay: { type: Boolean, default: true },
+        onEscalation: { type: Boolean, default: true },
+        onReassignment: { type: Boolean, default: true },
+        onResolution: { type: Boolean, default: true }
+    }
 }, { _id: false });
 
 const DepartmentSchema = new mongoose.Schema({
@@ -62,6 +118,10 @@ const DepartmentSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: "User"
     }],
+    notificationConfig: {
+        type: NotificationConfigSchema,
+        default: () => ({})
+    },
     workloadPolicy: {
         type: WorkloadPolicySchema,
         default: () => ({})
@@ -86,5 +146,6 @@ const DepartmentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 DepartmentSchema.index({ isActive: 1 });
+DepartmentSchema.index({ complaintCategories: 1, isActive: 1 });
 
 module.exports = mongoose.model("Department", DepartmentSchema);

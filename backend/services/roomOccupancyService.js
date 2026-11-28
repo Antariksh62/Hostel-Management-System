@@ -13,7 +13,7 @@ async function syncRoomOccupancy() {
     try {
         const [studentAgg, rosterAgg] = await Promise.all([
             Student.aggregate([
-                { $match: { role: "STUDENT", doorNumber: { $exists: true, $nin: [null, ""] } } },
+                { $match: { role: "STUDENT", isActive: true, doorNumber: { $exists: true, $nin: [null, ""] } } },
                 {
                     $group: {
                         _id: "$doorNumber",
@@ -423,6 +423,50 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
 }
 
 /**
+ * Concurrency-safe atomic vacating of a student's room on deactivation or checkout.
+ * Releases bed in RoomOccupancy and legacy Room, updates student doorNumber and roomHistory.
+ */
+async function vacateStudentRoomAtomic({ studentId, adminName = "System", reason = "Student vacated" }) {
+    const student = await Student.findOne({ _id: studentId, role: "STUDENT" });
+    if (!student || !student.doorNumber) {
+        return { success: true, vacated: false };
+    }
+    const oldRoom = String(student.doorNumber).trim();
+    student.roomHistory = student.roomHistory || [];
+    student.roomHistory.push({
+        previousRoom: oldRoom,
+        newRoom: "Unassigned",
+        changedBy: adminName,
+        reason: reason.trim(),
+        changedAt: new Date()
+    });
+    student.doorNumber = "";
+    await student.save();
+
+    if (isValidRoom(oldRoom)) {
+        await RoomOccupancy.findOneAndUpdate(
+            { roomNumber: oldRoom, occupants: student._id },
+            {
+                $pull: { occupants: student._id },
+                $inc: { occupantCount: -1 },
+                $set: { updatedAt: new Date() }
+            }
+        );
+        try {
+            const curStudents = await Student.find({ doorNumber: oldRoom, role: "STUDENT", isActive: true }, "fullName name prn");
+            const occupantsList = curStudents.map(s => ({ name: s.fullName || s.name || s.prn }));
+            await Room.updateOne(
+                { roomNumber: oldRoom },
+                { $set: { occupants: occupantsList } }
+            );
+        } catch (err) {
+            logger.warn(`Non-critical Room legacy sync error on vacate: ${err.message}`);
+        }
+    }
+    return { success: true, vacated: true, room: oldRoom };
+}
+
+/**
  * Calculate projected occupancy across all 77 rooms for a proposed batch of CSV records.
  * Accurately tracks additions, removals, and prevents double-counting existing occupants.
  */
@@ -518,6 +562,7 @@ module.exports = {
     syncRoomOccupancy,
     checkRoomCapacity,
     assignStudentRoomAtomic,
+    vacateStudentRoomAtomic,
     atomicReserveRoomRoster,
     atomicReleaseRoomRoster,
     atomicConvertRosterToRegistered,

@@ -14,7 +14,7 @@ import ResidentReports from "@/components/residents/ResidentReports";
 export default function ResidentManagement() {
   const { t } = useTranslation();
   const { user } = useContext(AuthContext);
-  const isHeadWarden = user?.role === "HEADWARDEN";
+  const canImport = ["HEADWARDEN", "INCHARGE", "MAIN_ADMIN"].includes(user?.role);
 
   const [activeTab, setActiveTab] = useState("directory");
   const [selectedResidentId, setSelectedResidentId] = useState(null);
@@ -39,7 +39,7 @@ export default function ResidentManagement() {
       </div>
 
       <Tabs
-        value={activeTab === "import" && !isHeadWarden ? "directory" : activeTab}
+        value={activeTab === "import" && !canImport ? "directory" : activeTab}
         onValueChange={setActiveTab}
         className="space-y-6"
       >
@@ -57,11 +57,11 @@ export default function ResidentManagement() {
             <span>{t("residents.reports_tab", "Reports & Analytics")}</span>
           </TabsTrigger>
 
-          {/* CSV Import is strictly exclusive to HEADWARDEN */}
-          {isHeadWarden && (
+          {/* CSV/Excel Import authorized for HEADWARDEN, INCHARGE, MAIN_ADMIN */}
+          {canImport && (
             <TabsTrigger value="import" className="gap-2">
               <FileSpreadsheet className="size-4" />
-              <span>{t("common.import", "CSV Import")}</span>
+              <span>{t("common.import", "Bulk Import")}</span>
             </TabsTrigger>
           )}
         </TabsList>
@@ -78,7 +78,7 @@ export default function ResidentManagement() {
           <ResidentReports />
         </TabsContent>
 
-        {isHeadWarden && (
+        {canImport && (
           <TabsContent value="import" className="space-y-4 focus-visible:outline-none">
             <ResidentImport />
           </TabsContent>

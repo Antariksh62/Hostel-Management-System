@@ -1182,45 +1182,62 @@ async function backfillExistingStudents() {
         let backfilled = 0;
 
         for (const st of students) {
-            const existing = await StudentRoster.findOne({
-                $or: [{ prn: st.prn }, { email: st.email }]
-            });
-
-            if (!existing) {
-                const roster = new StudentRoster({
-                    prn: st.prn || `LEGACY_${st._id}`,
-                    name: st.fullName || st.name || "Hostel Resident",
-                    rollNumber: st.rollNumber || "N/A",
-                    email: st.email,
-                    branch: st.branch || "CE",
-                    year: st.year || "FY",
-                    division: st.classDiv || "",
-                    doorNumber: st.doorNumber || "101",
-                    studentMobile: st.mobileNumber || "9876543210",
-                    parentMobile: st.guardianPhone || "9876543211",
-                    admissionStatus: "APPROVED",
-                    registrationStatus: st.profileComplete ? "REGISTERED" : "REGISTRATION_STARTED",
-                    userId: st._id,
-                    statusHistory: [{
-                        fromStatus: "NONE",
-                        toStatus: "APPROVED",
-                        changedBy: { name: "System Legacy Migration", role: "SYSTEM" },
-                        reason: "Pre-existing registered student auto-backfilled to authorized roster",
-                        timestamp: new Date()
-                    }],
-                    auditTrail: [{
-                        action: "LEGACY_STUDENT_BACKFILLED",
-                        performedBy: { name: "System Legacy Migration", role: "SYSTEM" },
-                        details: { studentId: st._id, prn: st.prn, email: st.email },
-                        timestamp: new Date()
-                    }]
+            try {
+                const existing = await StudentRoster.findOne({
+                    $or: [{ prn: st.prn }, { email: st.email }]
                 });
-                await roster.save();
-                backfilled++;
-            } else if (!existing.userId) {
-                existing.userId = st._id;
-                existing.registrationStatus = st.profileComplete ? "REGISTERED" : "REGISTRATION_STARTED";
-                await existing.save();
+
+                if (!existing) {
+                    const roster = new StudentRoster({
+                        prn: st.prn || `LEGACY_${st._id}`,
+                        name: st.fullName || st.name || "Hostel Resident",
+                        rollNumber: st.rollNumber || "N/A",
+                        email: st.email,
+                        branch: st.branch || "CE",
+                        year: st.year || "FY",
+                        division: st.classDiv || "",
+                        doorNumber: st.doorNumber || "101",
+                        studentMobile: st.mobileNumber || "9876543210",
+                        parentMobile: st.guardianPhone || "9876543211",
+                        admissionStatus: "APPROVED",
+                        registrationStatus: st.profileComplete ? "REGISTERED" : "REGISTRATION_STARTED",
+                        userId: st._id,
+                        statusHistory: [{
+                            fromStatus: "NONE",
+                            toStatus: "APPROVED",
+                            changedBy: { name: "System Legacy Migration", role: "SYSTEM" },
+                            reason: "Pre-existing registered student auto-backfilled to authorized roster",
+                            timestamp: new Date()
+                        }],
+                        auditTrail: [{
+                            action: "LEGACY_STUDENT_BACKFILLED",
+                            performedBy: { name: "System Legacy Migration", role: "SYSTEM" },
+                            details: { studentId: st._id, prn: st.prn, email: st.email },
+                            timestamp: new Date()
+                        }]
+                    });
+                    await roster.save();
+                    backfilled++;
+                } else if (!existing.userId) {
+                    const updateFields = {
+                        userId: st._id,
+                        registrationStatus: st.profileComplete ? "REGISTERED" : "REGISTRATION_STARTED"
+                    };
+                    if (!existing.name) updateFields.name = st.fullName || st.name || "Hostel Resident";
+                    if (!existing.branch) updateFields.branch = st.branch || "CE";
+                    if (!existing.rollNumber) updateFields.rollNumber = st.rollNumber || "N/A";
+                    if (!existing.doorNumber) updateFields.doorNumber = st.doorNumber || "101";
+                    if (!existing.studentMobile) updateFields.studentMobile = st.mobileNumber || "9876543210";
+                    if (!existing.parentMobile) updateFields.parentMobile = st.guardianPhone || "9876543211";
+
+                    await StudentRoster.updateOne(
+                        { _id: existing._id },
+                        { $set: updateFields }
+                    );
+                    backfilled++;
+                }
+            } catch (studentErr) {
+                logger.warn(`[ADMISSION] Error backfilling student ${st._id} (${st.email}): ${studentErr.message}`);
             }
         }
 

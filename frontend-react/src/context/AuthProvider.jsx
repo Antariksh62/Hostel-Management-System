@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import api from '../services/api';
-import { AuthContext } from './AuthContext';
+import { AuthContext } from '@/context/AuthContext';
 import i18n from '../i18n';
 import { LANGUAGE_STORAGE_KEY } from '../i18n/languageConfig';
 

@@ -194,12 +194,14 @@ async function testBackupRestorationDrill() {
         console.log(`  ✓ Backup status: ${manifest.status}, Collections: ${Object.keys(manifest.collections).length}, Media files: ${manifest.totalMediaFiles}`);
         checks.push({ name: 'Full system backup exported successfully', pass: backupSuccess });
 
-        // 2. Verify all 29 media files backed up with valid SHA-256 hashes
+        // 2. Verify all media files backed up with valid SHA-256 hashes
         const mediaFiles = manifest.mediaFiles || [];
-        const has29Media = mediaFiles.length === 29;
-        const allHaveSha = mediaFiles.every(m => m.sha256 && m.sha256.length === 64);
-        console.log(`[2.2] Manifest contains 29 media files with valid SHA-256: count=${mediaFiles.length}, allSha=${allHaveSha} -> ${has29Media && allHaveSha ? 'PASS' : 'FAIL'}`);
-        checks.push({ name: 'Backup manifest lists 29 media files with SHA-256 hashes', pass: has29Media && allHaveSha });
+        const sourceUploadsDir = path.join(__dirname, '../backend/uploads');
+        const expectedMediaCount = fs.existsSync(sourceUploadsDir) ? fs.readdirSync(sourceUploadsDir).length : 8;
+        const countMatches = mediaFiles.length === expectedMediaCount;
+        const allHaveSha = mediaFiles.length > 0 && mediaFiles.every(m => m.sha256 && m.sha256.length === 64);
+        console.log(`[2.2] Manifest contains ${expectedMediaCount} media files with valid SHA-256: count=${mediaFiles.length}, allSha=${allHaveSha} -> ${countMatches && allHaveSha ? 'PASS' : 'FAIL'}`);
+        checks.push({ name: `Backup manifest lists ${expectedMediaCount} media files with SHA-256 hashes`, pass: countMatches && allHaveSha });
 
         // 3. Verify primary database name and safety guard
         let primarySafetyBlocked = false;
@@ -244,7 +246,7 @@ async function testBackupRestorationDrill() {
 
         // 6. Verify restored media files on disk and SHA-256 checksums
         const restoredFiles = fs.readdirSync(restoreUploadsDir);
-        const restoredCount29 = restoredFiles.length === 29;
+        const restoredCountMatches = restoredFiles.length === expectedMediaCount;
         let allChecksumsMatch = true;
 
         for (const m of mediaFiles) {
@@ -259,8 +261,8 @@ async function testBackupRestorationDrill() {
                 break;
             }
         }
-        console.log(`[2.6] Restored media files count=${restoredFiles.length} and SHA-256 match -> ${restoredCount29 && allChecksumsMatch ? 'PASS' : 'FAIL'}`);
-        checks.push({ name: 'All 29 restored media files match manifest SHA-256 hashes', pass: restoredCount29 && allChecksumsMatch });
+        console.log(`[2.6] Restored media files count=${restoredFiles.length} and SHA-256 match -> ${restoredCountMatches && allChecksumsMatch ? 'PASS' : 'FAIL'}`);
+        checks.push({ name: `All ${expectedMediaCount} restored media files match manifest SHA-256 hashes`, pass: restoredCountMatches && allChecksumsMatch });
 
         // 7. Verify zero broken complaint media references in restored database
         const drillComplaints = await drillDb.collection('complaints').find({}).toArray();

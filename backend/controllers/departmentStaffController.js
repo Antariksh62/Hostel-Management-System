@@ -238,6 +238,7 @@ exports.claimComplaint = async (req, res) => {
         const { id } = req.params;
         const staff = await User.findById(req.user.id);
         if (!staff) return res.status(404).json({ message: "Staff user not found" });
+        if (staff.isActive === false) return res.status(403).json({ message: "Your account is deactivated." });
 
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
@@ -248,8 +249,29 @@ exports.claimComplaint = async (req, res) => {
             return res.status(403).json({ message: "Access denied: This complaint does not belong to your department." });
         }
 
+        const expectedVersion = req.body.expectedVersion !== undefined ? req.body.expectedVersion : req.body.version;
+        if (expectedVersion !== undefined && complaint.__v !== Number(expectedVersion)) {
+            return res.status(409).json({
+                message: "Conflict: This complaint was modified simultaneously by another session. Please refresh.",
+                code: "STALE_UPDATE_CONFLICT",
+                currentVersion: complaint.__v
+            });
+        }
+
+        if (complaint.assignedTo && String(complaint.assignedTo) === String(staff._id)) {
+            return res.status(200).json({
+                success: true,
+                message: "Job is already claimed by you.",
+                isDuplicate: true,
+                complaint
+            });
+        }
+
         if (complaint.assignedTo && String(complaint.assignedTo) !== String(staff._id) && !staff.isSupervisor) {
-            return res.status(400).json({ message: "Complaint is already assigned to another staff member." });
+            return res.status(409).json({
+                message: "Conflict: This complaint has already been claimed by or assigned to another staff member.",
+                code: "CONCURRENT_ASSIGNMENT_CONFLICT"
+            });
         }
 
         const now = new Date();
@@ -359,7 +381,7 @@ exports.assignDepartmentComplaint = async (req, res) => {
             title: "New Job Assigned by Supervisor",
             message: `Supervisor ${caller.name} assigned you to: ${complaint.title}`,
             link: "/staff-dashboard"
-        }).catch(() => {});
+        }).catch(() => { });
 
         res.json({ success: true, message: `Assigned to ${targetStaff.name}`, complaint: populatedComplaint || complaint });
     } catch (err) {
@@ -379,10 +401,10 @@ exports.getMyAssignedJobs = async (req, res) => {
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["CONFIRMED", "CLOSED"] }
         })
-        .populate("studentId", "name email doorNumber mobileNumber")
-        .populate("departmentId", "name code")
-        .sort({ priority: -1, createdAt: -1 })
-        .lean();
+            .populate("studentId", "name email doorNumber mobileNumber")
+            .populate("departmentId", "name code")
+            .sort({ priority: -1, createdAt: -1 })
+            .lean();
 
         // Map strictly to permitted fields for employee visibility
         const sanitized = complaints.map(c => ({
@@ -421,10 +443,10 @@ exports.getMyWorkHistory = async (req, res) => {
             assignedTo: staffId,
             status: "Resolved"
         })
-        .populate("studentId", "name doorNumber mobileNumber")
-        .sort({ resolvedAt: -1, createdAt: -1 })
-        .limit(100)
-        .lean();
+            .populate("studentId", "name doorNumber mobileNumber")
+            .sort({ resolvedAt: -1, createdAt: -1 })
+            .limit(100)
+            .lean();
 
         const sanitized = history.map(c => ({
             id: c._id,
@@ -453,6 +475,16 @@ exports.acceptJob = async (req, res) => {
         const { id } = req.params;
         const complaint = await Complaint.findOne({ _id: id, assignedTo: req.user.id });
         if (!complaint) return res.status(404).json({ message: "Complaint not found or not assigned to you." });
+
+        if (complaint.acceptedAt || complaint.lifecycleState === "ACCEPTED") {
+            return res.status(200).json({
+                success: true,
+                message: "Job already accepted.",
+                isDuplicate: true,
+                acceptedAt: complaint.acceptedAt,
+                complaint
+            });
+        }
 
         const now = new Date();
         complaint.acceptedAt = now;
@@ -493,10 +525,54 @@ exports.acceptJob = async (req, res) => {
 exports.startWork = async (req, res) => {
     try {
         const { id } = req.params;
-        const complaint = await Complaint.findOne({ _id: id, assignedTo: req.user.id });
-        if (!complaint) return res.status(404).json({ message: "Complaint not found or not assigned to you." });
+        const expectedVersion = req.body.expectedVersion !== undefined ? req.body.expectedVersion : req.body.version;
+
+        const complaint = await Complaint.findById(id);
+        if (!complaint) return res.status(404).json({ message: "Complaint not found." });
+
+        if (complaint.assignedTo && String(complaint.assignedTo) !== String(req.user.id)) {
+            return res.status(409).json({
+                message: "Conflict: This complaint is assigned to another staff member and cannot be started by you.",
+                code: "COMPLAINT_REASSIGNED_CONFLICT"
+            });
+        }
+        if (!complaint.assignedTo) {
+            return res.status(403).json({
+                message: "Access denied: You must claim or be assigned to this complaint before starting work.",
+                code: "NOT_ASSIGNED"
+            });
+        }
+
+        if (expectedVersion !== undefined && complaint.__v !== Number(expectedVersion)) {
+            return res.status(409).json({
+                message: "Conflict: This complaint was modified by another session. Please refresh.",
+                code: "STALE_UPDATE_CONFLICT",
+                currentVersion: complaint.__v
+            });
+        }
+
+        if (complaint.status === "In Progress") {
+            return res.status(200).json({
+                success: true,
+                message: "Work is already in progress.",
+                isDuplicate: true,
+                workStartedAt: complaint.workStartedAt || complaint.updatedAt,
+                complaint
+            });
+        }
+        if (complaint.status === "Resolved") {
+            return res.status(400).json({
+                message: "Invalid transition: Cannot start work on a resolved complaint. The complaint must be reopened first."
+            });
+        }
 
         const now = new Date();
+        const previousState = {
+            status: complaint.status,
+            lifecycleState: complaint.lifecycleState,
+            workStartedAt: complaint.workStartedAt
+        };
+
         complaint.workStartedAt = now;
         complaint.lifecycleState = "IN_PROGRESS";
         complaint.status = "In Progress";
@@ -514,6 +590,7 @@ exports.startWork = async (req, res) => {
             complaintId: complaint._id,
             eventType: "WORK_STARTED",
             actor: { id: req.user.id, name: req.user.name || "Staff", role: req.user.role },
+            previousState,
             newState: { status: "In Progress", lifecycleState: "IN_PROGRESS", workStartedAt: now },
             note: "Staff began physical or technical work on the complaint"
         });
@@ -526,6 +603,12 @@ exports.startWork = async (req, res) => {
 
         res.json({ success: true, message: "Work started", workStartedAt: now });
     } catch (err) {
+        if (err.name === "VersionError") {
+            return res.status(409).json({
+                message: "Conflict: This complaint was modified simultaneously by another session. Please refresh.",
+                code: "STALE_UPDATE_CONFLICT"
+            });
+        }
         res.status(500).json({ message: "Failed to start work", error: err.message });
     }
 };
@@ -574,14 +657,62 @@ exports.completeWork = async (req, res) => {
         const { id } = req.params;
         const resolutionNote = (req.body.resolutionNote || req.body.resolutionNotes || "").trim();
         const afterPhotos = req.body.afterPhotos;
+        const expectedVersion = req.body.expectedVersion !== undefined ? req.body.expectedVersion : req.body.version;
+
         if (!resolutionNote) {
             return res.status(400).json({ message: "A resolution note describing the completed work is required." });
         }
 
-        const complaint = await Complaint.findOne({ _id: id, assignedTo: req.user.id });
-        if (!complaint) return res.status(404).json({ message: "Complaint not found or not assigned to you." });
+        const complaint = await Complaint.findById(id);
+        if (!complaint) return res.status(404).json({ message: "Complaint not found." });
+
+        // Conflict check: Reassigned to another staff member
+        if (complaint.assignedTo && String(complaint.assignedTo) !== String(req.user.id)) {
+            return res.status(409).json({
+                message: "Conflict: This complaint was reassigned to another staff member and can no longer be resolved by you.",
+                code: "COMPLAINT_REASSIGNED_CONFLICT"
+            });
+        }
+        if (!complaint.assignedTo) {
+            return res.status(403).json({
+                message: "Access denied: You must be assigned to this complaint before resolving it.",
+                code: "NOT_ASSIGNED"
+            });
+        }
+
+        // Stale update check
+        if (expectedVersion !== undefined && complaint.__v !== Number(expectedVersion)) {
+            return res.status(409).json({
+                message: "Conflict: This complaint was updated by another session. Please refresh.",
+                code: "STALE_UPDATE_CONFLICT",
+                currentVersion: complaint.__v
+            });
+        }
+
+        // Idempotent duplicate check
+        if (complaint.status === "Resolved") {
+            return res.status(200).json({
+                success: true,
+                message: "Complaint is already marked as resolved.",
+                isDuplicate: true,
+                complaint
+            });
+        }
+
+        // Invalid transition check: cannot resolve un-started complaint
+        if (complaint.status === "Pending") {
+            return res.status(400).json({
+                message: "Invalid transition: Cannot mark work completed before starting work."
+            });
+        }
 
         const now = new Date();
+        const previousState = {
+            status: complaint.status,
+            lifecycleState: complaint.lifecycleState,
+            resolvedAt: complaint.resolvedAt
+        };
+
         complaint.status = "Resolved";
         complaint.lifecycleState = "AWAITING_STUDENT_CONFIRMATION";
         complaint.resolvedAt = now;
@@ -605,6 +736,7 @@ exports.completeWork = async (req, res) => {
             complaintId: complaint._id,
             eventType: "WORK_COMPLETED",
             actor: { id: req.user.id, name: req.user.name || "Staff", role: req.user.role },
+            previousState,
             newState: { status: "Resolved", lifecycleState: "AWAITING_STUDENT_CONFIRMATION", resolvedAt: now },
             note: resolutionNote.trim()
         });
@@ -623,7 +755,7 @@ exports.completeWork = async (req, res) => {
             title: "Maintenance Work Completed",
             message: `Technician completed work on "${complaint.title}". Please verify and confirm resolution.`,
             link: "/student-dashboard/complaints"
-        }).catch(() => {});
+        }).catch(() => { });
 
         const popComplaint = await Complaint.findById(complaint._id)
             .populate("studentId", "name fullName email doorNumber mobileNumber")
@@ -633,7 +765,68 @@ exports.completeWork = async (req, res) => {
 
         res.json({ success: true, message: "Work marked completed. Awaiting student verification.", resolvedAt: now });
     } catch (err) {
+        if (err.name === "VersionError") {
+            return res.status(409).json({
+                message: "Conflict: This complaint was modified simultaneously by another session. Please refresh.",
+                code: "STALE_UPDATE_CONFLICT"
+            });
+        }
         res.status(500).json({ message: "Failed to mark work completed", error: err.message });
+    }
+};
+
+/**
+ * Record a delay or blocked progress on a complaint
+ */
+exports.recordDelay = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { reason, delayReason } = req.body;
+        const delayNote = (reason || delayReason || "").trim();
+        if (!delayNote) return res.status(400).json({ message: "A reason for work delay/blockage is required." });
+
+        const complaint = await Complaint.findById(id);
+        if (!complaint) return res.status(404).json({ message: "Complaint not found." });
+
+        if (complaint.assignedTo && String(complaint.assignedTo) !== String(req.user.id)) {
+            return res.status(403).json({ message: "Access denied: Complaint is not assigned to you." });
+        }
+
+        const now = new Date();
+        complaint.lifecycleState = "DELAYED";
+        complaint.workNotes.push({
+            note: `[WORK DELAYED / BLOCKED]: ${delayNote}`,
+            addedBy: req.user.id,
+            addedByName: req.user.name || "Staff",
+            addedAt: now,
+            isDelay: true
+        });
+        complaint.statusHistory.push({
+            status: complaint.status,
+            note: `Work progress delayed: ${delayNote}`,
+            timestamp: now,
+            actor: req.user.name || "Staff",
+            actorId: req.user.id
+        });
+        await complaint.save();
+
+        await ComplaintEvent.create({
+            complaintId: complaint._id,
+            eventType: "WORK_DELAYED",
+            actor: { id: req.user.id, name: req.user.name || "Staff", role: req.user.role },
+            newState: { lifecycleState: "DELAYED", delayReason: delayNote },
+            note: delayNote
+        });
+
+        const popComplaint = await Complaint.findById(complaint._id)
+            .populate("studentId", "name fullName email doorNumber mobileNumber")
+            .populate("assignedTo", "name email staffRole designation")
+            .populate("departmentId", "name code");
+        emitComplaintStatusUpdated(popComplaint || complaint);
+
+        res.json({ success: true, message: "Delay reported successfully", complaint: popComplaint || complaint });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to record delay", error: err.message });
     }
 };
 
@@ -646,15 +839,73 @@ exports.getComplaintTimeline = async (req, res) => {
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
-        // Isolation: If staff, must be assigned to them!
-        if (req.user.role === "STAFF" && String(complaint.assignedTo) !== String(req.user.id)) {
+        // Anti-ragging isolation
+        if (complaint.isAntiRagging || complaint.isConfidential || (complaint.category && complaint.category.match(/ragging/i))) {
+            const isAuthorizedAdmin = ["MAIN_ADMIN", "INCHARGE"].includes(req.user?.role);
+            const isAntiRaggingSpecialist = (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING");
+            const isStudentOwner = String(complaint.studentId) === String(req.user.id);
+            if (!isAuthorizedAdmin && !isAntiRaggingSpecialist && !isStudentOwner) {
+                return res.status(403).json({
+                    message: "Access denied: Strictly confidential Anti-Ragging clearance required",
+                    code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
+                });
+            }
+        }
+
+        // Student isolation: must be owner or roommate
+        if (req.user.role === "STUDENT" && String(complaint.studentId) !== String(req.user.id)) {
+            const isRoommate = Boolean(req.user.doorNumber && complaint.doorNumber && req.user.doorNumber === complaint.doorNumber);
+            if (!isRoommate) {
+                return res.status(403).json({ message: "Access denied: You can only view timeline for your own complaints." });
+            }
+        }
+
+        // Staff isolation: If staff, must be assigned to them or supervisor
+        if (req.user.role === "STAFF" && String(complaint.assignedTo) !== String(req.user.id) && !req.user.isSupervisor) {
             return res.status(403).json({ message: "Access denied: You can only view timeline for complaints assigned to you." });
         }
 
-        const events = await ComplaintEvent.find({ complaintId: complaint._id }).sort({ timestamp: 1 }).lean();
+        let events = await ComplaintEvent.find({ complaintId: complaint._id }).sort({ timestamp: 1 }).lean();
+        if (req.user.role === "STUDENT") {
+            events = events.filter(e => !["ESCALATED", "MANAGEMENT_ACKNOWLEDGED", "NOTIFICATION_SENT"].includes(e.eventType));
+        }
         res.json({ success: true, count: events.length, events });
     } catch (err) {
         res.status(500).json({ message: "Failed to fetch complaint timeline", error: err.message });
     }
 };
+
+/**
+ * Self-service availability status update for the authenticated employee/staff.
+ */
+exports.updateMyAvailability = async (req, res) => {
+    try {
+        const { availabilityStatus, status, shift, isAvailable, reason } = req.body;
+        const { updateEmployeeAvailability } = require("../services/staffLifecycleService");
+
+        const result = await updateEmployeeAvailability({
+            staffId: req.user.id,
+            availabilityStatus,
+            status,
+            shift,
+            isAvailable,
+            reason,
+            actor: {
+                id: req.user.id,
+                name: req.user.name,
+                role: req.user.role,
+                email: req.user.email
+            }
+        });
+
+        res.json({
+            success: true,
+            message: "Availability status updated successfully",
+            ...result
+        });
+    } catch (err) {
+        res.status(400).json({ message: err.message || "Failed to update availability" });
+    }
+};
+
 

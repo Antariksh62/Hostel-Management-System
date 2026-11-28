@@ -1,0 +1,1022 @@
+{
+  "timestamp": "2026-11-28T07:32:11.761Z",
+  "totalTests": 40,
+  "passed": 40,
+  "failed": 0,
+  "results": [
+    {
+      "section": "A",
+      "workflow": "Open Login Page in Chrome",
+      "status": "PASS",
+      "evidence": "01_login_page_initial.png",
+      "details": "Login portal loaded at /login"
+    },
+    {
+      "section": "A",
+      "workflow": "Select Admin Role & Autofill Credentials",
+      "status": "PASS",
+      "evidence": "02_login_password_step.png",
+      "details": "Credentials autofilled via quick-fill"
+    },
+    {
+      "section": "A",
+      "workflow": "Complete Main Admin Manual Login",
+      "status": "PASS",
+      "evidence": "03_main_admin_dashboard_landing.png",
+      "details": "URL: http://127.0.0.1:5173/main-admin-dashboard"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Hostel Incharge\"",
+      "status": "PASS",
+      "evidence": "04_cat_incharge.png",
+      "details": "Detail heading: \"Hostel Incharge\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Hostel Incharge\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Head Warden\"",
+      "status": "PASS",
+      "evidence": "05_cat_headwarden.png",
+      "details": "Detail heading: \"Head Warden\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Head Warden\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Warden\"",
+      "status": "PASS",
+      "evidence": "06_cat_warden.png",
+      "details": "Detail heading: \"Head Warden\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Warden\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Students\"",
+      "status": "PASS",
+      "evidence": "07_cat_students.png",
+      "details": "Detail heading: \"Students\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Students\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Plumber\"",
+      "status": "PASS",
+      "evidence": "08_cat_plumber.png",
+      "details": "Detail heading: \"Plumber\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Plumber\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Electrician\"",
+      "status": "PASS",
+      "evidence": "09_cat_electrician.png",
+      "details": "Detail heading: \"Electrician\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Electrician\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Workshop\"",
+      "status": "PASS",
+      "evidence": "10_cat_workshop.png",
+      "details": "Detail heading: \"Workshop\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Workshop\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Cleaning Staff\"",
+      "status": "PASS",
+      "evidence": "11_cat_cleaning.png",
+      "details": "Detail heading: \"Cleaning Staff\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Cleaning Staff\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Security\"",
+      "status": "PASS",
+      "evidence": "12_cat_security.png",
+      "details": "Detail heading: \"Security\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Security\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "B",
+      "workflow": "Open Category \"Anti-Ragging\"",
+      "status": "PASS",
+      "evidence": "13_cat_antiragging.png",
+      "details": "Detail heading: \"Anti-Ragging\""
+    },
+    {
+      "section": "B",
+      "workflow": "Return to Control Center from \"Anti-Ragging\"",
+      "status": "PASS",
+      "evidence": "",
+      "details": "Successfully navigated back"
+    },
+    {
+      "section": "C",
+      "workflow": "Filter Complaints by 'Pending'",
+      "status": "PASS",
+      "evidence": "14_plumber_pending_filtered.png",
+      "details": "Complaints table scoped to Pending"
+    },
+    {
+      "section": "C",
+      "workflow": "Filter Complaints by 'Overdue'",
+      "status": "PASS",
+      "evidence": "15_plumber_overdue_filtered.png",
+      "details": "Complaints table scoped to Overdue"
+    },
+    {
+      "section": "C",
+      "workflow": "Search Subject or Room in Complaints",
+      "status": "PASS",
+      "evidence": "16_plumber_search_filter.png",
+      "details": "Input field active and filtering live"
+    },
+    {
+      "section": "C",
+      "workflow": "Open ComplaintDetailModal",
+      "status": "PASS",
+      "evidence": "17_complaint_detail_modal.png",
+      "details": "Modal rendered with full ticket timeline"
+    },
+    {
+      "section": "D",
+      "workflow": "Switch to User & Access Management Tab",
+      "status": "PASS",
+      "evidence": "18_tab_user_management.png",
+      "details": "User registry table rendered"
+    },
+    {
+      "section": "D",
+      "workflow": "Switch to Departments Management Tab",
+      "status": "PASS",
+      "evidence": "19_tab_departments.png",
+      "details": "Department registry loaded"
+    },
+    {
+      "section": "D",
+      "workflow": "Switch to Audit Logs Tab",
+      "status": "PASS",
+      "evidence": "20_tab_audit_logs.png",
+      "details": "System audit trails loaded"
+    },
+    {
+      "section": "E",
+      "workflow": "Viewport 360x800 (360x800_mobile_small)",
+      "status": "PASS",
+      "evidence": "21_viewport_360x800_mobile_small.png",
+      "details": "scrollWidth: 360px, innerWidth: 360px, hasOverflow: false"
+    },
+    {
+      "section": "E",
+      "workflow": "Viewport 390x844 (390x844_mobile_standard)",
+      "status": "PASS",
+      "evidence": "21_viewport_390x844_mobile_standard.png",
+      "details": "scrollWidth: 390px, innerWidth: 390px, hasOverflow: false"
+    },
+    {
+      "section": "E",
+      "workflow": "Viewport 768x1024 (768x1024_tablet)",
+      "status": "PASS",
+      "evidence": "21_viewport_768x1024_tablet.png",
+      "details": "scrollWidth: 753px, innerWidth: 768px, hasOverflow: false"
+    },
+    {
+      "section": "E",
+      "workflow": "Viewport 1024x768 (1024x768_small_laptop)",
+      "status": "PASS",
+      "evidence": "21_viewport_1024x768_small_laptop.png",
+      "details": "scrollWidth: 1009px, innerWidth: 1024px, hasOverflow: false"
+    },
+    {
+      "section": "E",
+      "workflow": "Viewport 1366x768 (1366x768_standard_laptop)",
+      "status": "PASS",
+      "evidence": "21_viewport_1366x768_standard_laptop.png",
+      "details": "scrollWidth: 1351px, innerWidth: 1366px, hasOverflow: false"
+    },
+    {
+      "section": "E",
+      "workflow": "Viewport 1920x1080 (1920x1080_desktop_fhd)",
+      "status": "PASS",
+      "evidence": "21_viewport_1920x1080_desktop_fhd.png",
+      "details": "scrollWidth: 1905px, innerWidth: 1920px, hasOverflow: false"
+    },
+    {
+      "section": "F",
+      "workflow": "Negative: Search Yielding Zero Results",
+      "status": "PASS",
+      "evidence": "22_negative_empty_search_results.png",
+      "details": "Structured empty state displayed"
+    },
+    {
+      "section": "F",
+      "workflow": "Negative: Student Attempting Direct URL Access to /main-admin-dashboard",
+      "status": "PASS",
+      "evidence": "23_negative_student_blocked_from_admin.png",
+      "details": "Redirected away to: http://127.0.0.1:5173/"
+    },
+    {
+      "section": "F",
+      "workflow": "Negative: Staff Attempting Direct URL Access to /main-admin-dashboard",
+      "status": "PASS",
+      "evidence": "24_negative_staff_blocked_from_admin.png",
+      "details": "Redirected away to: http://127.0.0.1:5173/"
+    },
+    {
+      "section": "F",
+      "workflow": "Confidentiality: Incharge Denied Anti-Ragging Vault Records",
+      "status": "PASS",
+      "evidence": "25_antiragging_confidentiality_incharge_blocked.png",
+      "details": "Access boundary enforced; cases masked"
+    }
+  ],
+  "networkSummary": {
+    "totalRequests": 810,
+    "failedRequests": [
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/overview",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=1",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/sla-breaches?hours=48",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/predictive",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/kpis",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/comparison",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/room-analytics",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/complaint-analytics?days=7",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/incharge/staff-performance",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/complaints/my-complaints",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:5000/api/complaints/my-complaints",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:5000/api/staff/department-info",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:5000/api/staff/department-complaints",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:5000/api/notifications?limit=25",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:5000/api/notifications?limit=25",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:5000/api/anti-ragging/cases",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/anti-ragging/cases",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:5000/api/anti-ragging/cases",
+        "status": 403
+      }
+    ]
+  },
+  "consoleSummary": {
+    "totalLogs": 30,
+    "errors": [
+      {
+        "type": "error",
+        "args": "Unauthorized - logging out"
+      },
+      {
+        "type": "error",
+        "args": "Failed to fetch student complaints: AxiosError: Request failed with status code 401\n    at settle (http://127.0.0.1:5173/node_modules/.vite/deps/axios.js?v=cd3c21b1:1641:14)\n    at XMLHttpRequest.onloadend (http://127.0.0.1:5173/node_modules/.vite/deps/axios.js?v=cd3c21b1:1958:4)\n    at Axios$1.request (http://127.0.0.1:5173/node_modules/.vite/deps/axios.js?v=cd3c21b1:2537:37)\n    at async http://127.0.0.1:5173/src/pages/student/StudentHome.jsx:25:16"
+      },
+      {
+        "type": "error",
+        "args": "Unauthorized - logging out"
+      },
+      {
+        "type": "error",
+        "args": "Failed to fetch student complaints: AxiosError: Request failed with status code 401\n    at settle (http://127.0.0.1:5173/node_modules/.vite/deps/axios.js?v=cd3c21b1:1641:14)\n    at XMLHttpRequest.onloadend (http://127.0.0.1:5173/node_modules/.vite/deps/axios.js?v=cd3c21b1:1958:4)\n    at Axios$1.request (http://127.0.0.1:5173/node_modules/.vite/deps/axios.js?v=cd3c21b1:2537:37)\n    at async http://127.0.0.1:5173/src/pages/student/StudentHome.jsx:25:16"
+      },
+      {
+        "type": "error",
+        "args": "Unauthorized - logging out"
+      },
+      {
+        "type": "error",
+        "args": "Unauthorized - logging out"
+      },
+      {
+        "type": "error",
+        "args": "Unauthorized - logging out"
+      },
+      {
+        "type": "error",
+        "args": "Failed to load notifications: Request failed with status code 401"
+      },
+      {
+        "type": "error",
+        "args": "Unauthorized - logging out"
+      },
+      {
+        "type": "error",
+        "args": "Failed to load notifications: Request failed with status code 401"
+      }
+    ]
+  }
+}

@@ -19,11 +19,21 @@ async function createNotification({
     dedupKey = null
 }) {
     try {
-        // Deduplication check: if dedupKey provided, avoid creating duplicates within 5 minutes
+        // Compound recipient-scoped deduplication key: guarantees different recipients
+        // and distinct complaints/events never cross-suppress each other
+        let effectiveDedupKey = dedupKey;
         if (dedupKey) {
+            const scopeSuffix = recipient ? `_u_${recipient}` : (recipientRole ? `_r_${recipientRole}` : "_global");
+            if (!dedupKey.includes(scopeSuffix)) {
+                effectiveDedupKey = `${dedupKey}${scopeSuffix}`;
+            }
+        }
+
+        // Deduplication check: if effectiveDedupKey provided, avoid creating duplicates within 5 minutes
+        if (effectiveDedupKey) {
             const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
             const existing = await Notification.findOne({
-                dedupKey,
+                dedupKey: effectiveDedupKey,
                 createdAt: { $gte: fiveMinutesAgo }
             });
             if (existing) {
@@ -41,10 +51,14 @@ async function createNotification({
             entityType,
             entityId,
             metadata,
-            dedupKey
+            dedupKey: effectiveDedupKey
         });
 
         await notification.save();
+
+        let socketDelivered = false;
+        let deliveryStatus = "PENDING_SOCKET";
+        let deliveryError = null;
 
         // Real-time dispatch via Socket.IO
         try {
@@ -64,6 +78,7 @@ async function createNotification({
 
             if (recipient) {
                 io.to(`user:${recipient}`).emit("notification:new", payload);
+                socketDelivered = true;
             } else if (recipientRole) {
                 // Scoped role delivery
                 if (recipientRole === "ADMISSION_ADMINS") {
@@ -71,11 +86,27 @@ async function createNotification({
                 } else {
                     io.to(`role:${recipientRole}`).emit("notification:new", payload);
                 }
+                socketDelivered = true;
             }
+            deliveryStatus = socketDelivered ? "DELIVERED" : "PENDING_SOCKET";
         } catch (socketErr) {
             // Socket might not be initialized in test or background environments
             logger.warn("Socket notification broadcast skipped: " + socketErr.message);
+            deliveryStatus = "FAILED";
+            deliveryError = socketErr.message;
         }
+
+        // Update delivery tracking metadata on persisted notification
+        notification.metadata = {
+            ...(metadata || {}),
+            deliveryStatus,
+            socketDelivered,
+            deliveryAttempts: 1,
+            lastAttemptAt: new Date(),
+            ...(deliveryError ? { lastError: deliveryError } : {})
+        };
+        notification.markModified("metadata");
+        await notification.save();
 
         return notification;
     } catch (err) {
@@ -208,7 +239,7 @@ async function markAllAsRead(userId, userRole) {
     return { success: true };
 }
 
-async function broadcastNotification({ roles = [], userIds = [], title, message, category = "OPERATIONS", priority = "HIGH", type, link, dedupKey }) {
+async function broadcastNotification({ roles = [], userIds = [], title, message, category = "OPERATIONS", priority = "HIGH", entityType = "complaint", entityId = null, type, link, dedupKey }) {
     try {
         if (Array.isArray(roles) && roles.length > 0) {
             for (const r of roles) {
@@ -218,19 +249,31 @@ async function broadcastNotification({ roles = [], userIds = [], title, message,
                     message,
                     category,
                     priority,
+                    entityType,
+                    entityId,
                     metadata: { type, link },
                     dedupKey: dedupKey ? `${dedupKey}_${r}` : null
                 });
             }
         }
         if (Array.isArray(userIds) && userIds.length > 0) {
-            for (const uid of userIds) {
+            // Guarantee that only active users receive notifications
+            const { User } = require("../models/User");
+            const activeUsers = await User.find({
+                _id: { $in: userIds },
+                isActive: true
+            }).select("_id").lean();
+
+            for (const u of activeUsers) {
+                const uid = u._id;
                 await createNotification({
                     recipient: uid,
                     title,
                     message,
                     category,
                     priority,
+                    entityType,
+                    entityId,
                     metadata: { type, link },
                     dedupKey: dedupKey ? `${dedupKey}_${uid}` : null
                 });
@@ -241,12 +284,206 @@ async function broadcastNotification({ roles = [], userIds = [], title, message,
     }
 }
 
+/**
+ * Dispatches targeted notifications to department stakeholders based on department configuration.
+ * Respects active staff status, department boundaries, deduplication, and Anti-Ragging isolation.
+ */
+async function notifyDepartmentStakeholders({
+    departmentId,
+    department = null,
+    eventType, // "onNewComplaint" | "onAssignment" | "onUnassigned" | "onAckDelay" | "onStartDelay" | "onEscalation" | "onReassignment" | "onResolution"
+    complaint,
+    title,
+    message,
+    priority = "MEDIUM",
+    category = "COMPLAINT",
+    extraUserIds = [],
+    dedupKey = null
+}) {
+    try {
+        const Department = require("../models/Department");
+        const { User } = require("../models/User");
+
+        let dept = department;
+        if (!dept && departmentId) {
+            dept = await Department.findById(departmentId).lean();
+        }
+        if (!dept && complaint?.departmentId) {
+            dept = await Department.findById(complaint.departmentId).lean();
+        }
+
+        const config = dept?.notificationConfig || {};
+        const events = config.events || {};
+
+        // 1. Check if the event is enabled (defaults to true if undefined)
+        if (eventType && events[eventType] === false) {
+            return { sent: false, reason: `Event '${eventType}' is disabled in department notification settings` };
+        }
+
+        // 2. Anti-Ragging confidentiality boundary check
+        const isAntiRagging = Boolean(complaint?.isAntiRagging || dept?.code === "ANTI_RAGGING");
+
+        // 3. Collect recipient user IDs
+        const recipientUserIds = new Set();
+
+        // 3a. Custom department notification recipients
+        if (config.notifyCustomRecipients !== false && Array.isArray(dept?.notificationRecipients)) {
+            for (const r of dept.notificationRecipients) {
+                const rid = r?._id || r;
+                if (rid) recipientUserIds.add(String(rid));
+            }
+        }
+
+        // 3b. Department supervisor
+        if (config.notifySupervisor !== false && dept?.supervisor) {
+            const sid = dept.supervisor?._id || dept.supervisor;
+            if (sid) recipientUserIds.add(String(sid));
+        }
+
+        // 3c. Extra user IDs (e.g. assigned employee)
+        if (config.notifyAssignedStaff !== false && Array.isArray(extraUserIds)) {
+            for (const uid of extraUserIds) {
+                const id = uid?._id || uid;
+                if (id) recipientUserIds.add(String(id));
+            }
+        }
+
+        // 4. Filter recipients to ONLY active users (prevent sending to deactivated staff)
+        let activeRecipientIds = [];
+        if (recipientUserIds.size > 0) {
+            const activeUsers = await User.find({
+                _id: { $in: Array.from(recipientUserIds) },
+                isActive: true
+            }).select("_id role email dashboardPermissions grantedPermissions").lean();
+
+            // Anti-Ragging guard: only users with explicit ANTI_RAGGING or MAIN_ADMIN clearance can receive Anti-Ragging alerts
+            if (isAntiRagging) {
+                activeRecipientIds = activeUsers
+                    .filter(u => u.role === "MAIN_ADMIN" || u.role === "ANTI_RAGGING" || (u.dashboardPermissions || []).includes("ANTI_RAGGING") || (u.grantedPermissions || []).includes("ANTIRAGGING:VIEW"))
+                    .map(u => String(u._id));
+            } else {
+                activeRecipientIds = activeUsers.map(u => String(u._id));
+            }
+        }
+
+        // 5. Determine operational role broadcasts
+        const targetRoles = [];
+        if (!isAntiRagging) {
+            if (config.notifyIncharge !== false) {
+                targetRoles.push("INCHARGE");
+                // For unassigned alerts or escalations, also notify Wardens
+                if (["onUnassigned", "onEscalation"].includes(eventType)) {
+                    targetRoles.push("WARDEN", "HEADWARDEN");
+                }
+            }
+        } else {
+            // Anti-Ragging only alerts MAIN_ADMIN (strictly isolated from INCHARGE, WARDEN, HEADWARDEN)
+            targetRoles.push("MAIN_ADMIN");
+        }
+
+        // 6. Broadcast to active users and authorized roles
+        const finalDedup = dedupKey || (complaint ? `${eventType}_${complaint._id || complaint}` : null);
+
+        await broadcastNotification({
+            roles: targetRoles,
+            userIds: activeRecipientIds,
+            title,
+            message,
+            category,
+            priority,
+            entityType: "complaint",
+            entityId: complaint ? String(complaint._id || complaint) : null,
+            type: eventType,
+            link: complaint ? `/incharge-dashboard?tab=complaints&id=${complaint._id || complaint}` : null,
+            dedupKey: finalDedup
+        });
+
+        return {
+            sent: true,
+            recipients: activeRecipientIds,
+            roles: targetRoles,
+            eventType
+        };
+    } catch (err) {
+        logger.error("notifyDepartmentStakeholders error:", err);
+        return { sent: false, error: err.message };
+    }
+}
+
+/**
+ * Retries delivery of a failed or pending notification via Socket.IO
+ */
+async function retryNotificationDelivery(notificationId) {
+    const notification = await Notification.findById(notificationId);
+    if (!notification) {
+        return { success: false, reason: "Notification not found" };
+    }
+
+    const currentAttempts = (notification.metadata?.deliveryAttempts || 1) + 1;
+    let socketDelivered = false;
+    let deliveryStatus = "FAILED";
+    let deliveryError = null;
+
+    try {
+        const io = getIO();
+        const payload = {
+            id: notification._id,
+            title: notification.title,
+            message: notification.message,
+            category: notification.category,
+            priority: notification.priority,
+            entityType: notification.entityType,
+            entityId: notification.entityId,
+            metadata: notification.metadata,
+            createdAt: notification.createdAt,
+            read: notification.read
+        };
+
+        if (notification.recipient) {
+            io.to(`user:${notification.recipient}`).emit("notification:new", payload);
+            socketDelivered = true;
+        } else if (notification.recipientRole) {
+            if (notification.recipientRole === "ADMISSION_ADMINS") {
+                io.to("role:HEADWARDEN").to("role:INCHARGE").emit("notification:new", payload);
+            } else {
+                io.to(`role:${notification.recipientRole}`).emit("notification:new", payload);
+            }
+            socketDelivered = true;
+        }
+        deliveryStatus = socketDelivered ? "DELIVERED" : "PENDING_SOCKET";
+    } catch (socketErr) {
+        deliveryStatus = "FAILED";
+        deliveryError = socketErr.message;
+    }
+
+    notification.metadata = {
+        ...(notification.metadata || {}),
+        deliveryStatus,
+        socketDelivered,
+        deliveryAttempts: currentAttempts,
+        lastAttemptAt: new Date(),
+        ...(deliveryError ? { lastError: deliveryError } : {})
+    };
+    notification.markModified("metadata");
+    await notification.save();
+
+    return {
+        success: deliveryStatus === "DELIVERED",
+        deliveryStatus,
+        socketDelivered,
+        attempts: currentAttempts,
+        notificationId: notification._id
+    };
+}
+
 module.exports = {
     createNotification,
     broadcastNotification,
+    notifyDepartmentStakeholders,
     getUserNotifications,
     getUnreadCount,
     markAsRead,
-    markAllAsRead
+    markAllAsRead,
+    retryNotificationDelivery
 };
 

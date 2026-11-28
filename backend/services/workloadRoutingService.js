@@ -5,9 +5,22 @@ const { User, Staff } = require("../models/User");
 const Complaint = require("../models/Complaint");
 const ComplaintEvent = require("../models/ComplaintEvent");
 const AuditLog = require("../models/AuditLog");
-const { broadcastNotification } = require("./notificationService");
+const { broadcastNotification, notifyDepartmentStakeholders } = require("./notificationService");
 
 const inFlightAssignments = new Map();
+
+function stemsMatch(a, b) {
+    if (!a || !b) return false;
+    const s1 = String(a).toLowerCase().trim().replace(/[_-\s]+/g, " ");
+    const s2 = String(b).toLowerCase().trim().replace(/[_-\s]+/g, " ");
+    if (s1 === s2 || s1.includes(s2) || s2.includes(s1)) return true;
+    const minLen = Math.min(s1.length, s2.length);
+    if (minLen >= 4) {
+        const stemLen = Math.min(minLen, 5);
+        if (s1.slice(0, stemLen) === s2.slice(0, stemLen)) return true;
+    }
+    return false;
+}
 
 function getInFlightCount(empId) {
     return inFlightAssignments.get(String(empId)) || 0;
@@ -29,8 +42,52 @@ function releaseInFlight(empId) {
 }
 
 /**
+ * Normalizes priority into canonical institutional tiers
+ */
+function normalizePriority(p) {
+    const s = String(p || "").toLowerCase().trim();
+    if (s === "emergency" || s === "urgent") return "Emergency";
+    if (s === "high") return "High";
+    if (s === "low") return "Low";
+    return "Normal";
+}
+
+/**
+ * Calculates deadline intervals based on department SLA policy and priority
+ */
+function calculateDeadlines(department, priority = "Normal", baseTime = new Date()) {
+    const norm = normalizePriority(priority);
+    const policy = department?.workloadPolicy || {};
+    const slaConfig = policy.slaMinutes || {
+        emergency: 120, // 2 hours
+        high: 360,      // 6 hours
+        normal: 1440,   // 24 hours
+        low: 2880       // 48 hours
+    };
+
+    let slaMinutes = slaConfig.normal || 1440;
+    if (norm === "Emergency") slaMinutes = slaConfig.emergency || 120;
+    else if (norm === "High") slaMinutes = slaConfig.high || 360;
+    else if (norm === "Low") slaMinutes = slaConfig.low || 2880;
+
+    // Acknowledgement deadline: tighter for urgent/emergency tickets
+    let ackMinutes = policy.ackDeadlineMinutes || 60;
+    if (norm === "Emergency") ackMinutes = Math.min(ackMinutes, 30);
+    else if (norm === "High") ackMinutes = Math.min(ackMinutes, 45);
+
+    const nowMs = baseTime.getTime();
+    return {
+        priority: norm,
+        slaMinutes,
+        ackDeadlineMinutes: ackMinutes,
+        slaDueAt: new Date(nowMs + slaMinutes * 60 * 1000),
+        ackDeadline: new Date(nowMs + ackMinutes * 60 * 1000)
+    };
+}
+
+/**
  * Calculates current weighted workload for an employee.
- * Load = (pendingCount * weightPending) + (activeCount * 1) + (overdueCount * weightOverdue)
+ * Multiple concurrent complaints supported without arbitrary 1-complaint limit.
  */
 async function calculateEmployeeWorkload(employeeId, workloadPolicy = {}) {
     const weightPending = workloadPolicy.weightPending || 1;
@@ -41,31 +98,38 @@ async function calculateEmployeeWorkload(employeeId, workloadPolicy = {}) {
         assignedTo: employeeId,
         status: { $in: ["Pending", "In Progress", "Reopened"] },
         lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
-    }).select("status createdAt assignedAt escalationLevel");
+    }).select("status priority createdAt assignedAt escalationLevel slaDueAt ackDeadline");
 
     let pendingCount = 0;
-    let activeCount = 0;
+    let inProgressCount = 0;
     let overdueCount = 0;
+    let emergencyCount = 0;
 
     for (const c of openComplaints) {
         if (c.status === "Pending") pendingCount++;
-        else if (c.status === "In Progress" || c.status === "Reopened") activeCount++;
+        else inProgressCount++;
 
-        // Overdue check (> 48 hours or escalated)
+        if (c.priority === "Emergency" || c.priority === "Urgent") emergencyCount++;
+
+        // Overdue check against SLA due date or 48 hours fallback
+        const isSlaBreached = c.slaDueAt && now > new Date(c.slaDueAt);
         const ageHours = (now - new Date(c.createdAt)) / (1000 * 60 * 60);
-        if (ageHours > 48 || c.escalationLevel > 0) {
+        if (isSlaBreached || ageHours > 48 || c.escalationLevel > 0) {
             overdueCount++;
         }
     }
 
     const inFlight = getInFlightCount(employeeId);
-    const totalScore = (pendingCount * weightPending) + (activeCount * 1) + (overdueCount * weightOverdue) + (inFlight * 2);
+    const activeCount = openComplaints.length + inFlight;
+    const totalScore = (pendingCount * weightPending) + (inProgressCount * 1) + (overdueCount * weightOverdue) + (inFlight * 2);
 
     return {
         totalScore,
-        activeCount: openComplaints.length + inFlight,
+        activeCount,
         pendingCount,
-        overdueCount
+        inProgressCount,
+        overdueCount,
+        emergencyCount
     };
 }
 
@@ -73,8 +137,9 @@ let routingLock = Promise.resolve();
 
 /**
  * Automatically routes and assigns a complaint to an eligible active employee in the department.
+ * Implements student-directed department routing, immediate inbox delivery, and workload-aware assignment.
  */
-async function _doRouteAndAssign({ complaintId, selectedCategory, studentId, actor = { name: "System", role: "SYSTEM" } }) {
+async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId, selectedCategory, studentId, actor = { name: "System", role: "SYSTEM" } }) {
     const complaint = await Complaint.findById(complaintId);
     if (!complaint) throw new Error("Complaint not found");
 
@@ -82,48 +147,79 @@ async function _doRouteAndAssign({ complaintId, selectedCategory, studentId, act
         throw new Error("Cannot route or assign a complaint that is already Resolved. Please reopen the complaint first if further maintenance is required.");
     }
 
-    // 1. Resolve Target Department
+    // 1. Resolve Target Department (Student-directed selection takes absolute precedence)
     let department = null;
-    let categoryDoc = await ComplaintCategory.findOne({
-        name: { $regex: new RegExp(`^${selectedCategory}$`, "i") },
-        isActive: true
-    }).populate("departmentId");
+    const targetDept = selectedDepartment || departmentId;
 
-    if (categoryDoc && categoryDoc.departmentId && categoryDoc.departmentId.isActive !== false) {
-        department = categoryDoc.departmentId;
-    } else {
-        // Fallback matching by active department complaintCategories or code/name
-        const catUpper = String(selectedCategory || "").toUpperCase();
-        let queryCode = null;
-        if (catUpper.includes("PLUMB") || catUpper.includes("WATER") || catUpper.includes("TAP") || catUpper.includes("LEAK")) {
-            queryCode = "PLUMBING";
-        } else if (catUpper.includes("ELECT") || catUpper.includes("FAN") || catUpper.includes("SWITCH") || catUpper.includes("LIGHT") || catUpper.includes("POWER")) {
-            queryCode = "ELECTRICAL";
-        } else if (catUpper.includes("FURN") || catUpper.includes("WORKSHOP") || catUpper.includes("TABLE") || catUpper.includes("BED") || catUpper.includes("DOOR") || catUpper.includes("CARPENT")) {
-            queryCode = "WORKSHOP";
-        } else if (catUpper.includes("CLEAN") || catUpper.includes("HYGIENE") || catUpper.includes("WASHROOM") || catUpper.includes("CORRIDOR") || catUpper.includes("SWEEP")) {
-            queryCode = "CLEANING";
-        } else if (catUpper.includes("WIFI") || catUpper.includes("INTERNET") || catUpper.includes("NETWORK") || catUpper.includes("ROUTER")) {
-            queryCode = "WIFI";
-        } else if (catUpper.includes("SECURITY") || catUpper.includes("GUARD") || catUpper.includes("THEFT") || catUpper.includes("GATE")) {
-            queryCode = "SECURITY";
-        } else if (catUpper.includes("RAGGING") || catUpper.includes("HARASS")) {
-            queryCode = "ANTI_RAGGING";
+    if (targetDept) {
+        if (mongoose.Types.ObjectId.isValid(targetDept)) {
+            department = await Department.findOne({ _id: targetDept, isActive: true });
         }
-
-        if (queryCode) {
-            department = await Department.findOne({ code: queryCode, isActive: true });
+        if (!department) {
+            const deptClean = String(targetDept).trim();
+            department = await Department.findOne({
+                $or: [
+                    { code: deptClean.toUpperCase() },
+                    { name: { $regex: new RegExp(`^${deptClean}$`, "i") } }
+                ],
+                isActive: true
+            });
         }
     }
 
-    // If no active department is configured for this category, route to Management Review Queue
+    // Fallback: Resolve via selectedCategory if explicit department was not passed
+    if (!department && selectedCategory) {
+        const catClean = String(selectedCategory).trim();
+        department = await Department.findOne({
+            $or: [
+                { name: { $regex: new RegExp(`^${catClean}$`, "i") } },
+                { code: catClean.toUpperCase() }
+            ],
+            isActive: true
+        });
+
+        if (!department) {
+            const categoryDoc = await ComplaintCategory.findOne({
+                name: { $regex: new RegExp(`^${selectedCategory}$`, "i") },
+                isActive: true
+            }).populate("departmentId");
+
+            if (categoryDoc && categoryDoc.departmentId && categoryDoc.departmentId.isActive !== false) {
+                department = categoryDoc.departmentId;
+            }
+        }
+
+        if (!department) {
+            department = await Department.findOne({
+                complaintCategories: { $regex: new RegExp(`^${selectedCategory}$`, "i") },
+                isActive: true
+            });
+        }
+
+        if (!department) {
+            const catLower = String(selectedCategory).toLowerCase().trim();
+            const allActiveDepts = await Department.find({ isActive: true });
+            for (const d of allActiveDepts) {
+                if (stemsMatch(d.name, catLower) || stemsMatch(d.code, catLower)) {
+                    department = d;
+                    break;
+                }
+                if (Array.isArray(d.complaintCategories) && d.complaintCategories.some(c => stemsMatch(c, catLower))) {
+                    department = d;
+                    break;
+                }
+            }
+        }
+    }
+
+    // If no active department mapping, route to Management Review Queue
     if (!department) {
         complaint.departmentId = null;
         complaint.lifecycleState = "SUBMITTED";
         complaint.status = "Pending";
         complaint.statusHistory.push({
             status: "Pending",
-            note: `No active department mapping configured for category '${selectedCategory}'. Routed to Management Review Queue.`,
+            note: `No active department mapping configured for '${selectedDepartment || selectedCategory}'. Placed in Management Review Queue.`,
             timestamp: new Date(),
             actor: "System Router"
         });
@@ -133,16 +229,16 @@ async function _doRouteAndAssign({ complaintId, selectedCategory, studentId, act
             complaintId: complaint._id,
             eventType: "ROUTED",
             actor: { name: "System Workload Router", role: "SYSTEM" },
-            note: `No configured department mapping for '${selectedCategory}'. Placed in Management Review Queue.`
+            note: `No configured department mapping for '${selectedDepartment || selectedCategory}'. Placed in Management Review Queue.`
         });
 
         broadcastNotification({
             roles: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"],
             type: "UNROUTED_COMPLAINT_MANAGEMENT_REVIEW",
             title: "Complaint in Management Review",
-            message: `Complaint #${complaint._id.toString().slice(-6)} has no configured department mapping for category "${selectedCategory}". Management review required.`,
+            message: `Complaint #${complaint._id.toString().slice(-6)} has no configured department mapping for "${selectedDepartment || selectedCategory}". Management review required.`,
             link: "/admin-dashboard?tab=complaints"
-        }).catch(() => {});
+        }).catch(() => { });
 
         return {
             success: true,
@@ -162,27 +258,50 @@ async function _doRouteAndAssign({ complaintId, selectedCategory, studentId, act
         complaint.isSecurity = true;
     }
 
-    // Append ROUTED event
+    const now = new Date();
+    const deadlines = calculateDeadlines(department, complaint.priority, now);
+
+    complaint.priority = deadlines.priority;
+    complaint.routedAt = now;
+    complaint.slaDueAt = deadlines.slaDueAt;
+    complaint.ackDeadline = deadlines.ackDeadline;
+
+    // Append ROUTED event into authoritative event log
     await ComplaintEvent.create({
         complaintId: complaint._id,
         eventType: "ROUTED",
         actor,
-        newState: { departmentId: department._id, departmentCode: department.code, departmentName: department.name },
-        note: `Complaint automatically routed to ${department.name} department based on category '${selectedCategory}'`
+        newState: {
+            departmentId: department._id,
+            departmentCode: department.code,
+            departmentName: department.name,
+            priority: complaint.priority,
+            slaDueAt: complaint.slaDueAt,
+            ackDeadline: complaint.ackDeadline
+        },
+        note: `Complaint placed in ${department.name} department inbox per student selection (Priority: ${complaint.priority})`
     });
 
     complaint.statusHistory.push({
         status: "Pending",
-        note: `Complaint automatically routed to ${department.name} department`,
-        timestamp: new Date(),
-        actor: "System Router"
+        note: `Complaint placed in ${department.name} department inbox per student selection (Priority: ${complaint.priority})`,
+        timestamp: now,
+        actor: actor.name || "Student"
     });
 
-    // 2. Department routing vs individual staff assignment:
-    // By default, complaints are routed to the department unassigned queue where department supervisors
-    // or authorized staff can assign or claim them. Automatic individual assignment is only performed if
-    // the department's workloadPolicy explicitly specifies autoAssignIndividual: true.
-    const autoAssign = Boolean(department.workloadPolicy && department.workloadPolicy.autoAssignIndividual);
+    // Notify department stakeholders of new incoming complaint
+    await notifyDepartmentStakeholders({
+        department,
+        eventType: "onNewComplaint",
+        complaint,
+        title: `New Complaint in ${department.name}`,
+        message: `New complaint received: "${complaint.title}" in Room ${complaint.doorNumber || "General"} (Priority: ${complaint.priority}).`,
+        priority: complaint.priority === "Emergency" || complaint.priority === "High" ? "HIGH" : "MEDIUM"
+    }).catch(() => { });
+
+    // 2. Automatic Assignment Strategy Check
+    const strategy = department.workloadPolicy?.balancingStrategy || "LOWEST_WORKLOAD";
+    const autoAssign = department.workloadPolicy?.autoAssignIndividual !== false && strategy !== "MANUAL_FALLBACK";
 
     if (!autoAssign) {
         complaint.assignedTo = null;
@@ -190,133 +309,231 @@ async function _doRouteAndAssign({ complaintId, selectedCategory, studentId, act
         complaint.status = "Pending";
         await complaint.save();
 
-        await ComplaintEvent.create({
-            complaintId: complaint._id,
-            eventType: "ROUTED",
-            actor: { name: "System Workload Router", role: "SYSTEM" },
-            note: `Complaint routed to ${department.name} department queue. Awaiting supervisor or staff assignment.`
-        });
+        await notifyDepartmentStakeholders({
+            department,
+            eventType: "onUnassigned",
+            complaint,
+            title: `Complaint Awaiting Manual Assignment in ${department.name}`,
+            message: `Complaint #${complaint._id.toString().slice(-6)} in ${department.name} placed in queue for manual assignment.`,
+            priority: complaint.priority === "Emergency" || complaint.priority === "High" ? "HIGH" : "MEDIUM"
+        }).catch(() => { });
 
         return {
             success: true,
             status: "ROUTED_TO_DEPARTMENT",
             department: department.name,
             assignedEmployee: null,
-            message: `Routed to ${department.name} department queue.`
+            message: `Routed to ${department.name} department queue (Strategy: ${strategy}).`
         };
     }
 
-    // 3. Find eligible, active, available employees (when autoAssignIndividual is enabled)
+    // 3. Find eligible, active, AVAILABLE employees belonging to this department
     const query = {
         role: { $in: ["STAFF", "WIFI_INCHARGE"] },
         isActive: true,
-        isAvailable: true,
+        isAvailable: { $ne: false },
+        availabilityStatus: { $in: ["AVAILABLE", null, undefined] },
         $or: [
             { departmentId: department._id },
             { authorizedDepartments: department._id },
             { dashboardPermissions: department.code },
-            { staffRole: new RegExp(department.name, "i") }
+            { staffRole: new RegExp(department.name, "i") },
+            { staffRole: new RegExp(department.code, "i") },
+            { staffRole: new RegExp(department.template, "i") }
         ]
     };
 
-    // If Anti-Ragging, strictly check ANTI_RAGGING dashboard permission
     if (department.code === "ANTI_RAGGING") {
         query.dashboardPermissions = "ANTI_RAGGING";
+    }
+    if (department.code === "SECURITY") {
+        query.dashboardPermissions = "SECURITY";
+    }
+    if (department.code === "WIFI") {
+        query.$or.push({ role: "WIFI_INCHARGE" });
     }
 
     const eligibleEmployees = await User.find(query);
 
-    // 3. Workload Balancing Selection
+    // 4. Handle Empty Staff Queue (Preserve complaint safely in department unassigned pool)
     if (eligibleEmployees.length === 0) {
-        // No available employee -> Department Unassigned Exception Queue
         complaint.assignedTo = null;
         complaint.lifecycleState = "ROUTED";
+        complaint.status = "Pending";
+        complaint.statusHistory.push({
+            status: "Pending",
+            note: `No active employees currently available in ${department.name}. Placed in department unassigned queue awaiting assignment.`,
+            timestamp: now,
+            actor: "Automatic Assignment Engine"
+        });
         await complaint.save();
 
         await ComplaintEvent.create({
             complaintId: complaint._id,
             eventType: "ROUTED",
-            actor: { name: "System Workload Router", role: "SYSTEM" },
-            note: `No available employees in ${department.name}. Placed in department unassigned exception queue.`
+            actor: { name: "Automatic Assignment Engine", role: "SYSTEM" },
+            note: `No active employees currently available in ${department.name}. Placed in department unassigned queue awaiting assignment.`
         });
 
-        // Broadcast warning to management
-        broadcastNotification({
-            roles: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"],
-            type: "UNASSIGNED_COMPLAINT_EXCEPTION",
+        // Broadcast warning to Incharge, Wardens, and configured department recipients
+        await notifyDepartmentStakeholders({
+            department,
+            eventType: "onUnassigned",
+            complaint,
             title: `Unassigned Complaint in ${department.name}`,
-            message: `Complaint #${complaint._id.toString().slice(-6)} has no available staff in ${department.name}. Immediate management attention required.`,
-            link: `/admin-dashboard?tab=complaints&dept=${department.code}`
-        }).catch(() => {});
+            message: `Complaint #${complaint._id.toString().slice(-6)} in ${department.name} could not be automatically assigned: No active staff available. Immediate attention required.`,
+            priority: complaint.priority === "Emergency" || complaint.priority === "High" ? "HIGH" : "MEDIUM"
+        }).catch(() => { });
 
         return {
             success: true,
             status: "QUEUED_UNASSIGNED",
             department: department.name,
             assignedEmployee: null,
-            message: "No available staff. Placed in department unassigned exception queue."
+            message: `No active staff available in ${department.name}. Placed in department unassigned queue.`
         };
     }
 
-    // Calculate workload score for each eligible candidate
-    const candidateScores = [];
+    // 5. Workload Capacity & Policy Filtering
+    const maxActiveJobsPolicy = department.workloadPolicy?.maxActiveJobsPerEmployee || 10;
+    const candidates = [];
+
     for (const emp of eligibleEmployees) {
         const stats = await calculateEmployeeWorkload(emp._id, department.workloadPolicy);
-        candidateScores.push({
-            employee: emp,
-            score: stats.totalScore,
-            activeCount: stats.activeCount
-        });
+        const empLimit = emp.maxConcurrentJobs || maxActiveJobsPolicy;
+
+        if (stats.activeCount < empLimit) {
+            candidates.push({
+                employee: emp,
+                score: stats.totalScore,
+                activeCount: stats.activeCount,
+                pendingCount: stats.pendingCount,
+                emergencyCount: stats.emergencyCount,
+                lastAssignedAt: emp.lastAssignedAt || new Date(0),
+                limit: empLimit
+            });
+        }
     }
 
-    // Sort by lowest score, then lowest active count
-    candidateScores.sort((a, b) => a.score - b.score || a.activeCount - b.activeCount);
-    const chosenCandidate = candidateScores[0].employee;
-    const now = new Date();
+    // Handle all staff at maximum workload capacity
+    if (candidates.length === 0) {
+        complaint.assignedTo = null;
+        complaint.lifecycleState = "ROUTED";
+        complaint.status = "Pending";
+        complaint.statusHistory.push({
+            status: "Pending",
+            note: `All active employees in ${department.name} are currently at maximum workload capacity (Limit: ${maxActiveJobsPolicy}). Placed in department queue awaiting available capacity.`,
+            timestamp: now,
+            actor: "Automatic Assignment Engine"
+        });
+        await complaint.save();
+
+        await ComplaintEvent.create({
+            complaintId: complaint._id,
+            eventType: "ROUTED",
+            actor: { name: "Automatic Assignment Engine", role: "SYSTEM" },
+            note: `All active employees in ${department.name} at workload capacity. Placed in unassigned queue.`
+        });
+
+        await notifyDepartmentStakeholders({
+            department,
+            eventType: "onUnassigned",
+            complaint,
+            title: `Staff Capacity Limit Reached in ${department.name}`,
+            message: `All employees in ${department.name} are at capacity. Complaint #${complaint._id.toString().slice(-6)} queued in unassigned pool.`,
+            priority: complaint.priority === "Emergency" || complaint.priority === "High" ? "HIGH" : "MEDIUM"
+        }).catch(() => { });
+
+        return {
+            success: true,
+            status: "CAPACITY_REACHED_QUEUED",
+            department: department.name,
+            assignedEmployee: null,
+            message: `All employees in ${department.name} are at maximum capacity. Placed in department unassigned queue.`
+        };
+    }
+
+    // 6. Strategy-Based Selection
+    let chosenCandidate;
+    if (strategy === "ROUND_ROBIN") {
+        // Round-robin: least recently assigned first, then stable ID
+        candidates.sort((a, b) => new Date(a.lastAssignedAt) - new Date(b.lastAssignedAt) || String(a.employee._id).localeCompare(String(b.employee._id)));
+        chosenCandidate = candidates[0].employee;
+    } else if (strategy === "PRIORITY_AWARE" && (complaint.priority === "Emergency" || complaint.priority === "High")) {
+        // Priority-aware: lowest active emergency jobs, lowest pending jobs, lowest score
+        candidates.sort((a, b) => a.emergencyCount - b.emergencyCount || a.pendingCount - b.pendingCount || a.score - b.score);
+        chosenCandidate = candidates[0].employee;
+    } else if (strategy === "SKILL_WEIGHTED") {
+        // Skill-weighted: exact designation/role match preference, then lowest load
+        const targetWord = (complaint.title + " " + (complaint.category || "")).toLowerCase();
+        candidates.sort((a, b) => {
+            const matchA = stemsMatch(a.employee.staffRole || a.employee.designation, targetWord) ? -1 : 1;
+            const matchB = stemsMatch(b.employee.staffRole || b.employee.designation, targetWord) ? -1 : 1;
+            if (matchA !== matchB) return matchA - matchB;
+            return a.score - b.score || a.activeCount - b.activeCount;
+        });
+        chosenCandidate = candidates[0].employee;
+    } else {
+        // Default: LOWEST_WORKLOAD / LEAST_ACTIVE_LOAD
+        candidates.sort((a, b) => a.score - b.score || a.activeCount - b.activeCount || String(a.employee._id).localeCompare(String(b.employee._id)));
+        chosenCandidate = candidates[0].employee;
+    }
 
     // Reserve in-flight slot for concurrency safety
     reserveInFlight(chosenCandidate._id);
 
     try {
-        // 4. Atomic Assignment
+        // 7. Atomic Assignment
         complaint.assignedTo = chosenCandidate._id;
         complaint.assignedAt = now;
         complaint.lifecycleState = "ASSIGNED";
         complaint.status = "Pending";
         complaint.statusHistory.push({
             status: "Pending",
-            note: `Automatically assigned to ${chosenCandidate.name} (${department.name})`,
+            note: `Automatically assigned to ${chosenCandidate.name} (${chosenCandidate.staffRole || department.name + ' Staff'}) [Strategy: ${strategy}]`,
             timestamp: now,
-            actor: "Workload Router",
+            actor: "Automatic Assignment Engine",
             staffId: chosenCandidate._id
         });
         await complaint.save();
+
+        // Update employee's lastAssignedAt timestamp for round-robin continuity
+        await User.collection.updateOne(
+            { _id: chosenCandidate._id },
+            { $set: { lastAssignedAt: now } }
+        );
     } finally {
         releaseInFlight(chosenCandidate._id);
     }
 
-    // 5. Append ASSIGNED event
+    // 8. Append ASSIGNED event to authoritative event log
     await ComplaintEvent.create({
         complaintId: complaint._id,
         eventType: "ASSIGNED",
-        actor: { name: "System Workload Router", role: "SYSTEM" },
+        actor: { name: "Automatic Assignment Engine", role: "SYSTEM" },
         newState: {
             assignedTo: chosenCandidate._id,
             assignedName: chosenCandidate.name,
+            staffRole: chosenCandidate.staffRole || department.name + " Staff",
             assignedAt: now,
-            workloadScore: candidateScores[0].score
+            ackDeadline: complaint.ackDeadline,
+            slaDueAt: complaint.slaDueAt,
+            workloadScore: candidates[0].score,
+            strategy
         },
-        note: `Assigned to ${chosenCandidate.name} via least-active workload balancing (Score: ${candidateScores[0].score})`
+        note: `Automatically assigned to ${chosenCandidate.name} (${chosenCandidate.staffRole || department.name + ' Staff'}) [Strategy: ${strategy}]`
     });
 
-    // 6. Notify assigned employee
-    broadcastNotification({
-        userIds: [chosenCandidate._id],
-        type: "NEW_ASSIGNMENT",
+    // 9. Notify assigned employee & department stakeholders
+    await notifyDepartmentStakeholders({
+        department,
+        eventType: "onAssignment",
+        complaint,
         title: "New Job Assigned",
-        message: `You have been assigned complaint in Room ${complaint.doorNumber || "General"}: ${complaint.title}`,
-        link: "/staff-dashboard"
-    }).catch(() => {});
+        message: `You have been assigned: "${complaint.title}" in Room ${complaint.doorNumber || "General"} (Priority: ${complaint.priority})`,
+        priority: complaint.priority === "Emergency" ? "HIGH" : "MEDIUM",
+        extraUserIds: [chosenCandidate._id]
+    }).catch(() => { });
 
     return {
         success: true,
@@ -325,23 +542,28 @@ async function _doRouteAndAssign({ complaintId, selectedCategory, studentId, act
         assignedEmployee: {
             id: chosenCandidate._id,
             name: chosenCandidate.name,
-            email: chosenCandidate.email
+            email: chosenCandidate.email,
+            staffRole: chosenCandidate.staffRole
         },
-        workloadScore: candidateScores[0].score
+        priority: complaint.priority,
+        ackDeadline: complaint.ackDeadline,
+        slaDueAt: complaint.slaDueAt,
+        strategy
     };
 }
 
 async function routeAndAssignComplaint(params) {
     const nextInQueue = () => _doRouteAndAssign(params);
     const execution = routingLock.then(nextInQueue, nextInQueue);
-    routingLock = execution.catch(() => {});
+    routingLock = execution.catch(() => { });
     return execution;
 }
 
 /**
- * Operational manual reassignment with reason and full audit trail.
+ * Operational manual or automatic reassignment with reason and full audit trail.
+ * Preserves all existing workNotes, photos, and status history.
  */
-async function reassignComplaint({ complaintId, newStaffId, reason, actor }) {
+async function reassignComplaint({ complaintId, newStaffId, reason, actor = { name: "System", role: "SYSTEM" }, expectedVersion }) {
     if (!reason || !reason.trim()) {
         throw new Error("A mandatory reassignment reason must be provided.");
     }
@@ -353,32 +575,107 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor }) {
         throw new Error("Cannot reassign a complaint that is already Resolved. Please reopen the complaint first if further maintenance is required.");
     }
 
-    const newStaff = await User.findById(newStaffId);
-    if (!newStaff || !["STAFF", "WIFI_INCHARGE"].includes(newStaff.role)) {
-        throw new Error("Target user is not a valid staff member.");
+    if (expectedVersion !== undefined && expectedVersion !== null && complaint.__v !== Number(expectedVersion)) {
+        const conflictErr = new Error("Conflict: This complaint was modified simultaneously by another session. Please refresh and retry.");
+        conflictErr.name = "VersionError";
+        conflictErr.statusCode = 409;
+        throw conflictErr;
+    }
+
+    let targetStaff = null;
+    if (newStaffId) {
+        if (complaint.assignedTo && String(complaint.assignedTo) === String(newStaffId)) {
+            return {
+                success: true,
+                isDuplicate: true,
+                message: "Complaint is already assigned to this staff member."
+            };
+        }
+        targetStaff = await User.findById(newStaffId);
+        if (!targetStaff || !["STAFF", "WIFI_INCHARGE"].includes(targetStaff.role)) {
+            throw new Error("Target user is not a valid staff member.");
+        }
+    } else {
+        // Automatic selection of next best eligible candidate in department excluding current staff
+        const currentStaffId = complaint.assignedTo;
+        const dept = await Department.findById(complaint.departmentId);
+        if (!dept) throw new Error("Complaint department not found");
+
+        const eligible = await User.find({
+            role: { $in: ["STAFF", "WIFI_INCHARGE"] },
+            isActive: true,
+            isAvailable: { $ne: false },
+            availabilityStatus: { $in: ["AVAILABLE", null, undefined] },
+            _id: { $ne: currentStaffId },
+            $or: [
+                { departmentId: dept._id },
+                { authorizedDepartments: dept._id },
+                { dashboardPermissions: dept.code }
+            ]
+        });
+
+        if (eligible.length === 0) {
+            // Unassign safely
+            complaint.assignedTo = null;
+            complaint.lifecycleState = "ROUTED";
+            complaint.status = "Pending";
+            complaint.statusHistory.push({
+                status: "Pending",
+                note: `Reassignment requested (${reason}), but no alternate staff available. Placed in department unassigned queue.`,
+                timestamp: new Date(),
+                actor: actor.name || "System"
+            });
+            await complaint.save();
+            return {
+                success: true,
+                unassigned: true,
+                message: "No alternate staff available. Placed in department queue."
+            };
+        }
+
+        const scores = [];
+        for (const e of eligible) {
+            const stats = await calculateEmployeeWorkload(e._id, dept.workloadPolicy);
+            scores.push({ employee: e, score: stats.totalScore, activeCount: stats.activeCount });
+        }
+        scores.sort((a, b) => a.score - b.score || a.activeCount - b.activeCount);
+        targetStaff = scores[0].employee;
     }
 
     const prevStaffId = complaint.assignedTo;
     const prevStaff = prevStaffId ? await User.findById(prevStaffId) : null;
     const now = new Date();
 
-    complaint.assignedTo = newStaff._id;
+    const deptDoc = await Department.findById(complaint.departmentId);
+    const deadlines = calculateDeadlines(deptDoc, complaint.priority, now);
+
+    complaint.assignedTo = targetStaff._id;
     complaint.assignedAt = now;
+    complaint.ackDeadline = deadlines.ackDeadline;
+    complaint.ackOverdue = false;
+
+    // Reset accepted status unless already in progress and preserving
+    if (complaint.lifecycleState === "ASSIGNED" || !complaint.workStartedAt) {
+        complaint.acceptedAt = null;
+        complaint.lifecycleState = "ASSIGNED";
+    }
+
     complaint.reassignmentHistory.push({
         previousStaff: prevStaffId,
-        newStaff: newStaff._id,
+        newStaff: targetStaff._id,
         reason: reason.trim(),
-        reassignedBy: actor.id,
-        reassignedByRole: actor.role,
+        reassignedBy: actor.id || null,
+        reassignedByRole: actor.role || "SYSTEM",
         timestamp: now
     });
+
     complaint.statusHistory.push({
         status: complaint.status || "Pending",
-        note: `Reassigned from ${prevStaff ? prevStaff.name : 'Unassigned'} to ${newStaff.name}. Reason: ${reason}`,
+        note: `Reassigned from ${prevStaff ? prevStaff.name : 'Unassigned'} to ${targetStaff.name}. Reason: ${reason}`,
         timestamp: now,
-        actor: actor.name,
-        actorId: actor.id,
-        staffId: newStaff._id
+        actor: actor.name || "Management",
+        actorId: actor.id || null,
+        staffId: targetStaff._id
     });
     await complaint.save();
 
@@ -386,44 +683,152 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor }) {
     await ComplaintEvent.create({
         complaintId: complaint._id,
         eventType: "REASSIGNED",
-        actor: { id: actor.id, name: actor.name, role: actor.role },
+        actor: { id: actor.id || null, name: actor.name || "System", role: actor.role || "SYSTEM" },
         previousState: { assignedTo: prevStaffId, staffName: prevStaff ? prevStaff.name : "None" },
-        newState: { assignedTo: newStaff._id, staffName: newStaff.name },
+        newState: { assignedTo: targetStaff._id, staffName: targetStaff.name, ackDeadline: complaint.ackDeadline },
         note: reason.trim()
     });
 
     // Audit Log
     await AuditLog.create({
         action: "COMPLAINT_REASSIGNED",
-        performedBy: { id: actor.id, name: actor.name, role: actor.role, email: actor.email },
+        performedBy: { id: actor.id || null, name: actor.name || "System", role: actor.role || "SYSTEM", email: actor.email || "" },
         target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
         details: {
             previousStaff: prevStaff ? prevStaff.name : "Unassigned",
-            newStaff: newStaff.name,
+            newStaff: targetStaff.name,
             reason: reason.trim()
         }
     });
 
     // Notify new staff
     broadcastNotification({
-        userIds: [newStaff._id],
+        userIds: [targetStaff._id],
         type: "REASSIGNED_JOB",
         title: "Work Reassigned to You",
-        message: `You have been reassigned complaint: ${complaint.title}. Reason: ${reason}`,
+        message: `You have been reassigned complaint: "${complaint.title}". Reason: ${reason}`,
         link: "/staff-dashboard"
-    }).catch(() => {});
+    }).catch(() => { });
 
     return {
         success: true,
         previousStaff: prevStaff ? prevStaff.name : "None",
-        newStaff: newStaff.name,
+        newStaff: targetStaff.name,
+        newStaffId: targetStaff._id,
         reassignedAt: now
     };
+}
+
+/**
+ * Scans active complaints and flags unacknowledged assignments past deadline.
+ * If department configured with autoReassignOnAckTimeout, automatically reassigns.
+ */
+async function checkOverdueAcknowledgements() {
+    const now = new Date();
+    const overdueList = await Complaint.find({
+        assignedTo: { $ne: null },
+        acceptedAt: null,
+        lifecycleState: "ASSIGNED",
+        status: { $in: ["Pending", "In Progress"] },
+        ackDeadline: { $lt: now },
+        ackOverdue: { $ne: true }
+    }).populate("departmentId assignedTo");
+
+    let count = 0;
+    for (const comp of overdueList) {
+        comp.ackOverdue = true;
+        comp.statusHistory.push({
+            status: comp.status,
+            note: `Assignment acknowledgement deadline breached. Staff ${comp.assignedTo?.name || 'Assigned Staff'} did not acknowledge within deadline.`,
+            timestamp: now,
+            actor: "SLA Monitor"
+        });
+        await comp.save();
+
+        await ComplaintEvent.create({
+            complaintId: comp._id,
+            eventType: "ESCALATED",
+            actor: { name: "SLA Monitor", role: "SYSTEM" },
+            note: `Assignment acknowledgement deadline breached by staff ${comp.assignedTo?.name || 'Assigned Staff'}. Alert dispatched.`
+        });
+
+        broadcastNotification({
+            roles: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"],
+            type: "ACK_DEADLINE_BREACHED",
+            title: `Acknowledgement Overdue: #${comp._id.toString().slice(-6)}`,
+            message: `Staff ${comp.assignedTo?.name} has not acknowledged complaint "${comp.title}" within deadline.`,
+            link: `/admin-dashboard?tab=complaints`
+        }).catch(() => { });
+
+        count++;
+
+        // Auto-reassign if configured on department policy
+        if (comp.departmentId?.workloadPolicy?.autoReassignOnAckTimeout) {
+            try {
+                await reassignComplaint({
+                    complaintId: comp._id,
+                    reason: `Automatic reassignment: Previous technician (${comp.assignedTo?.name}) failed to acknowledge within deadline.`,
+                    actor: { name: "Automatic Reassignment Engine", role: "SYSTEM" }
+                });
+            } catch (err) {
+                console.error(`[AUTO_REASSIGN_FAILED] Complaint ${comp._id}:`, err.message);
+            }
+        }
+    }
+    return count;
+}
+
+/**
+ * Scans active complaints and flags breached resolution SLAs
+ */
+async function checkSLABreaches() {
+    const now = new Date();
+    const breached = await Complaint.find({
+        status: { $in: ["Pending", "In Progress", "Reopened"] },
+        lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] },
+        slaDueAt: { $lt: now },
+        slaBreached: { $ne: true }
+    }).populate("departmentId assignedTo");
+
+    let count = 0;
+    for (const comp of breached) {
+        comp.slaBreached = true;
+        comp.escalationLevel = (comp.escalationLevel || 0) + 1;
+        comp.lastEscalatedAt = now;
+        comp.statusHistory.push({
+            status: comp.status,
+            note: `Resolution SLA deadline breached. Escalated to level ${comp.escalationLevel}.`,
+            timestamp: now,
+            actor: "SLA Monitor"
+        });
+        await comp.save();
+
+        await ComplaintEvent.create({
+            complaintId: comp._id,
+            eventType: "ESCALATED",
+            actor: { name: "SLA Monitor", role: "SYSTEM" },
+            note: `Resolution SLA deadline breached. Escalated to level ${comp.escalationLevel}.`
+        });
+
+        broadcastNotification({
+            roles: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"],
+            type: "SLA_BREACHED",
+            title: `SLA Breached: Complaint #${comp._id.toString().slice(-6)}`,
+            message: `Complaint "${comp.title}" in ${comp.departmentId?.name || 'Department'} has exceeded resolution deadline.`,
+            link: `/admin-dashboard?tab=complaints`
+        }).catch(() => { });
+
+        count++;
+    }
+    return count;
 }
 
 module.exports = {
     calculateEmployeeWorkload,
     routeAndAssignComplaint,
-    reassignComplaint
+    reassignComplaint,
+    checkOverdueAcknowledgements,
+    checkSLABreaches,
+    calculateDeadlines,
+    normalizePriority
 };
-

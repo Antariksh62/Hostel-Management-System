@@ -4,9 +4,15 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  ArrowUpDown,
   BarChart3,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Clock,
   ExternalLink,
   Eye,
@@ -57,6 +63,16 @@ export default function StaffPerformanceAnalytics() {
   // Drilldown state
   const [selectedStaff, setSelectedStaff] = useState(null);
   const [selectedComplaintId, setSelectedComplaintId] = useState(null);
+
+  // Sorting state (Screenshot 4 requirement)
+  const [sortField, setSortField] = useState("assignedCount");
+  const [sortDirection, setSortDirection] = useState("desc");
+
+  // Metric Drilldown state for interactive KPI cards and headers (Screenshot 4)
+  const [metricModal, setMetricModal] = useState(null); // { open, metricKey, title, description, count, outcomeFilter, statusFilter }
+  const [metricSearch, setMetricSearch] = useState("");
+  const [metricCategory, setMetricCategory] = useState("ALL");
+  const [metricPage, setMetricPage] = useState(1);
 
   // Compute date params
   const dateParams = useMemo(() => {
@@ -125,6 +141,33 @@ export default function StaffPerformanceAnalytics() {
     enabled: Boolean(selectedComplaintId),
   });
 
+  // Query complaints for whole-hostel metric drilldown (Screenshot 4)
+  const { data: metricComplaintsData = [], isLoading: isMetricComplaintsLoading } = useQuery({
+    queryKey: [
+      "metric-complaints-drilldown",
+      metricModal?.metricKey,
+      metricModal?.outcomeFilter,
+      metricModal?.statusFilter,
+      dateParams
+    ],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (metricModal?.outcomeFilter && metricModal.outcomeFilter !== "ALL") {
+        params.append("outcome", metricModal.outcomeFilter);
+      }
+      if (metricModal?.statusFilter && metricModal.statusFilter !== "ALL") {
+        params.append("status", metricModal.statusFilter);
+      }
+      if (dateParams.startDate) params.append("startDate", dateParams.startDate);
+      if (dateParams.endDate) params.append("endDate", dateParams.endDate);
+      return api
+        .get(`/staff-analytics/staff/ALL/complaints?${params.toString()}`)
+        .then((r) => r.data?.complaints || [])
+        .catch(() => []);
+    },
+    enabled: Boolean(metricModal?.open)
+  });
+
   const overview = overviewData?.overview || {};
   const staffList = staffTableData?.staff || [];
 
@@ -136,6 +179,46 @@ export default function StaffPerformanceAnalytics() {
       (s) => s.name?.toLowerCase().includes(q) || s.staffRole?.toLowerCase().includes(q) || s.email?.toLowerCase().includes(q)
     );
   }, [staffList, searchStaff]);
+
+  // Sort staff table by active column
+  const sortedStaff = useMemo(() => {
+    return [...filteredStaff].sort((a, b) => {
+      let valA = a[sortField];
+      let valB = b[sortField];
+      if (typeof valA === "string") {
+        return sortDirection === "asc"
+          ? (valA || "").localeCompare(valB || "")
+          : (valB || "").localeCompare(valA || "");
+      }
+      valA = Number(valA) || 0;
+      valB = Number(valB) || 0;
+      return sortDirection === "asc" ? valA - valB : valB - valA;
+    });
+  }, [filteredStaff, sortField, sortDirection]);
+
+  const handleSort = (field) => {
+    if (sortField === field) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDirection("desc");
+    }
+  };
+
+  const handleOpenMetricDrilldown = (metricKey, title, description, count, outcomeFilter = "ALL", statusFilter = "ALL") => {
+    setMetricModal({
+      open: true,
+      metricKey,
+      title,
+      description,
+      count,
+      outcomeFilter,
+      statusFilter
+    });
+    setMetricSearch("");
+    setMetricCategory("ALL");
+    setMetricPage(1);
+  };
 
   return (
     <div className="space-y-6">
@@ -304,24 +387,54 @@ export default function StaffPerformanceAnalytics() {
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3 sm:gap-4">
           {/* Card 1: Unique Complaints Handled */}
-          <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs">
-            <span className="text-xs text-muted-foreground font-medium">Individual Complaints</span>
+          <button
+            type="button"
+            onClick={() => {
+              handleSort("assignedCount");
+              handleOpenMetricDrilldown("individual_complaints", "Individual Complaints Handled", "All maintenance work orders distributed across campus staff.", overview.uniqueIndividualComplaintsHandled ?? overview.totalHandled ?? 0);
+            }}
+            className="rounded-xl border border-border bg-card p-3.5 shadow-xs text-left hover:border-primary/50 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-muted-foreground font-medium group-hover:text-primary transition-colors flex items-center justify-between">
+              Complaints
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
+            </span>
             <p className="text-2xl font-bold text-foreground mt-1 font-mono">{overview.uniqueIndividualComplaintsHandled ?? overview.totalHandled ?? 0}</p>
             <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{overview.uniqueRoomIssuesHandled || 0} room-level issues</p>
-          </div>
+          </button>
 
           {/* Card 2: Unique Room-Level Issues Handled */}
-          <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs">
-            <span className="text-xs text-muted-foreground font-medium">Room-Level Issues</span>
+          <button
+            type="button"
+            onClick={() => {
+              handleSort("assignedCount");
+              handleOpenMetricDrilldown("room_issues", "Room-Level Issues", "Clustered room issues requiring maintenance resolution.", overview.uniqueRoomIssuesHandled ?? 0);
+            }}
+            className="rounded-xl border border-border bg-card p-3.5 shadow-xs text-left hover:border-primary/50 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-muted-foreground font-medium group-hover:text-primary transition-colors flex items-center justify-between">
+              Room Issues
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
+            </span>
             <p className="text-2xl font-bold text-foreground mt-1 font-mono">{overview.uniqueRoomIssuesHandled ?? 0}</p>
             <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{overview.roomIssuesResolvedCount || 0} resolved</p>
-          </div>
+          </button>
 
           {/* Card 3: First-Attempt Success */}
-          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3.5 shadow-xs">
-            <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1">
-              <CheckCircle2 className="size-3.5" />
-              1st Try Success
+          <button
+            type="button"
+            onClick={() => {
+              handleSort("firstAttemptSuccessCount");
+              handleOpenMetricDrilldown("1st_try_success", "First-Attempt Success Complaints", "Complaints successfully resolved on the first intervention attempt without subsequent reopens.", overview.firstAttemptSuccessCount || 0, "FIRST_ATTEMPT_SUCCESS");
+            }}
+            className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3.5 shadow-xs text-left hover:border-emerald-500 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold flex items-center justify-between gap-1">
+              <span className="flex items-center gap-1">
+                <CheckCircle2 className="size-3.5" />
+                1st Try Success
+              </span>
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
             </span>
             <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
               {overview.firstAttemptSuccessCount || 0}
@@ -329,13 +442,23 @@ export default function StaffPerformanceAnalytics() {
             <p className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5 truncate">
               {overview.firstAttemptSuccessRate || 0}% decided rate
             </p>
-          </div>
+          </button>
 
           {/* Card 4: Not Solved on First Try */}
-          <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5 shadow-xs">
-            <span className="text-xs text-amber-700 dark:text-amber-400 font-semibold flex items-center gap-1">
-              <RotateCcw className="size-3.5" />
-              Not Solved 1st Try
+          <button
+            type="button"
+            onClick={() => {
+              handleSort("notSolvedFirstTryCount");
+              handleOpenMetricDrilldown("not_solved_1st_try", "Not Solved on First Try", "Complaints requiring repeat visits or reassignment after the initial attempt.", overview.notSolvedFirstTryCount || 0, "NOT_SOLVED_FIRST_TRY");
+            }}
+            className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5 shadow-xs text-left hover:border-amber-500 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-amber-700 dark:text-amber-400 font-semibold flex items-center justify-between gap-1">
+              <span className="flex items-center gap-1">
+                <RotateCcw className="size-3.5" />
+                Not Solved 1st
+              </span>
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
             </span>
             <p className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1 font-mono">
               {overview.notSolvedFirstTryCount || 0}
@@ -343,23 +466,43 @@ export default function StaffPerformanceAnalytics() {
             <p className="text-[10px] text-amber-600/80 dark:text-amber-400/80 mt-0.5 truncate">
               Repeat work needed
             </p>
-          </div>
+          </button>
 
           {/* Card 5: Subsequent Attempts */}
-          <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs">
-            <span className="text-xs text-muted-foreground font-medium flex items-center gap-1">
-              <Layers className="size-3.5" />
-              Subsequent Attempts
+          <button
+            type="button"
+            onClick={() => {
+              handleSort("notSolvedFirstTryCount");
+              handleOpenMetricDrilldown("subsequent_attempts", "Subsequent Resolution Attempts", "Interventions performed beyond the initial repair attempt.", overview.subsequentResolutionAttempts || 0);
+            }}
+            className="rounded-xl border border-border bg-card p-3.5 shadow-xs text-left hover:border-primary/50 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-muted-foreground font-medium flex items-center justify-between gap-1 group-hover:text-primary transition-colors">
+              <span className="flex items-center gap-1">
+                <Layers className="size-3.5" />
+                Attempts
+              </span>
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
             </span>
             <p className="text-2xl font-bold text-foreground mt-1 font-mono">{overview.subsequentResolutionAttempts || 0}</p>
             <p className="text-[10px] text-muted-foreground mt-0.5 truncate">Beyond initial try</p>
-          </div>
+          </button>
 
           {/* Card 6: Reopened Issues */}
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/5 p-3.5 shadow-xs">
-            <span className="text-xs text-rose-700 dark:text-rose-400 font-semibold flex items-center gap-1">
-              <AlertCircle className="size-3.5" />
-              Reopened Issues
+          <button
+            type="button"
+            onClick={() => {
+              handleSort("reopenedCount");
+              handleOpenMetricDrilldown("reopened_issues", "Reopened Issues & Complaints", "Resolved complaints subsequently reopened by resident students.", overview.reopenedIssuesCount ?? overview.reopenedComplaintsCount ?? 0, "ALL", "Reopened");
+            }}
+            className="rounded-xl border border-rose-500/40 bg-rose-500/5 p-3.5 shadow-xs text-left hover:border-rose-500 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-rose-700 dark:text-rose-400 font-semibold flex items-center justify-between gap-1">
+              <span className="flex items-center gap-1">
+                <AlertCircle className="size-3.5" />
+                Reopened
+              </span>
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
             </span>
             <p className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 font-mono">
               {overview.reopenedIssuesCount ?? overview.reopenedComplaintsCount ?? 0}
@@ -367,24 +510,42 @@ export default function StaffPerformanceAnalytics() {
             <p className="text-[10px] text-rose-600/80 dark:text-rose-400/80 mt-0.5 truncate">
               {overview.reopenedComplaintsCount || 0} complaint reopens
             </p>
-          </div>
+          </button>
 
           {/* Card 7: Awaiting Confirmation */}
-          <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs">
-            <span className="text-xs text-muted-foreground font-medium flex items-center gap-1">
-              <Clock className="size-3.5" />
-              Awaiting Confirm
+          <button
+            type="button"
+            onClick={() => {
+              handleOpenMetricDrilldown("awaiting_confirm", "Awaiting Resident Confirmation", "Complaints marked resolved awaiting student confirmation or verification.", overview.awaitingConfirmationCount || 0, "AWAITING_CONFIRMATION");
+            }}
+            className="rounded-xl border border-border bg-card p-3.5 shadow-xs text-left hover:border-primary/50 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-muted-foreground font-medium flex items-center justify-between gap-1 group-hover:text-primary transition-colors">
+              <span className="flex items-center gap-1">
+                <Clock className="size-3.5" />
+                Awaiting
+              </span>
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
             </span>
             <p className="text-2xl font-bold text-foreground mt-1 font-mono">{overview.awaitingConfirmationCount || 0}</p>
             <p className="text-[10px] text-muted-foreground mt-0.5 truncate">Pending student reply</p>
-          </div>
+          </button>
 
           {/* Card 8: Unknown / Legacy */}
-          <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs">
-            <span className="text-xs text-muted-foreground font-medium">Historical / Unknown</span>
+          <button
+            type="button"
+            onClick={() => {
+              handleOpenMetricDrilldown("legacy", "Historical / Legacy Records", "Complaints recorded prior to lifecycle outcome tracking.", overview.unknownLegacyCount || 0, "UNKNOWN");
+            }}
+            className="rounded-xl border border-border bg-card p-3.5 shadow-xs text-left hover:border-primary/50 hover:shadow-soft transition-all cursor-pointer group"
+          >
+            <span className="text-xs text-muted-foreground font-medium flex items-center justify-between group-hover:text-primary transition-colors">
+              Legacy Log
+              <ExternalLink className="size-3 opacity-0 group-hover:opacity-100 transition-opacity" />
+            </span>
             <p className="text-2xl font-bold text-foreground mt-1 font-mono">{overview.unknownLegacyCount || 0}</p>
             <p className="text-[10px] text-muted-foreground mt-0.5 truncate">Pre-status logging</p>
-          </div>
+          </button>
         </div>
       )}
 
@@ -412,21 +573,117 @@ export default function StaffPerformanceAnalytics() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[780px] text-left text-xs">
-              <thead className="bg-muted/30 border-b border-border text-muted-foreground uppercase text-[10px] font-semibold tracking-wider">
+              <thead className="bg-muted/30 border-b border-border text-muted-foreground uppercase text-[10px] font-semibold tracking-wider select-none">
                 <tr>
-                  <th className="px-4 py-3">Staff Member</th>
-                  <th className="px-4 py-3 text-right">Assigned</th>
-                  <th className="px-4 py-3 text-right">Resolved</th>
-                  <th className="px-4 py-3 text-right text-emerald-600 dark:text-emerald-400">1st-Attempt Success</th>
-                  <th className="px-4 py-3 text-right text-amber-600 dark:text-amber-400">Not Solved 1st Try</th>
-                  <th className="px-4 py-3 text-right text-rose-600 dark:text-rose-400">Reopened</th>
-                  <th className="px-4 py-3 text-right">Pending</th>
-                  <th className="px-4 py-3 text-right">Avg Duration</th>
+                  <th
+                    onClick={() => handleSort("name")}
+                    className="px-4 py-3 cursor-pointer hover:text-foreground transition-colors"
+                  >
+                    <div className="flex items-center gap-1">
+                      <span>Staff Member</span>
+                      {sortField === "name" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3 text-primary" /> : <ChevronDown className="size-3 text-primary" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-30" />
+                      )}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort("assignedCount")}
+                    className="px-4 py-3 text-right cursor-pointer hover:text-foreground transition-colors"
+                  >
+                    <div className="flex items-center justify-end gap-1">
+                      <span>Assigned</span>
+                      {sortField === "assignedCount" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3 text-primary" /> : <ChevronDown className="size-3 text-primary" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-30" />
+                      )}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort("resolvedCount")}
+                    className="px-4 py-3 text-right cursor-pointer hover:text-foreground transition-colors"
+                  >
+                    <div className="flex items-center justify-end gap-1">
+                      <span>Resolved</span>
+                      {sortField === "resolvedCount" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3 text-primary" /> : <ChevronDown className="size-3 text-primary" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-30" />
+                      )}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort("firstAttemptSuccessCount")}
+                    className="px-4 py-3 text-right text-emerald-600 dark:text-emerald-400 cursor-pointer hover:text-emerald-700 transition-colors"
+                  >
+                    <div className="flex items-center justify-end gap-1">
+                      <span>1st-Attempt Success</span>
+                      {sortField === "firstAttemptSuccessCount" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-40" />
+                      )}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort("notSolvedFirstTryCount")}
+                    className="px-4 py-3 text-right text-amber-600 dark:text-amber-400 cursor-pointer hover:text-amber-700 transition-colors"
+                  >
+                    <div className="flex items-center justify-end gap-1">
+                      <span>Not Solved 1st Try</span>
+                      {sortField === "notSolvedFirstTryCount" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-40" />
+                      )}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort("reopenedCount")}
+                    className="px-4 py-3 text-right text-rose-600 dark:text-rose-400 cursor-pointer hover:text-rose-700 transition-colors"
+                  >
+                    <div className="flex items-center justify-end gap-1">
+                      <span>Reopened</span>
+                      {sortField === "reopenedCount" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-40" />
+                      )}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort("pendingCount")}
+                    className="px-4 py-3 text-right cursor-pointer hover:text-foreground transition-colors"
+                  >
+                    <div className="flex items-center justify-end gap-1">
+                      <span>Pending</span>
+                      {sortField === "pendingCount" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3 text-primary" /> : <ChevronDown className="size-3 text-primary" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-30" />
+                      )}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort("avgResolutionDurationHours")}
+                    className="px-4 py-3 text-right cursor-pointer hover:text-foreground transition-colors"
+                  >
+                    <div className="flex items-center justify-end gap-1">
+                      <span>Avg Duration</span>
+                      {sortField === "avgResolutionDurationHours" ? (
+                        sortDirection === "asc" ? <ChevronUp className="size-3 text-primary" /> : <ChevronDown className="size-3 text-primary" />
+                      ) : (
+                        <ArrowUpDown className="size-3 opacity-30" />
+                      )}
+                    </div>
+                  </th>
                   <th className="px-4 py-3 text-center">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
-                {filteredStaff.map((staff) => (
+                {sortedStaff.map((staff) => (
                   <tr
                     key={staff.staffId}
                     onClick={() => setSelectedStaff(staff)}
@@ -639,6 +896,208 @@ export default function StaffPerformanceAnalytics() {
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* 7. Metric Investigation Drilldown Modal (Screenshot 4 requirement) */}
+      <Dialog open={Boolean(metricModal?.open)} onOpenChange={(open) => !open && setMetricModal(null)}>
+        <DialogContent className="max-w-4xl max-h-[88vh] flex flex-col p-6">
+          <DialogHeader className="border-b border-border pb-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="size-5 text-primary" />
+                <DialogTitle className="text-base font-bold">
+                  {metricModal?.title || "Performance Metric Investigation"}
+                </DialogTitle>
+              </div>
+              <Badge variant="outline" className="text-xs font-mono font-semibold">
+                {metricComplaintsData.length} Tickets
+              </Badge>
+            </div>
+            <DialogDescription className="text-xs text-muted-foreground mt-1">
+              {metricModal?.description}
+            </DialogDescription>
+          </DialogHeader>
+
+          {/* Drilldown Search and Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 py-2 border-b border-border/60">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="size-3.5 absolute left-2.5 top-2.5 text-muted-foreground" />
+              <Input
+                placeholder="Search ticket title, room, student, or staff..."
+                value={metricSearch}
+                onChange={(e) => {
+                  setMetricSearch(e.target.value);
+                  setMetricPage(1);
+                }}
+                className="pl-8 h-8 text-xs rounded-xl"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <select
+                value={metricCategory}
+                onChange={(e) => {
+                  setMetricCategory(e.target.value);
+                  setMetricPage(1);
+                }}
+                className="h-8 px-2.5 text-xs rounded-xl border border-border bg-background text-foreground"
+              >
+                <option value="ALL">All Categories</option>
+                {CATEGORIES_GENERAL.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Ticket Listing Content */}
+          <div className="flex-1 overflow-y-auto py-2 space-y-2">
+            {isMetricComplaintsLoading ? (
+              <div className="flex justify-center py-16 text-muted-foreground">
+                <Loader2 className="size-6 animate-spin" />
+              </div>
+            ) : (() => {
+              const filtered = metricComplaintsData.filter((c) => {
+                if (metricCategory !== "ALL" && c.category !== metricCategory) return false;
+                if (metricSearch.trim()) {
+                  const q = metricSearch.toLowerCase().trim();
+                  const matchTitle = (c.title || "").toLowerCase().includes(q);
+                  const matchRoom = String(c.doorNumber || "").toLowerCase().includes(q);
+                  const matchStaff = (c.assignedTo?.name || "").toLowerCase().includes(q);
+                  const matchStudent = (c.studentId?.name || "").toLowerCase().includes(q);
+                  if (!matchTitle && !matchRoom && !matchStaff && !matchStudent) return false;
+                }
+                return true;
+              });
+
+              if (filtered.length === 0) {
+                return (
+                  <div className="text-center py-12 text-muted-foreground text-xs">
+                    No complaint records found matching this metric filter.
+                  </div>
+                );
+              }
+
+              const pageSize = 10;
+              const totalPages = Math.ceil(filtered.length / pageSize);
+              const paged = filtered.slice((metricPage - 1) * pageSize, metricPage * pageSize);
+
+              return (
+                <div className="space-y-2">
+                  <div className="rounded-xl border border-border/80 overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-muted/40 border-b border-border text-[10px] uppercase font-semibold text-muted-foreground">
+                        <tr>
+                          <th className="px-3 py-2.5">Room</th>
+                          <th className="px-3 py-2.5">Complaint Title</th>
+                          <th className="px-3 py-2.5">Category</th>
+                          <th className="px-3 py-2.5">Assigned Staff</th>
+                          <th className="px-3 py-2.5 text-center">Status</th>
+                          <th className="px-3 py-2.5 text-center">1st Outcome</th>
+                          <th className="px-3 py-2.5 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {paged.map((c) => (
+                          <tr key={c.complaintId} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-3 py-2 font-mono font-bold text-foreground whitespace-nowrap">
+                              {c.doorNumber || "—"}
+                            </td>
+                            <td className="px-3 py-2 font-medium text-foreground max-w-[220px] truncate" title={c.title}>
+                              {c.title}
+                            </td>
+                            <td className="px-3 py-2">
+                              <Badge variant="outline" className="text-[10px] font-normal py-0">
+                                {c.category || "General"}
+                              </Badge>
+                            </td>
+                            <td className="px-3 py-2 text-muted-foreground">
+                              {c.assignedTo?.name || "Unassigned"}
+                            </td>
+                            <td className="px-3 py-2 text-center">
+                              <Badge
+                                variant={
+                                  c.status === "Resolved"
+                                    ? "default"
+                                    : c.status === "Reopened"
+                                    ? "destructive"
+                                    : "secondary"
+                                }
+                                className="text-[10px] py-0"
+                              >
+                                {c.status}
+                              </Badge>
+                            </td>
+                            <td className="px-3 py-2 text-center">
+                              <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                                c.firstAttemptOutcome === "FIRST_ATTEMPT_SUCCESS"
+                                  ? "bg-emerald-500/10 text-emerald-600 border border-emerald-500/30"
+                                  : c.firstAttemptOutcome === "NOT_SOLVED_FIRST_TRY"
+                                  ? "bg-amber-500/10 text-amber-600 border border-amber-500/30"
+                                  : c.isReopened
+                                  ? "bg-rose-500/10 text-rose-600 border border-rose-500/30"
+                                  : "bg-muted text-muted-foreground"
+                              }`}>
+                                {c.firstAttemptOutcome === "FIRST_ATTEMPT_SUCCESS"
+                                  ? "1st Try Success"
+                                  : c.firstAttemptOutcome === "NOT_SOLVED_FIRST_TRY"
+                                  ? "Repeat Visit"
+                                  : c.firstAttemptOutcome || "Standard"}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setSelectedComplaintId(c.complaintId)}
+                                className="h-6 px-2 text-[11px] text-primary hover:text-primary cursor-pointer"
+                              >
+                                Inspect →
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Modal Pagination */}
+                  {totalPages > 1 && (
+                    <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 px-1">
+                      <span>Showing page {metricPage} of {totalPages} ({filtered.length} total)</span>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={metricPage <= 1}
+                          onClick={() => setMetricPage((p) => Math.max(1, p - 1))}
+                          className="h-7 px-2 text-xs"
+                        >
+                          <ChevronLeft className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={metricPage >= totalPages}
+                          onClick={() => setMetricPage((p) => Math.min(totalPages, p + 1))}
+                          className="h-7 px-2 text-xs"
+                        >
+                          <ChevronRight className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          <div className="pt-3 border-t border-border flex justify-end">
+            <Button variant="outline" onClick={() => setMetricModal(null)} className="h-8 text-xs rounded-xl">
+              Close
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

@@ -2,10 +2,17 @@ const mongoose = require("mongoose");
 
 const connectDB = async () => {
     try {
-        await mongoose.connect("mongodb+srv://vedant_10612:pict123@cluster0.rh4efgj.mongodb.net/hostelDB?retryWrites=true&w=majority");
-        console.log("✅ MongoDB Connected");
+        const uri = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/hostelDB";
+        await mongoose.connect(uri, {
+            maxPoolSize: 50,
+            minPoolSize: 10,
+            serverSelectionTimeoutMS: 5000,
+            socketTimeoutMS: 45000,
+            family: 4
+        });
+        console.log("✅ MongoDB Connected: " + uri);
     } catch (err) {
-        console.log("❌ DB Error:", err);
+        console.error("❌ DB Connection Error:", err);
         process.exit(1);
     }
 };

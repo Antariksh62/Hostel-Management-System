@@ -4,8 +4,8 @@ import './i18n';
 import App from './App.jsx';
 import './index.css';
 import './styles.css';
-import { AuthProvider } from './context/AuthProvider';
-import { ThemeProvider } from './context/ThemeProvider';
+import { AuthProvider } from '@/context/AuthProvider';
+import { ThemeProvider } from '@/context/ThemeProvider';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
     <React.StrictMode>

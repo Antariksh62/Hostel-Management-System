@@ -4,8 +4,7 @@ const ComplaintEventSchema = new mongoose.Schema({
     complaintId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Complaint",
-        required: true,
-        index: true
+        required: true
     },
     eventType: {
         type: String,
@@ -19,6 +18,7 @@ const ComplaintEventSchema = new mongoose.Schema({
             "ACKNOWLEDGED",
             "WORK_STARTED",
             "WORK_PAUSED",
+            "WORK_DELAYED",
             "WORK_RESUMED",
             "NOTE_ADDED",
             "ATTACHMENT_ADDED",
@@ -30,7 +30,10 @@ const ComplaintEventSchema = new mongoose.Schema({
             "STUDENT_REJECTED",
             "REOPENED",
             "CLOSED",
-            "DEPARTMENT_TRANSFERRED"
+            "ADMINISTRATIVE_CLOSURE",
+            "DEPARTMENT_TRANSFERRED",
+            "PRIORITY_CHANGED",
+            "STATUS_CHANGED"
         ]
     },
     actor: {
@@ -58,8 +61,7 @@ const ComplaintEventSchema = new mongoose.Schema({
     timestamp: {
         type: Date,
         default: Date.now,
-        required: true,
-        index: true
+        required: true
     }
 }, { timestamps: false });
 

@@ -43,7 +43,7 @@ exports.getAllCases = async (req, res) => {
 exports.getCaseById = async (req, res) => {
     try {
         const { id } = req.params;
-        const caseRecord = await AntiRaggingCase.findById(id).populate("assignedOfficer", "name email");
+        const caseRecord = await AntiRaggingCase.findById(id).populate("assignedOfficer", "name email phoneNumber designation staffRole");
         if (!caseRecord) return res.status(404).json({ message: "Case not found" });
 
         // Record confidential access audit
@@ -53,7 +53,25 @@ exports.getCaseById = async (req, res) => {
             target: { id: caseRecord._id, model: "AntiRaggingCase", identifier: caseRecord.caseNumber }
         });
 
-        res.json({ success: true, caseRecord });
+        // Resolve student resident profile if not anonymous
+        let victimProfile = null;
+        if (caseRecord.victimInfo && !caseRecord.victimInfo.isAnonymous) {
+            const { User } = require("../models/User");
+            const queries = [];
+            if (caseRecord.victimInfo.prn) {
+                queries.push({ prn: new RegExp(`^${caseRecord.victimInfo.prn.trim()}$`, "i") });
+            }
+            if (caseRecord.victimInfo.contactNumber) {
+                queries.push({ mobileNumber: caseRecord.victimInfo.contactNumber.trim() });
+            }
+            if (queries.length > 0) {
+                victimProfile = await User.findOne({ $or: queries, role: "STUDENT" })
+                    .select("name fullName prn rollNumber classDiv year branch joiningYear doorNumber mobileNumber email guardianName guardianPhone emergencyName emergencyPhone")
+                    .lean();
+            }
+        }
+
+        res.json({ success: true, caseRecord, victimProfile });
     } catch (err) {
         res.status(500).json({ message: "Failed to fetch case details", error: err.message });
     }
@@ -80,9 +98,10 @@ exports.createCase = async (req, res) => {
             assignedOfficer: assignedOfficer || null
         });
 
-        // Notify strictly MAIN_ADMIN and INCHARGE
+        // Notify strictly MAIN_ADMIN and specifically cleared Anti-Ragging committee members
         broadcastNotification({
-            roles: ["MAIN_ADMIN", "INCHARGE"],
+            roles: ["MAIN_ADMIN"],
+            permission: "ANTI_RAGGING",
             type: "CONFIDENTIAL_ANTI_RAGGING_ALERT",
             title: `🔒 Anti-Ragging Case Reported: ${caseNumber}`,
             message: `Confidential incident filed with severity ${severity}. Direct investigation mandated.`,
@@ -170,6 +189,130 @@ exports.recordActionTaken = async (req, res) => {
         res.json({ success: true, actionsTaken: caseRecord.actionsTaken });
     } catch (err) {
         res.status(500).json({ message: "Failed to record action taken", error: err.message });
+    }
+};
+
+exports.assignCaseOfficer = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { officerId } = req.body;
+        if (!officerId) return res.status(400).json({ message: "Officer ID is required." });
+
+        const { User } = require("../models/User");
+        const officer = await User.findById(officerId);
+        if (!officer) return res.status(404).json({ message: "Investigation officer not found." });
+
+        const caseRecord = await AntiRaggingCase.findById(id);
+        if (!caseRecord) return res.status(404).json({ message: "Case not found" });
+
+        const previousOfficer = caseRecord.assignedOfficerName || "None";
+        caseRecord.assignedOfficer = officer._id;
+        caseRecord.assignedOfficerName = officer.name;
+        if (caseRecord.status === "CONFIDENTIAL_REPORTED") {
+            caseRecord.status = "UNDER_INVESTIGATION";
+        }
+
+        caseRecord.actionsTaken.push({
+            actionType: "OFFICER_ASSIGNED",
+            details: `Investigation assigned to ${officer.name} (${officer.staffRole || officer.designation || officer.role})`,
+            decidedBy: req.user.name || "Main Admin",
+            decidedById: req.user.id,
+            timestamp: new Date()
+        });
+
+        await caseRecord.save();
+
+        await AuditLog.create({
+            action: "ANTI_RAGGING_OFFICER_ASSIGNED",
+            performedBy: { id: req.user.id, name: req.user.name, role: req.user.role, email: req.user.email },
+            target: { id: caseRecord._id, model: "AntiRaggingCase", identifier: caseRecord.caseNumber },
+            details: { previousOfficer, assignedOfficer: officer.name, officerId: officer._id }
+        });
+
+        res.json({ success: true, caseRecord });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to assign investigation officer", error: err.message });
+    }
+};
+
+exports.addEvidence = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { url, type = "image", name = "Supporting Evidence" } = req.body;
+        if (!url) return res.status(400).json({ message: "Evidence URL is required." });
+
+        const caseRecord = await AntiRaggingCase.findById(id);
+        if (!caseRecord) return res.status(404).json({ message: "Case not found" });
+
+        caseRecord.evidenceMedia.push({ url, type });
+        caseRecord.investigationNotes.push({
+            note: `Evidence uploaded: ${name} (${type.toUpperCase()})`,
+            author: req.user.name || "Investigator",
+            authorId: req.user.id,
+            authorRole: req.user.role,
+            attachments: [url],
+            timestamp: new Date()
+        });
+
+        await caseRecord.save();
+
+        await AuditLog.create({
+            action: "ANTI_RAGGING_EVIDENCE_UPLOADED",
+            performedBy: { id: req.user.id, name: req.user.name, role: req.user.role, email: req.user.email },
+            target: { id: caseRecord._id, model: "AntiRaggingCase", identifier: caseRecord.caseNumber },
+            details: { evidenceType: type, url }
+        });
+
+        res.json({ success: true, evidenceMedia: caseRecord.evidenceMedia });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to add evidence", error: err.message });
+    }
+};
+
+exports.exportCaseReport = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const caseRecord = await AntiRaggingCase.findById(id).populate("assignedOfficer", "name email designation staffRole");
+        if (!caseRecord) return res.status(404).json({ message: "Case not found" });
+
+        await AuditLog.create({
+            action: "ANTI_RAGGING_REPORT_EXPORTED",
+            performedBy: { id: req.user.id, name: req.user.name, role: req.user.role, email: req.user.email },
+            target: { id: caseRecord._id, model: "AntiRaggingCase", identifier: caseRecord.caseNumber },
+            details: { exportedBy: req.user.email, role: req.user.role }
+        });
+
+        const report = {
+            institution: "Pune Institute of Computer Technology (PICT)",
+            header: "CONFIDENTIAL ANTI-RAGGING SQUAD CASE REPORT",
+            statutoryNotice: "STRICTLY CONFIDENTIAL — Access and distribution restricted under UGC Anti-Ragging Regulations.",
+            generatedAt: new Date().toISOString(),
+            generatedBy: { name: req.user.name, role: req.user.role, email: req.user.email },
+            caseNumber: caseRecord.caseNumber,
+            title: caseRecord.title,
+            description: caseRecord.description,
+            severity: caseRecord.severity,
+            status: caseRecord.status,
+            incidentDate: caseRecord.incidentDate,
+            reportedDate: caseRecord.createdAt,
+            location: caseRecord.location,
+            victimInfo: caseRecord.victimInfo,
+            accusedInfo: caseRecord.accusedInfo,
+            assignedOfficer: caseRecord.assignedOfficer ? {
+                name: caseRecord.assignedOfficer.name,
+                designation: caseRecord.assignedOfficer.designation || caseRecord.assignedOfficer.staffRole,
+                email: caseRecord.assignedOfficer.email
+            } : { name: "Unassigned" },
+            investigationNotes: caseRecord.investigationNotes,
+            actionsTaken: caseRecord.actionsTaken,
+            evidenceMediaCount: caseRecord.evidenceMedia?.length || 0,
+            resolutionSummary: caseRecord.resolutionSummary || "Pending resolution",
+            resolvedAt: caseRecord.resolvedAt || null
+        };
+
+        res.json({ success: true, report });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to export case report", error: err.message });
     }
 };
 

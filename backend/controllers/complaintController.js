@@ -1,8 +1,9 @@
 const Complaint = require("../models/Complaint");
-const Incident  = require("../models/Incident");
-const { User, Student }  = require("../models/User");
-const fs        = require("fs");
-const path      = require("path");
+const Incident = require("../models/Incident");
+const { User, Student } = require("../models/User");
+const fs = require("fs");
+const path = require("path");
+const mongoose = require("mongoose");
 const {
     emitComplaintCreated,
     emitComplaintStatusUpdated,
@@ -13,27 +14,47 @@ const {
     emitServiceHeatmapUpdate
 } = require("../socket");
 const { processComplaintForIncidents } = require("../services/incidentDetector");
-const { createNotification } = require("../services/notificationService");
+const { createNotification, notifyDepartmentStakeholders } = require("../services/notificationService");
 const { routeAndAssignComplaint } = require("../services/workloadRoutingService");
 const ComplaintEvent = require("../models/ComplaintEvent");
 const AuditLog = require("../models/AuditLog");
+const {
+    validateTransition,
+    validateStatusPermission,
+    checkVersionConflict
+} = require("../services/complaintLifecycleService");
 
 // In-flight mutex to prevent concurrent duplicate submissions within short time window
 const inFlightSubmissions = new Map();
 
+let _supportsTransactions = null;
+async function deploymentSupportsTransactions() {
+    if (_supportsTransactions !== null) return _supportsTransactions;
+    try {
+        if (mongoose.connection.readyState !== 1) return false;
+        const hello = await mongoose.connection.db.command({ hello: 1 });
+        _supportsTransactions = Boolean(hello.setName || hello.msg === "isdbgrid");
+    } catch (_) {
+        _supportsTransactions = false;
+    }
+    return _supportsTransactions;
+}
+
 const deleteComplaintFiles = (complaint) => {
+    const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, "..", "uploads"));
     // Helper to safely delete a file given its URL
     const safeDelete = (url) => {
         if (!url) return;
-        const filePath = path.join(__dirname, "..", url);
-        if (fs.existsSync(filePath)) {
-            try { fs.unlinkSync(filePath); } catch (_) {}
+        const filename = path.basename(url);
+        const filePath = path.resolve(uploadDir, filename);
+        if (filePath.startsWith(uploadDir) && fs.existsSync(filePath)) {
+            try { fs.unlinkSync(filePath); } catch (_) { }
         }
     };
 
     // Delete media[] files
     (complaint.media || []).forEach(({ url }) => safeDelete(url));
-    
+
     // Delete legacy image field
     if (complaint.image) {
         safeDelete(complaint.image);
@@ -50,18 +71,91 @@ const deleteComplaintFiles = (complaint) => {
 // Student: create a new complaint with optional images + video
 // =============================================================================
 exports.createComplaint = async (req, res) => {
+    let subKey;
+    let resolveSubmission = () => { };
+    let rejectSubmission = () => { };
+    const media = [];
+
     try {
-        let { title, description, category, quickCategory, parentComplaintId } = req.body;
+        let { title, description, category, quickCategory, departmentId, department, departmentCode, departmentName, parentComplaintId, idempotencyKey: bodyIdempotencyKey } = req.body;
+
+        // Build media array from uploaded files early so they can be cleaned up on error
+        (req.files?.images || []).forEach((f) =>
+            media.push({ url: `/uploads/${f.filename}`, type: "image" })
+        );
+        (req.files?.video || []).forEach((f) =>
+            media.push({ url: `/uploads/${f.filename}`, type: "video" })
+        );
+        // Backward-compat: if upload.single was used
+        if (req.file) {
+            media.push({ url: `/uploads/${req.file.filename}`, type: "image" });
+        }
+
+        // Student-Directed Department Resolution & Validation
+        const Department = require("../models/Department");
+        let selectedDeptDoc = null;
+        const requestedDept = departmentId || department || departmentCode || departmentName;
+
+        if (requestedDept) {
+            if (mongoose.Types.ObjectId.isValid(requestedDept)) {
+                selectedDeptDoc = await Department.findById(requestedDept);
+            }
+            if (!selectedDeptDoc) {
+                selectedDeptDoc = await Department.findOne({
+                    $or: [
+                        { code: String(requestedDept).toUpperCase() },
+                        { name: new RegExp(`^${requestedDept}$`, "i") }
+                    ]
+                });
+            }
+            if (!selectedDeptDoc) {
+                deleteComplaintFiles({ media });
+                return res.status(400).json({
+                    message: `Selected department "${requestedDept}" does not exist.`,
+                    code: "INVALID_DEPARTMENT"
+                });
+            }
+            if (selectedDeptDoc.isActive === false) {
+                deleteComplaintFiles({ media });
+                return res.status(400).json({
+                    message: `Selected department "${selectedDeptDoc.name}" is currently inactive.`,
+                    code: "DEPARTMENT_INACTIVE"
+                });
+            }
+        }
+
+        const isAntiRagging = category === "Anti-Ragging" || category === "Anti Ragging" || category === "Ragging" ||
+            (selectedDeptDoc && selectedDeptDoc.code === "ANTI_RAGGING");
 
         // Auto-fetch door number from verified student profile
         const student = (await Student.findById(req.user.id)) || (await User.findById(req.user.id));
-        const doorNumber = student?.doorNumber;
+        let doorNumber = student?.doorNumber;
 
-        // Server-side room validation: student MUST have a registered room assignment
-        if (!doorNumber || doorNumber === "N/A" || doorNumber.trim() === "") {
-            return res.status(400).json({
-                message: "Registered room assignment is missing. Please complete your room profile before submitting complaints."
-            });
+        // Non-resident check: only active hostel residents can submit hostel maintenance complaints
+        if (!isAntiRagging && (!selectedDeptDoc || selectedDeptDoc.code !== "SECURITY")) {
+            const isResident = student?.isHostelResident !== false && req.user.isHostelResident !== false;
+            const admissionStatus = student?.hostelAdmissionStatus || req.user.hostelAdmissionStatus || "ACTIVE";
+
+            if (!isResident || admissionStatus !== "ACTIVE") {
+                deleteComplaintFiles({ media });
+                return res.status(403).json({
+                    message: "Access restricted: Only registered hostel residents can submit hostel maintenance complaints. Non-resident students may only submit institutional Anti-Ragging reports.",
+                    code: "HOSTEL_RESIDENCY_REQUIRED"
+                });
+            }
+
+            // Server-side room validation: hostel maintenance student MUST have a registered room assignment
+            if (!doorNumber || doorNumber === "N/A" || doorNumber.trim() === "") {
+                deleteComplaintFiles({ media });
+                return res.status(400).json({
+                    message: "Registered room assignment is missing. Please complete your room profile before submitting complaints."
+                });
+            }
+        } else {
+            // Anti-Ragging report: Room is optional. If none, set to "Campus / Non-Hostel"
+            if (!doorNumber || doorNumber === "N/A" || doorNumber.trim() === "") {
+                doorNumber = "Campus / Non-Hostel";
+            }
         }
 
         // Clean mapping for quick-service categories
@@ -76,58 +170,88 @@ exports.createComplaint = async (req, res) => {
             category = "Internet";
         }
 
-        // Build media array from uploaded files
-        const media = [];
-        (req.files?.images || []).forEach((f) =>
-            media.push({ url: `/uploads/${f.filename}`, type: "image" })
-        );
-        (req.files?.video || []).forEach((f) =>
-            media.push({ url: `/uploads/${f.filename}`, type: "video" })
-        );
-        // Backward-compat: if upload.single was used
-        if (req.file) {
-            media.push({ url: `/uploads/${req.file.filename}`, type: "image" });
-        }
-
-        const now = new Date();
-
         let resolvedCategory = category;
-        if (!resolvedCategory || resolvedCategory === "Other") {
+        if (selectedDeptDoc && (!category || category === "Other" || category === "General")) {
+            resolvedCategory = selectedDeptDoc.name;
+        } else if (!resolvedCategory || resolvedCategory === "Other") {
             if (quickCategory === "NO_WATER_SUPPLY") resolvedCategory = "Plumbing";
             else if (quickCategory === "NO_ELECTRICITY") resolvedCategory = "Electrical";
             else if (quickCategory === "WIFI_NOT_WORKING") resolvedCategory = "Internet";
             else resolvedCategory = "Other";
         }
 
-        // ─── Duplicate Submission Prevention / Retry Filtering ───────────────
-        // Prevent duplicate complaints caused by accidental double-clicks or network retries within 5 seconds
-        const subKey = `${req.user.id}:${title.trim()}:${resolvedCategory}`;
-        if (inFlightSubmissions.has(subKey)) {
-            const inFlightResult = await inFlightSubmissions.get(subKey);
-            return res.status(200).json({
-                message: "Complaint already received and recorded (in-flight duplicate retry filtered)",
-                complaint: inFlightResult
-            });
+        // Extract client-supplied idempotency key (header takes precedence, then body)
+        const idempotencyKey = (
+            req.header("X-Idempotency-Key") ||
+            req.header("Idempotency-Key") ||
+            bodyIdempotencyKey ||
+            ""
+        ).trim() || null;
+
+        // ─── 1. Idempotency Check: Safe Recovery of Lost Responses ───────────────
+        if (idempotencyKey) {
+            const existingIdempotentComplaint = await Complaint.findOne({
+                studentId: req.user.id,
+                idempotencyKey
+            })
+                .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
+                .populate("assignedTo", "name email staffRole")
+                .populate("departmentId", "name code template supervisor")
+                .populate("incidentId", "incidentNumber title status");
+
+            if (existingIdempotentComplaint) {
+                // Delete duplicate request files since the original already recorded media
+                deleteComplaintFiles({ media });
+                return res.status(200).json({
+                    message: "Complaint already submitted and recorded (idempotent recovery)",
+                    complaint: existingIdempotentComplaint,
+                    isDuplicate: true,
+                    recovered: true
+                });
+            }
         }
 
-        let resolveSubmission = () => {};
-        const subPromise = new Promise(r => { resolveSubmission = r; });
-        inFlightSubmissions.set(subKey, subPromise);
-        setTimeout(() => inFlightSubmissions.delete(subKey), 5000);
+        // ─── 2. In-Flight Duplicate Prevention & Concurrent Race Gate ──────────
+        subKey = `${req.user.id}:${idempotencyKey || (title.trim() + ':' + resolvedCategory)}`;
+        if (inFlightSubmissions.has(subKey)) {
+            try {
+                const inFlightResult = await inFlightSubmissions.get(subKey);
+                deleteComplaintFiles({ media });
+                return res.status(200).json({
+                    message: "Complaint already received and recorded (in-flight duplicate retry filtered)",
+                    complaint: inFlightResult,
+                    isDuplicate: true
+                });
+            } catch (_) {
+                // Continue if previous in-flight errored out
+            }
+        }
 
-        const duplicateWindow = new Date(Date.now() - 5000);
-        const existingRecentComplaint = await Complaint.findOne({
-            studentId: req.user.id,
-            title: title.trim(),
-            category: resolvedCategory,
-            createdAt: { $gte: duplicateWindow }
+        const subPromise = new Promise((resFn, rejFn) => {
+            resolveSubmission = resFn;
+            rejectSubmission = rejFn;
         });
-        if (existingRecentComplaint) {
-            resolveSubmission(existingRecentComplaint);
-            return res.status(200).json({
-                message: "Complaint already received and recorded (duplicate retry filtered)",
-                complaint: existingRecentComplaint
+        inFlightSubmissions.set(subKey, subPromise);
+        setTimeout(() => inFlightSubmissions.delete(subKey), 10000);
+
+        // ─── 3. Fallback duplicate window for requests without idempotency keys ──
+        if (!idempotencyKey) {
+            const duplicateWindow = new Date(Date.now() - 5000);
+            const existingRecentComplaint = await Complaint.findOne({
+                studentId: req.user.id,
+                title: title.trim(),
+                category: resolvedCategory,
+                createdAt: { $gte: duplicateWindow }
             });
+            if (existingRecentComplaint) {
+                resolveSubmission(existingRecentComplaint);
+                deleteComplaintFiles({ media });
+                return res.status(200).json({
+                    message: "Complaint already received and recorded (duplicate retry filtered)",
+                    complaint: existingRecentComplaint,
+                    isDuplicate: true
+                });
+            }
         }
 
         let parentComplaint = null;
@@ -135,16 +259,19 @@ exports.createComplaint = async (req, res) => {
             parentComplaint = await Complaint.findById(parentComplaintId);
         }
 
+        const now = new Date();
         const newComplaint = new Complaint({
-            title,
-            description: description || (quickCategory ? `Quick report: ${title}` : ""),
+            title: title.trim(),
+            description: (description || (quickCategory ? `Quick report: ${title}` : "")).trim(),
             category: resolvedCategory,
             quickCategory: quickCategory || null,
             media,
             doorNumber: String(doorNumber).trim(),
             studentId: req.user.id,
+            idempotencyKey,
             parentComplaintId: parentComplaint ? parentComplaint._id : null,
-            // Seed initial history entry so the timeline always starts at "Raised"
+            isAntiRagging: Boolean(isAntiRagging),
+            isConfidential: Boolean(isAntiRagging),
             statusHistory: [{
                 status: "Pending",
                 timestamp: now,
@@ -154,22 +281,89 @@ exports.createComplaint = async (req, res) => {
             }]
         });
 
-        await newComplaint.save();
+        // ─── 4. Transactional / Atomic Multi-Document Write Protection ─────────
+        const supportsTx = await deploymentSupportsTransactions();
+        let session = null;
+
+        if (supportsTx) {
+            try {
+                session = await mongoose.startSession();
+                session.startTransaction();
+                await newComplaint.save({ session });
+
+                await ComplaintEvent.create([
+                    {
+                        complaintId: newComplaint._id,
+                        eventType: "SUBMITTED",
+                        actor: { id: req.user.id, name: student?.name || "Student", role: "STUDENT" },
+                        newState: { title: newComplaint.title, category: resolvedCategory, doorNumber },
+                        note: `Complaint submitted by student in Room ${doorNumber}`
+                    }
+                ], { session });
+
+                if (parentComplaint) {
+                    if (!parentComplaint.associatedComplaints) parentComplaint.associatedComplaints = [];
+                    parentComplaint.associatedComplaints.push(newComplaint._id);
+                    parentComplaint.statusHistory.push({
+                        status: parentComplaint.status,
+                        timestamp: now,
+                        actor: "Roommate",
+                        note: `Roommate submitted report #${newComplaint._id.toString().slice(-6)} associated with this issue.`
+                    });
+                    await parentComplaint.save({ session });
+                }
+
+                await session.commitTransaction();
+                session.endSession();
+                session = null;
+            } catch (txErr) {
+                if (session) {
+                    try {
+                        await session.abortTransaction();
+                        session.endSession();
+                    } catch (_) { }
+                }
+                throw txErr;
+            }
+        } else {
+            // Standalone MongoDB fallback with compensating rollback
+            await newComplaint.save();
+
+            try {
+                await ComplaintEvent.create({
+                    complaintId: newComplaint._id,
+                    eventType: "SUBMITTED",
+                    actor: { id: req.user.id, name: student?.name || "Student", role: "STUDENT" },
+                    newState: { title: newComplaint.title, category: resolvedCategory, doorNumber },
+                    note: `Complaint submitted by student in Room ${doorNumber}`
+                });
+
+                if (parentComplaint) {
+                    if (!parentComplaint.associatedComplaints) parentComplaint.associatedComplaints = [];
+                    parentComplaint.associatedComplaints.push(newComplaint._id);
+                    parentComplaint.statusHistory.push({
+                        status: parentComplaint.status,
+                        timestamp: now,
+                        actor: "Roommate",
+                        note: `Roommate submitted report #${newComplaint._id.toString().slice(-6)} associated with this issue.`
+                    });
+                    await parentComplaint.save();
+                }
+            } catch (cascadeErr) {
+                try {
+                    await Complaint.findByIdAndDelete(newComplaint._id);
+                } catch (_) { }
+                throw cascadeErr;
+            }
+        }
+
         resolveSubmission(newComplaint);
 
-        // Record append-only SUBMITTED event
-        await ComplaintEvent.create({
-            complaintId: newComplaint._id,
-            eventType: "SUBMITTED",
-            actor: { id: req.user.id, name: student?.name || "Student", role: "STUDENT" },
-            newState: { title: newComplaint.title, category: resolvedCategory, doorNumber },
-            note: `Complaint submitted by student in Room ${doorNumber}`
-        });
-
-        // Automatic workload-based department routing & employee assignment
+        // ─── 5. Workload Routing & Async Side Effects ─────────────────────────
         try {
             await routeAndAssignComplaint({
                 complaintId: newComplaint._id,
+                selectedDepartment: selectedDeptDoc ? selectedDeptDoc._id : (departmentId || department || departmentCode || departmentName),
                 selectedCategory: resolvedCategory,
                 studentId: req.user.id,
                 actor: { id: req.user.id, name: student?.name || "Student", role: "STUDENT" }
@@ -178,20 +372,8 @@ exports.createComplaint = async (req, res) => {
             console.error("[ROUTING_ERROR]", routeErr.message);
         }
 
-        if (parentComplaint) {
-            if (!parentComplaint.associatedComplaints) parentComplaint.associatedComplaints = [];
-            parentComplaint.associatedComplaints.push(newComplaint._id);
-            parentComplaint.statusHistory.push({
-                status: parentComplaint.status,
-                timestamp: now,
-                actor: "Roommate",
-                note: `Roommate submitted report #${newComplaint._id.toString().slice(-6)} associated with this issue.`
-            });
-            await parentComplaint.save();
-        }
-
         // Check for shared incidents (Water / Electricity)
-        await processComplaintForIncidents(newComplaint, { emitIncidentCreated, emitIncidentUpdated });
+        await processComplaintForIncidents(newComplaint, { emitIncidentCreated, emitIncidentUpdated }).catch(() => { });
 
         const populatedComplaint = await Complaint.findById(newComplaint._id)
             .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
@@ -206,7 +388,22 @@ exports.createComplaint = async (req, res) => {
         const isWifiNotif = notifCat === "WIFI_NOT_WORKING" || notifCat === "Internet";
         const catLabel = notifCat ? notifCat.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : "";
 
-        if (isWifiNotif) {
+        if (isAntiRagging) {
+            // Strictly notify only Main Admin, Incharge, and Anti-Ragging Committee specialists
+            ["MAIN_ADMIN", "INCHARGE"].forEach(r => {
+                createNotification({
+                    recipientRole: r,
+                    title: "Confidential Anti-Ragging Report",
+                    message: `A confidential Anti-Ragging report has been filed: "${newComplaint.title}"`,
+                    category: "SAFETY",
+                    priority: "URGENT",
+                    entityType: "complaint",
+                    entityId: newComplaint._id.toString(),
+                    metadata: { room: doorNumber, category: "Anti-Ragging", isConfidential: true },
+                    dedupKey: `antiragging_created_${newComplaint._id}_${r}`
+                }).catch(e => console.error("Notification error:", e.message));
+            });
+        } else if (isWifiNotif) {
             createNotification({
                 recipientRole: "WIFI_INCHARGE",
                 title: "New Wi-Fi Complaint",
@@ -248,21 +445,102 @@ exports.createComplaint = async (req, res) => {
         if (typeof subKey !== "undefined") {
             inFlightSubmissions.delete(subKey);
         }
+        rejectSubmission(err);
+
+        // Handle concurrent submission race caught by MongoDB unique index
+        const idempotencyKey = (
+            req.header("X-Idempotency-Key") ||
+            req.header("Idempotency-Key") ||
+            req.body?.idempotencyKey ||
+            ""
+        ).trim();
+
+        if (err.code === 11000 && (err.keyPattern?.idempotencyKey || err.message?.includes("idempotencyKey"))) {
+            deleteComplaintFiles({ media });
+            try {
+                const recovered = await Complaint.findOne({
+                    studentId: req.user.id,
+                    idempotencyKey
+                })
+                    .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
+                    .populate("assignedTo", "name email staffRole")
+                    .populate("departmentId", "name code template supervisor")
+                    .populate("incidentId", "incidentNumber title status");
+
+                if (recovered) {
+                    resolveSubmission(recovered);
+                    return res.status(200).json({
+                        message: "Complaint already received and recorded (recovered from concurrent race)",
+                        complaint: recovered,
+                        isDuplicate: true,
+                        recovered: true
+                    });
+                }
+            } catch (_) { }
+        }
+
+        // Clean up media files on failure
+        deleteComplaintFiles({ media });
+
         res.status(500).json({ message: "Server error", error: err.message });
     }
 };
 
 // =============================================================================
 // GET /api/complaints/my-complaints
-// Student: view their own complaints
+// Student: view their own complaints (supports optional ?page=&limit=)
 // =============================================================================
 exports.getStudentComplaints = async (req, res) => {
     try {
-        const complaints = await Complaint.find({ studentId: req.user.id })
+        const filter = { studentId: req.user.id };
+
+        // Exclude archived records from active operational view unless explicitly requested
+        const { isArchived, includeArchived } = req.query;
+        if (isArchived === "true") {
+            filter.isArchived = true;
+        } else if (includeArchived !== "true") {
+            filter.isArchived = { $ne: true };
+        }
+
+        const total = await Complaint.countDocuments(filter);
+        res.set("X-Total-Count", String(total));
+
+        if (req.query.page) {
+            const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+            const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+            const skip = (page - 1) * limit;
+            const totalPages = Math.ceil(total / limit);
+
+            const complaints = await Complaint.find(filter)
+                .populate("studentId", "name fullName email prn rollNumber classDiv year branch doorNumber")
+                .populate("assignedTo", "name email staffRole")
+                .populate("departmentId", "name code template supervisor")
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean();
+
+            res.set("X-Page", String(page));
+            res.set("X-Per-Page", String(limit));
+            res.set("X-Total-Pages", String(totalPages));
+
+            return res.json({
+                complaints,
+                total,
+                page,
+                totalPages,
+                limit,
+                hasMore: page < totalPages
+            });
+        }
+
+        const safeLimit = req.query.limit ? Math.min(parseInt(req.query.limit, 10), 200) : 200;
+        const complaints = await Complaint.find(filter)
             .populate("studentId", "name fullName email prn rollNumber classDiv year branch doorNumber")
             .populate("assignedTo", "name email staffRole")
             .populate("departmentId", "name code template supervisor")
             .sort({ createdAt: -1 })
+            .limit(safeLimit)
             .lean();
         res.json(complaints);
     } catch (err) {
@@ -278,24 +556,39 @@ exports.getComplaintById = async (req, res) => {
     try {
         const { id } = req.params;
         const complaint = await Complaint.findById(id)
-            .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber mobileNumber")
-            .populate("assignedTo", "name email staffRole designation phoneNumber")
-            .populate("departmentId", "name code template supervisor")
+            .populate("studentId", "name fullName email prn rollNumber classDiv year branch joiningYear doorNumber mobileNumber guardianName guardianPhone emergencyName emergencyPhone isVerified profileComplete")
+            .populate("assignedTo", "name email staffRole designation phoneNumber employeeId")
+            .populate("departmentId", "name code template supervisor description")
             .lean();
 
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
         // 🔒 Anti-ragging isolation
         if (complaint.isAntiRagging || complaint.isConfidential || (complaint.category && complaint.category.match(/ragging/i))) {
-            const isAuthorizedAdmin = ["MAIN_ADMIN", "INCHARGE"].includes(req.user?.role);
+            const isAuthorizedAdmin = req.user?.role === "MAIN_ADMIN";
             const isAntiRaggingSpecialist = (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-                (req.user?.departmentId && String(req.user.departmentId) === String(complaint.departmentId?._id || complaint.departmentId));
+                (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
+                req.user?.role === "ANTI_RAGGING";
             const isStudentOwner = String(complaint.studentId?._id || complaint.studentId) === String(req.user?.id);
 
             if (!isAuthorizedAdmin && !isAntiRaggingSpecialist && !isStudentOwner) {
                 return res.status(403).json({
-                    message: "Access denied: Strictly confidential Anti-Ragging clearance required",
+                    message: "Access denied: Strictly confidential Anti-Ragging clearance required. General operational visibility does not grant access.",
                     code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
+                });
+            }
+        }
+
+        // 🔒 Student isolation: Students must only access their own complaints
+        if (req.user?.role === "STUDENT") {
+            const studentOwnerId = String(complaint.studentId?._id || complaint.studentId);
+            const isSelf = studentOwnerId === String(req.user.id);
+            const isRoommate = Boolean(req.user.doorNumber && complaint.doorNumber && req.user.doorNumber === complaint.doorNumber);
+
+            if (!isSelf && !isRoommate) {
+                return res.status(403).json({
+                    message: "Access denied: You are only authorized to view complaints for your own room.",
+                    code: "UNAUTHORIZED_STUDENT_ACCESS"
                 });
             }
         }
@@ -308,11 +601,47 @@ exports.getComplaintById = async (req, res) => {
             const isDeptMember = deptIdStr && (deptIdStr === userDeptIdStr || (req.user.authorizedDepartments || []).map(String).includes(deptIdStr));
 
             if (!isAssigned && !isDeptMember && !req.user.isSupervisor) {
-                return res.status(403).json({ message: "Access denied: You can only view complaints in your assigned department." });
+                return res.status(403).json({
+                    message: "Access denied: You can only view complaints in your assigned department.",
+                    code: "UNAUTHORIZED_DEPARTMENT_ACCESS"
+                });
             }
         }
 
-        res.json({ success: true, complaint });
+        // Accountability Audit Logging for sensitive / confidential access
+        if (complaint.isAntiRagging || complaint.isConfidential) {
+            AuditLog.create({
+                action: "CONFIDENTIAL_COMPLAINT_ACCESSED",
+                performedBy: {
+                    id: req.user?.id || req.user?._id,
+                    name: req.user?.name || req.user?.role || "User",
+                    role: req.user?.role || "USER",
+                    email: req.user?.email || ""
+                },
+                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+                details: {
+                    isAntiRagging: Boolean(complaint.isAntiRagging),
+                    isConfidential: Boolean(complaint.isConfidential),
+                    accessType: "VIEW_DETAILS",
+                    outcome: "SUCCESS"
+                }
+            }).catch(e => console.error("AuditLog CONFIDENTIAL_COMPLAINT_ACCESSED error:", e.message));
+        }
+
+        // Fetch authoritative chronological lifecycle events
+        let events = await ComplaintEvent.find({ complaintId: complaint._id })
+            .sort({ timestamp: 1 })
+            .lean();
+
+        // If requesting user is STUDENT, sanitize internal events and internal remarks
+        if (req.user?.role === "STUDENT") {
+            events = events.filter(e => !["ESCALATED", "MANAGEMENT_ACKNOWLEDGED", "NOTIFICATION_SENT"].includes(e.eventType));
+            if (complaint.workNotes && Array.isArray(complaint.workNotes)) {
+                complaint.workNotes = complaint.workNotes.filter(n => !n.isInternal);
+            }
+        }
+
+        res.json({ success: true, complaint: { ...complaint, events } });
     } catch (err) {
         res.status(500).json({ message: "Server error", error: err.message });
     }
@@ -327,12 +656,19 @@ exports.getComplaintById = async (req, res) => {
 // =============================================================================
 exports.getAllComplaints = async (req, res) => {
     try {
-        const { status, category, from, to, search, student } = req.query;
+        const { status, category, from, to, search, student, isArchived, includeArchived } = req.query;
 
         const filter = {};
 
+        // Exclude archived complaints from operational queues unless explicitly requested for historical audit
+        if (isArchived === "true") {
+            filter.isArchived = true;
+        } else if (includeArchived !== "true") {
+            filter.isArchived = { $ne: true };
+        }
+
         // Patch: Force string type to prevent object injection
-        if (status)   filter.status   = String(status);
+        if (status) filter.status = String(status);
         if (category) filter.category = String(category);
 
         if (from || to) {
@@ -348,7 +684,7 @@ exports.getAllComplaints = async (req, res) => {
         if (search) {
             filter.$or = [
                 // Patch: Force string type to prevent regex object injection
-                { title:       { $regex: String(search), $options: "i" } },
+                { title: { $regex: String(search), $options: "i" } },
                 { description: { $regex: String(search), $options: "i" } }
             ];
         }
@@ -357,9 +693,10 @@ exports.getAllComplaints = async (req, res) => {
         const Department = require("../models/Department");
         const antiRaggingDept = await Department.findOne({ code: "ANTI_RAGGING" });
 
-        const isAntiRaggingAuthorized = ["MAIN_ADMIN", "INCHARGE"].includes(req.user?.role) ||
+        const isAntiRaggingAuthorized = req.user?.role === "MAIN_ADMIN" ||
             (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-            (req.user?.departmentId && antiRaggingDept && String(req.user.departmentId) === String(antiRaggingDept._id));
+            (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
+            req.user?.role === "ANTI_RAGGING";
 
         if (!isAntiRaggingAuthorized) {
             filter.isAntiRagging = { $ne: true };
@@ -407,25 +744,67 @@ exports.getAllComplaints = async (req, res) => {
             filter.quickCategory = { $ne: "WIFI_NOT_WORKING" };
         }
 
+        // Student search optimization using indexed student ID lookup
+        if (student) {
+            const { Student } = require("../models/User");
+            const matchingStudents = await Student.find({
+                $or: [
+                    { name: { $regex: String(student), $options: "i" } },
+                    { fullName: { $regex: String(student), $options: "i" } },
+                    { rollNumber: { $regex: String(student), $options: "i" } },
+                    { prn: { $regex: String(student), $options: "i" } }
+                ]
+            }).select("_id").lean();
+            const studentIds = matchingStudents.map(s => s._id);
+            filter.studentId = { $in: studentIds };
+        }
+
         const populateFields = req.user?.role === "STAFF"
             ? "name doorNumber mobileNumber"
             : "name fullName email prn rollNumber classDiv year doorNumber";
 
-        let complaints = await Complaint.find(filter)
+        const total = await Complaint.countDocuments(filter);
+        res.set("X-Total-Count", String(total));
+
+        // Paginated mode when ?page= is supplied
+        if (req.query.page) {
+            const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+            const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+            const skip = (page - 1) * limit;
+            const totalPages = Math.ceil(total / limit);
+
+            const complaints = await Complaint.find(filter)
+                .populate("studentId", populateFields)
+                .populate("assignedTo", "name email staffRole")
+                .populate("departmentId", "name code template supervisor")
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean();
+
+            res.set("X-Page", String(page));
+            res.set("X-Per-Page", String(limit));
+            res.set("X-Total-Pages", String(totalPages));
+
+            return res.json({
+                complaints,
+                total,
+                page,
+                totalPages,
+                limit,
+                hasMore: page < totalPages
+            });
+        }
+
+        // Bounded standard array response (backward-compatible)
+        const safeLimit = req.query.limit ? Math.min(parseInt(req.query.limit, 10), 500) : 500;
+        const complaints = await Complaint.find(filter)
             .populate("studentId", populateFields)
             .populate("assignedTo", "name email staffRole")
             .populate("departmentId", "name code template supervisor")
             .sort({ createdAt: -1 })
+            .limit(safeLimit)
             .lean();
-
-        // Post-populate student name filter (can't do this in mongoose query)
-        if (student) {
-            const q = student.toLowerCase();
-            complaints = complaints.filter((c) => {
-                const name = (c.studentId?.fullName || c.studentId?.name || "").toLowerCase();
-                return name.includes(q);
-            });
-        }
 
         res.json(complaints);
     } catch (err) {
@@ -440,7 +819,7 @@ exports.getAllComplaints = async (req, res) => {
 // =============================================================================
 exports.getAnalytics = async (req, res) => {
     try {
-        const days      = Math.min(parseInt(req.query.days) || 7, 90);
+        const days = Math.min(parseInt(req.query.days) || 7, 90);
         const sinceDate = new Date();
         sinceDate.setDate(sinceDate.getDate() - days);
 
@@ -451,8 +830,10 @@ exports.getAnalytics = async (req, res) => {
             baseMatch.quickCategory = { $ne: "WIFI_NOT_WORKING" };
         }
 
-        const isAntiRaggingAuthorized = ["MAIN_ADMIN", "INCHARGE"].includes(req.user?.role) ||
-            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING");
+        const isAntiRaggingAuthorized = req.user?.role === "MAIN_ADMIN" ||
+            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+            (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
+            req.user?.role === "ANTI_RAGGING";
         if (!isAntiRaggingAuthorized) {
             baseMatch.isAntiRagging = { $ne: true };
             baseMatch.isConfidential = { $ne: true };
@@ -474,7 +855,7 @@ exports.getAnalytics = async (req, res) => {
             Complaint.aggregate([
                 ...(Object.keys(baseMatch).length ? [{ $match: baseMatch }] : []),
                 { $group: { _id: "$category", count: { $sum: 1 } } },
-                { $sort:  { count: -1 } }
+                { $sort: { count: -1 } }
             ]),
 
             // Daily complaint volume for the last N days
@@ -482,7 +863,7 @@ exports.getAnalytics = async (req, res) => {
                 { $match: { ...baseMatch, createdAt: { $gte: sinceDate } } },
                 {
                     $group: {
-                        _id:   { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+                        _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
                         count: { $sum: 1 }
                     }
                 },
@@ -493,13 +874,19 @@ exports.getAnalytics = async (req, res) => {
             Complaint.aggregate([
                 {
                     $match: {
-                        status:     "Resolved",
+                        status: "Resolved",
                         resolvedAt: { $exists: true, $ne: null }
                     }
                 },
                 {
                     $project: {
-                        resolutionMs: { $subtract: ["$resolvedAt", "$createdAt"] }
+                        resolutionMs: {
+                            $cond: [
+                                { $gt: ["$resolvedAt", "$createdAt"] },
+                                { $subtract: ["$resolvedAt", "$createdAt"] },
+                                0
+                            ]
+                        }
                     }
                 },
                 {
@@ -509,9 +896,9 @@ exports.getAnalytics = async (req, res) => {
         ]);
 
         // Build status map
-        const statusMap = { Pending: 0, "In Progress": 0, Resolved: 0 };
+        const statusMap = { Pending: 0, "In Progress": 0, Resolved: 0, Reopened: 0 };
         statusSummary.forEach(({ _id, count }) => {
-            if (_id in statusMap) statusMap[_id] = count;
+            if (_id && _id in statusMap) statusMap[_id] = count;
         });
         const total = Object.values(statusMap).reduce((a, b) => a + b, 0);
 
@@ -533,11 +920,12 @@ exports.getAnalytics = async (req, res) => {
 
         res.json({
             total,
-            pending:       statusMap["Pending"],
-            inProgress:    statusMap["In Progress"],
-            resolved:      statusMap["Resolved"],
+            pending: statusMap["Pending"],
+            inProgress: statusMap["In Progress"],
+            resolved: statusMap["Resolved"],
+            reopened: statusMap["Reopened"],
             byCategory,
-            trend:         filledTrend,
+            trend: filledTrend,
             avgResolutionHours,
             days
         });
@@ -549,12 +937,13 @@ exports.getAnalytics = async (req, res) => {
 
 // =============================================================================
 // PUT /api/complaints/:id/status
-// Warden / Staff: update complaint status
+// Warden / Staff: update complaint status with strict lifecycle & concurrency control
 // =============================================================================
 exports.updateComplaintStatus = async (req, res) => {
     try {
-        const { id }     = req.params;
-        const { status, resolutionNote } = req.body;
+        const { id } = req.params;
+        const { status, resolutionNote, expectedVersion, version } = req.body;
+        const targetVersion = expectedVersion !== undefined ? expectedVersion : version;
 
         const allowedStatuses = ["Pending", "In Progress", "Resolved", "Reopened"];
         if (!status || !allowedStatuses.includes(status)) {
@@ -563,62 +952,126 @@ exports.updateComplaintStatus = async (req, res) => {
             });
         }
 
-        const now  = new Date();
-        const defaultNote = {
-            "Pending":     "Status set back to Pending",
-            "In Progress": resolutionNote || "Work started by maintenance staff",
-            "Resolved":    resolutionNote || "Issue resolved and checked by staff",
-            "Reopened":    resolutionNote || "Complaint reopened for inspection"
-        }[status] || "";
-
         const existingDoc = await Complaint.findById(id);
         if (!existingDoc) return res.status(404).json({ message: "Complaint not found" });
 
-        const currentStatus = existingDoc.status || "Pending";
-        const VALID_STATUS_TRANSITIONS = {
-            "Pending": ["In Progress", "Pending"],
-            "In Progress": ["Resolved", "In Progress"],
-            "Resolved": ["Reopened", "Resolved"],
-            "Reopened": ["In Progress", "Reopened"]
-        };
-        if (status !== currentStatus && !VALID_STATUS_TRANSITIONS[currentStatus]?.includes(status)) {
+        // Archival immutability check
+        if (existingDoc.isArchived) {
             return res.status(400).json({
-                message: `Invalid status transition from "${currentStatus}" to "${status}". Allowed transitions: ${VALID_STATUS_TRANSITIONS[currentStatus]?.filter(s => s !== currentStatus).join(", ") || "none"}`
+                message: "Cannot modify an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
             });
         }
+
+        // Stale update check using document version
+        const versionCheck = checkVersionConflict(existingDoc, targetVersion);
+        if (versionCheck.hasConflict) {
+            return res.status(409).json(versionCheck);
+        }
+
+        const currentStatus = existingDoc.status || "Pending";
+
+        // Validate state machine transition & safe duplicate detection
+        const transitionCheck = validateTransition(currentStatus, status);
+        if (transitionCheck.isDuplicate) {
+            // If already In Progress but work has not started (still in ASSIGNED lifecycleState), commence work
+            if (status === "In Progress" && existingDoc.lifecycleState === "ASSIGNED") {
+                const now = new Date();
+                existingDoc.lifecycleState = "IN_PROGRESS";
+                if (!existingDoc.workStartedAt) existingDoc.workStartedAt = now;
+                existingDoc.statusHistory.push({
+                    status: "In Progress",
+                    timestamp: now,
+                    note: resolutionNote || "Work commenced by maintenance staff",
+                    actor: req.user?.name || req.user?.role || "Staff",
+                    actorId: req.user?._id || req.user?.id || null,
+                    staffId: req.user?.id || req.user?._id
+                });
+                await existingDoc.save();
+
+                emitComplaintStatusUpdated(existingDoc);
+
+                return res.status(200).json({
+                    message: "Work commenced successfully.",
+                    isDuplicate: false,
+                    complaint: existingDoc
+                });
+            }
+            return res.status(200).json({
+                message: transitionCheck.message,
+                isDuplicate: true,
+                complaint: existingDoc
+            });
+        }
+        if (!transitionCheck.valid) {
+            return res.status(400).json({ message: transitionCheck.message });
+        }
+
+        // Enforce role-based and assignment permissions
+        const permCheck = validateStatusPermission(req.user, existingDoc, status);
+        if (!permCheck.allowed) {
+            return res.status(permCheck.status || 403).json({
+                message: permCheck.message,
+                code: permCheck.code
+            });
+        }
+
+        const now = new Date();
+        const defaultNote = {
+            "Pending": "Status set back to Pending",
+            "In Progress": resolutionNote || "Work commenced by maintenance staff",
+            "Resolved": resolutionNote || "Issue resolved and checked by staff",
+            "Reopened": resolutionNote || "Complaint reopened for inspection"
+        }[status] || "";
+
+        const previousState = {
+            status: currentStatus,
+            assignedTo: existingDoc.assignedTo,
+            lifecycleState: existingDoc.lifecycleState
+        };
 
         const resolvedStaffId = req.user?.role === "STAFF"
-            ? req.user._id
+            ? (req.user.id || req.user._id)
             : (existingDoc?.assignedTo || null);
 
-        const update = {
-            status,
-            $push: {
-                statusHistory: {
-                    status,
-                    timestamp: now,
-                    note: defaultNote,
-                    actor: req.user?.name || req.user?.role || "Staff",
-                    actorId: req.user?._id || null,
-                    staffId: resolvedStaffId
-                }
-            }
-        };
-        if (status === "Resolved") {
-            update.resolvedAt = now;
-            if (resolutionNote) update.resolutionNote = resolutionNote;
+        existingDoc.status = status;
+        if (status === "In Progress") {
+            if (!existingDoc.workStartedAt) existingDoc.workStartedAt = now;
+            existingDoc.lifecycleState = "IN_PROGRESS";
+        } else if (status === "Resolved") {
+            existingDoc.resolvedAt = now;
+            existingDoc.resolutionNote = resolutionNote || defaultNote;
+            existingDoc.lifecycleState = "AWAITING_STUDENT_CONFIRMATION";
+        } else if (status === "Reopened") {
+            existingDoc.followUpRequired = true;
+            existingDoc.roomConfirmedWorking = false;
+            existingDoc.lifecycleState = "REOPENED";
         }
 
-        const complaint = await Complaint.findOneAndUpdate(
-            { _id: id, status: currentStatus },
-            update,
-            { returnDocument: "after" }
-        );
-        if (!complaint) {
-            return res.status(409).json({
-                message: "Concurrent update detected: The complaint status was modified simultaneously by another user. Please refresh and retry."
-            });
-        }
+        existingDoc.statusHistory.push({
+            status,
+            timestamp: now,
+            note: defaultNote,
+            actor: req.user?.name || req.user?.role || "Staff",
+            actorId: req.user?._id || req.user?.id || null,
+            staffId: resolvedStaffId
+        });
+
+        await existingDoc.save();
+
+        // Record ComplaintEvent preserving previous and new state
+        const eventType = status === "Resolved" ? "WORK_COMPLETED"
+            : (status === "Reopened" ? "REOPENED"
+                : (status === "In Progress" ? "WORK_STARTED" : "STATUS_UPDATED"));
+
+        await ComplaintEvent.create({
+            complaintId: existingDoc._id,
+            eventType,
+            actor: { id: req.user?.id || req.user?._id, name: req.user?.name || "Staff", role: req.user?.role || "STAFF" },
+            previousState,
+            newState: { status, assignedTo: existingDoc.assignedTo, lifecycleState: existingDoc.lifecycleState },
+            note: defaultNote
+        }).catch(e => console.error("ComplaintEvent error:", e.message));
 
         // Administrative & Operational Audit Logging
         if (status === "Resolved") {
@@ -630,9 +1083,26 @@ exports.updateComplaintStatus = async (req, res) => {
                     role: req.user?.role || "STAFF",
                     email: req.user?.email || ""
                 },
-                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
-                details: { previousStatus: currentStatus, newStatus: status, resolutionNote: resolutionNote || defaultNote, outcome: "SUCCESS" }
+                target: { id: existingDoc._id, model: "Complaint", identifier: existingDoc.title },
+                details: {
+                    previousStatus: currentStatus,
+                    newStatus: status,
+                    resolutionNote: resolutionNote || defaultNote,
+                    previousState,
+                    newState: { status, assignedTo: existingDoc.assignedTo, lifecycleState: existingDoc.lifecycleState },
+                    outcome: "SUCCESS"
+                }
             }).catch(e => console.error("AuditLog COMPLAINT_RESOLVED error:", e.message));
+
+            // Notify department stakeholders of resolved work
+            notifyDepartmentStakeholders({
+                departmentId: existingDoc.departmentId,
+                eventType: "onResolution",
+                complaint: existingDoc,
+                title: `Complaint Resolved: ${existingDoc.title}`,
+                message: `Complaint in Room ${existingDoc.doorNumber || "General"} marked resolved by ${req.user?.name || "Staff"}. Awaiting resident confirmation.`,
+                priority: "LOW"
+            }).catch(() => {});
         } else if (status === "Reopened") {
             await AuditLog.create({
                 action: "COMPLAINT_REOPENED",
@@ -642,9 +1112,27 @@ exports.updateComplaintStatus = async (req, res) => {
                     role: req.user?.role || "STUDENT",
                     email: req.user?.email || ""
                 },
-                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
-                details: { previousStatus: currentStatus, newStatus: status, reason: resolutionNote || defaultNote, outcome: "SUCCESS" }
+                target: { id: existingDoc._id, model: "Complaint", identifier: existingDoc.title },
+                details: { previousStatus: currentStatus, newStatus: status, reason: resolutionNote || defaultNote, previousState, newState: { status, assignedTo: existingDoc.assignedTo, lifecycleState: existingDoc.lifecycleState }, outcome: "SUCCESS" }
             }).catch(e => console.error("AuditLog COMPLAINT_REOPENED error:", e.message));
+        } else {
+            await AuditLog.create({
+                action: "COMPLAINT_STATUS_CHANGED",
+                performedBy: {
+                    id: req.user?.id || req.user?._id,
+                    name: req.user?.name || req.user?.role || "Staff",
+                    role: req.user?.role || "STAFF",
+                    email: req.user?.email || ""
+                },
+                target: { id: existingDoc._id, model: "Complaint", identifier: existingDoc.title },
+                details: {
+                    previousStatus: currentStatus,
+                    newStatus: status,
+                    previousState,
+                    newState: { status, assignedTo: existingDoc.assignedTo, lifecycleState: existingDoc.lifecycleState },
+                    outcome: "SUCCESS"
+                }
+            }).catch(e => console.error("AuditLog COMPLAINT_STATUS_CHANGED error:", e.message));
         }
 
         const populatedComplaint = await Complaint.findById(id)
@@ -652,22 +1140,29 @@ exports.updateComplaintStatus = async (req, res) => {
             .populate("assignedTo", "name email staffRole")
             .populate("departmentId", "name code template supervisor");
 
-        emitComplaintStatusUpdated(populatedComplaint || complaint);
+        emitComplaintStatusUpdated(populatedComplaint || existingDoc);
 
-        res.json({ message: "Status updated successfully", complaint: populatedComplaint || complaint });
+        res.json({ message: "Status updated successfully", complaint: populatedComplaint || existingDoc });
     } catch (err) {
+        if (err.name === "VersionError") {
+            return res.status(409).json({
+                message: "Concurrent update detected: The complaint status was modified simultaneously by another user. Please refresh and retry.",
+                code: "STALE_UPDATE_CONFLICT"
+            });
+        }
         res.status(500).json({ message: "Server error", error: err.message });
     }
 };
 
 // =============================================================================
 // PUT /api/complaints/assign/:id
-// Warden: assign complaint to a staff member
+// Warden: assign complaint to a staff member with concurrency conflict checks
 // =============================================================================
 exports.assignComplaint = async (req, res) => {
     try {
-        const { id }      = req.params;
-        const { staffId } = req.body;
+        const { id } = req.params;
+        const { staffId, reason, allowReassign, expectedVersion, version } = req.body;
+        const targetVersion = expectedVersion !== undefined ? expectedVersion : version;
 
         if (!staffId) {
             return res.status(400).json({ message: "staffId is required" });
@@ -677,22 +1172,83 @@ exports.assignComplaint = async (req, res) => {
         if (!staffMember) {
             return res.status(404).json({ message: "Staff member not found" });
         }
-        if (staffMember.role !== "STAFF") {
+        if (staffMember.role !== "STAFF" && staffMember.role !== "WIFI_INCHARGE") {
             return res.status(400).json({ message: "Assigned user must have STAFF role" });
+        }
+        if (staffMember.isActive === false) {
+            return res.status(400).json({ message: "Cannot assign complaint: This staff member account is deactivated." });
         }
 
         const existingComplaint = await Complaint.findById(id);
         if (!existingComplaint) return res.status(404).json({ message: "Complaint not found" });
 
-        const now = new Date();
-        const reason = req.body.reason || "Management operational intervention";
-        const note = `Assigned to ${staffMember.name}. Reason: ${reason}`;
+        // Archival immutability check
+        if (existingComplaint.isArchived) {
+            return res.status(400).json({
+                message: "Cannot assign an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
+            });
+        }
 
-        if (existingComplaint.assignedTo && String(existingComplaint.assignedTo) !== String(staffId)) {
+        // Department isolation check: Staff must belong to the complaint's department
+        if (existingComplaint.departmentId && staffMember.departmentId) {
+            const complaintDeptStr = String(existingComplaint.departmentId._id || existingComplaint.departmentId);
+            const staffDeptStr = String(staffMember.departmentId._id || staffMember.departmentId);
+            const authorizedDepts = (staffMember.authorizedDepartments || []).map(d => String(d._id || d));
+
+            if (complaintDeptStr !== staffDeptStr && !authorizedDepts.includes(complaintDeptStr) && !staffMember.isSupervisor) {
+                return res.status(400).json({ message: "Cannot assign complaint: Staff member does not belong to the complaint's department." });
+            }
+        }
+
+        // Stale update check
+        const versionCheck = checkVersionConflict(existingComplaint, targetVersion);
+        if (versionCheck.hasConflict) {
+            return res.status(409).json(versionCheck);
+        }
+
+        // Cannot assign a resolved complaint
+        if (existingComplaint.status === "Resolved") {
+            return res.status(400).json({
+                message: "Cannot assign a resolved complaint. The complaint must be reopened first."
+            });
+        }
+
+        // Repeated assignment check: safe idempotent return
+        if (existingComplaint.assignedTo && String(existingComplaint.assignedTo) === String(staffId)) {
+            return res.status(200).json({
+                message: "Complaint is already assigned to this staff member.",
+                isDuplicate: true,
+                complaint: existingComplaint
+            });
+        }
+
+        // Concurrent assignment conflict protection:
+        // If already assigned to another staff member and this is a plain assign without explicit reason
+        if (existingComplaint.assignedTo && String(existingComplaint.assignedTo) !== String(staffId) && !reason && !allowReassign) {
+            return res.status(409).json({
+                message: "Assignment conflict: This complaint was already assigned to another staff member. Please refresh to view the latest assignment.",
+                code: "CONCURRENT_ASSIGNMENT_CONFLICT",
+                currentAssignedTo: existingComplaint.assignedTo
+            });
+        }
+
+        const now = new Date();
+        const assignReason = reason || "Management operational intervention";
+        const note = `Assigned to ${staffMember.name}. Reason: ${assignReason}`;
+
+        const isReassignment = Boolean(existingComplaint.assignedTo && String(existingComplaint.assignedTo) !== String(staffId));
+        const previousState = {
+            assignedTo: existingComplaint.assignedTo,
+            status: existingComplaint.status,
+            lifecycleState: existingComplaint.lifecycleState
+        };
+
+        if (isReassignment) {
             existingComplaint.reassignmentHistory.push({
                 previousStaff: existingComplaint.assignedTo,
                 newStaff: staffId,
-                reason,
+                reason: assignReason,
                 reassignedBy: req.user?.id || req.user?._id,
                 reassignedByRole: req.user?.role || "MANAGEMENT",
                 timestamp: now
@@ -701,15 +1257,16 @@ exports.assignComplaint = async (req, res) => {
                 complaintId: existingComplaint._id,
                 eventType: "REASSIGNED",
                 actor: { id: req.user?.id || req.user?._id, name: req.user?.name || "Management", role: req.user?.role || "MANAGEMENT" },
-                previousState: { assignedTo: existingComplaint.assignedTo },
+                previousState,
                 newState: { assignedTo: staffId, staffName: staffMember.name },
-                note: reason
+                note: assignReason
             });
         } else {
             await ComplaintEvent.create({
                 complaintId: existingComplaint._id,
                 eventType: "ASSIGNED",
                 actor: { id: req.user?.id || req.user?._id, name: req.user?.name || "Management", role: req.user?.role || "MANAGEMENT" },
+                previousState,
                 newState: { assignedTo: staffId, staffName: staffMember.name },
                 note: `Assigned by ${req.user?.name || 'Management'}`
             });
@@ -729,9 +1286,6 @@ exports.assignComplaint = async (req, res) => {
         });
         await existingComplaint.save();
 
-        const isReassignment = existingComplaint.reassignmentHistory.length > 0 &&
-            String(existingComplaint.reassignmentHistory[existingComplaint.reassignmentHistory.length - 1].newStaff) === String(staffId);
-
         await AuditLog.create({
             action: isReassignment ? "COMPLAINT_REASSIGNED" : "COMPLAINT_ASSIGNED",
             performedBy: {
@@ -744,7 +1298,9 @@ exports.assignComplaint = async (req, res) => {
             details: {
                 assignedStaffId: staffId,
                 staffName: staffMember.name,
-                reason,
+                reason: assignReason,
+                previousState,
+                newState: { assignedTo: staffId, staffName: staffMember.name, status: "In Progress" },
                 outcome: "SUCCESS"
             }
         }).catch(e => console.error("AuditLog assignment error:", e.message));
@@ -796,7 +1352,8 @@ exports.assignComplaint = async (req, res) => {
     } catch (err) {
         if (err.name === "VersionError") {
             return res.status(409).json({
-                message: "Concurrent update detected: This complaint was modified simultaneously by another user. Please refresh and retry."
+                message: "Concurrent update detected: This complaint was modified simultaneously by another user. Please refresh and retry.",
+                code: "CONCURRENT_ASSIGNMENT_CONFLICT"
             });
         }
         res.status(500).json({ message: "Server error", error: err.message });
@@ -823,7 +1380,7 @@ exports.cleanupOldComplaints = async () => {
         // Preserve historical data: mark resolved older complaints as archived rather than hard-deleting
         const result = await Complaint.updateMany(
             { createdAt: { $lt: sixMonthsAgo }, status: "Resolved", isArchived: { $ne: true } },
-            { $set: { isArchived: true } }
+            { $set: { isArchived: true, archivedAt: new Date() } }
         );
         if (result.modifiedCount > 0) {
             console.log(`[Retention Policy] Safely archived ${result.modifiedCount} historical complaints older than 6 months (zero data loss).`);
@@ -847,23 +1404,24 @@ exports.submitFeedback = async (req, res) => {
 
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
-        // Ensure user owns the complaint
-        if (complaint.studentId.toString() !== req.user.id) {
-            return res.status(403).json({ message: "Not authorized to leave feedback for this complaint" });
+        // Ensure ONLY original complainant (persisted submitter ID) can confirm!
+        const originalComplainantId = String(complaint.studentId?._id || complaint.studentId);
+        if (originalComplainantId !== String(req.user.id)) {
+            return res.status(403).json({
+                message: "Access denied: Resolution confirmation can only be submitted by the original complainant.",
+                code: "ORIGINAL_COMPLAINANT_REQUIRED"
+            });
         }
 
-        if (complaint.status !== "Resolved") {
-            return res.status(400).json({ message: "Can only leave feedback for resolved complaints" });
+        if (complaint.status !== "Resolved" && complaint.lifecycleState !== "AWAITING_STUDENT_CONFIRMATION") {
+            return res.status(400).json({ message: "Can only confirm resolution for complaints awaiting confirmation or marked resolved." });
         }
 
         const isSatisfiedBool = isSatisfied === 'true' || isSatisfied === true;
 
         if (!isSatisfiedBool) {
-            if (!text) {
-                 return res.status(400).json({ message: "Explanation text is required if not satisfied" });
-            }
-            if (!req.files || (!req.files['images'] && !req.files['video'])) {
-                 return res.status(400).json({ message: "At least 1 image or video is required as evidence if not satisfied" });
+            if (!text || !text.trim()) {
+                return res.status(400).json({ message: "Explanation text is required if not satisfied" });
             }
         }
 
@@ -891,99 +1449,81 @@ exports.submitFeedback = async (req, res) => {
 
         complaint.feedback = {
             isSatisfied: isSatisfiedBool,
-            text:        text || "",
+            text: text || "",
             submittedAt: now,
-            media:       media
+            media: media
         };
 
-        // Find all explicitly linked roommate complaints for this shared issue
-        const relatedComplaintIds = new Set();
-        if (complaint.parentComplaintId) {
-            relatedComplaintIds.add(String(complaint.parentComplaintId));
-            const siblingComplaints = await Complaint.find({
-                parentComplaintId: complaint.parentComplaintId,
-                _id: { $ne: complaint._id }
-            });
-            siblingComplaints.forEach(c => relatedComplaintIds.add(String(c._id)));
-        }
-        if (complaint.associatedComplaints && complaint.associatedComplaints.length > 0) {
-            complaint.associatedComplaints.forEach(cid => relatedComplaintIds.add(String(cid)));
-            const childComplaints = await Complaint.find({
-                parentComplaintId: complaint._id,
-                _id: { $ne: complaint._id }
-            });
-            childComplaints.forEach(c => relatedComplaintIds.add(String(c._id)));
-        }
-
         const studentUser = (await Student.findById(req.user.id)) || (await User.findById(req.user.id));
-        const studentName = studentUser?.fullName || studentUser?.name || "Roommate";
+        const studentName = studentUser?.fullName || studentUser?.name || "Student Complainant";
 
         if (!isSatisfiedBool) {
             complaint.status = "Reopened";
+            complaint.lifecycleState = "REOPENED";
             complaint.followUpRequired = true;
             complaint.roomConfirmedWorking = false;
+            complaint.studentConfirmation = {
+                isSatisfied: false,
+                confirmedBy: req.user.id,
+                confirmedByName: studentName,
+                confirmedAt: now,
+                note: text.trim()
+            };
             complaint.statusHistory.push({
-                status:    "Reopened",
+                status: "Reopened",
                 timestamp: now,
-                actor:     studentName,
-                note:      text ? `Student reopened issue: ${text}` : "Student reported issue was not resolved"
+                actor: studentName,
+                note: `Student reopened issue: ${text.trim()}`
             });
 
-            for (const relId of relatedComplaintIds) {
-                const rel = await Complaint.findById(relId);
-                if (rel) {
-                    rel.status = "Reopened";
-                    rel.followUpRequired = true;
-                    rel.roomConfirmedWorking = false;
-                    rel.statusHistory.push({
-                        status:    "Reopened",
-                        timestamp: now,
-                        actor:     "Roommate Follow-up",
-                        note:      `Roommate (${studentName}) reported problem still exists. Room returned to follow-up.`
-                    });
-                    await rel.save();
-                    const popRel = await Complaint.findById(rel._id)
-                        .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
-                        .populate("assignedTo", "name email staffRole")
-            .populate("departmentId", "name code template supervisor");
-                    emitComplaintStatusUpdated(popRel || rel);
-                }
-            }
+            await ComplaintEvent.create({
+                complaintId: complaint._id,
+                eventType: "REOPENED",
+                actor: { id: req.user.id, name: studentName, role: "STUDENT" },
+                newState: { status: "Reopened", lifecycleState: "REOPENED" },
+                note: `Student reported resolution unsatisfactory: ${text.trim()}`
+            });
+
+            await AuditLog.create({
+                action: "COMPLAINT_REOPENED_BY_STUDENT",
+                performedBy: { id: req.user.id, name: studentName, role: "STUDENT", email: req.user.email || "" },
+                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+                details: { reason: text.trim(), outcome: "REOPENED" }
+            }).catch(() => { });
         } else {
-            // Student confirmed satisfied — either roommate's positive confirmation marks room as student-confirmed working
+            // Student confirmed satisfied — permits complaint to be confirmed/closed
+            complaint.status = "Resolved";
+            complaint.lifecycleState = "CONFIRMED";
             complaint.roomConfirmedWorking = true;
             complaint.followUpRequired = false;
+            complaint.studentConfirmation = {
+                isSatisfied: true,
+                confirmedBy: req.user.id,
+                confirmedByName: studentName,
+                confirmedAt: now,
+                note: text ? text.trim() : "Student confirmed issue resolved to satisfaction"
+            };
             complaint.statusHistory.push({
-                status:    "Feedback",
+                status: "Closed",
                 timestamp: now,
-                actor:     studentName,
-                note:      text ? `Student feedback: ${text}` : "Student confirmed issue resolved to satisfaction"
+                actor: studentName,
+                note: text ? `Student confirmed resolution: ${text.trim()}` : "Student confirmed issue resolved to satisfaction. Ticket closed."
             });
 
-            for (const relId of relatedComplaintIds) {
-                const rel = await Complaint.findById(relId);
-                if (rel) {
-                    rel.roomConfirmedWorking = true;
-                    rel.followUpRequired = false;
-                    rel.roommateConfirmation = {
-                        confirmedBy: String(req.user.id),
-                        confirmedAt: now,
-                        message: `Your roommate (${studentName}) confirmed the issue is working. No further confirmation required.`
-                    };
-                    rel.statusHistory.push({
-                        status:    "Feedback",
-                        timestamp: now,
-                        actor:     "Roommate",
-                        note:      `Roommate (${studentName}) confirmed issue is working for room ${complaint.doorNumber}.`
-                    });
-                    await rel.save();
-                    const popRel = await Complaint.findById(rel._id)
-                        .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
-                        .populate("assignedTo", "name email staffRole")
-            .populate("departmentId", "name code template supervisor");
-                    emitComplaintStatusUpdated(popRel || rel);
-                }
-            }
+            await ComplaintEvent.create({
+                complaintId: complaint._id,
+                eventType: "STUDENT_CONFIRMED",
+                actor: { id: req.user.id, name: studentName, role: "STUDENT" },
+                newState: { status: "Resolved", lifecycleState: "CONFIRMED" },
+                note: text ? `Student confirmed resolution: ${text.trim()}` : "Student confirmed issue resolved satisfactorily."
+            });
+
+            await AuditLog.create({
+                action: "COMPLAINT_CONFIRMED_BY_STUDENT",
+                performedBy: { id: req.user.id, name: studentName, role: "STUDENT", email: req.user.email || "" },
+                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+                details: { outcome: "CONFIRMED_SATISFIED" }
+            }).catch(() => { });
         }
 
         await complaint.save();
@@ -1002,25 +1542,183 @@ exports.submitFeedback = async (req, res) => {
 };
 
 // =============================================================================
+// POST /api/complaints/:id/administrative-close
+// Management / Supervisor: Close an unconfirmed complaint with mandatory audit reason
+// =============================================================================
+exports.administrativeCloseComplaint = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { reason } = req.body;
+
+        const closeReason = (reason || "").trim();
+        if (!closeReason) {
+            return res.status(400).json({ message: "An administrative closure reason is mandatory." });
+        }
+
+        const complaint = await Complaint.findById(id);
+        if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+
+        // Archival immutability check
+        if (complaint.isArchived) {
+            return res.status(400).json({
+                message: "Cannot modify an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
+            });
+        }
+
+        const allowedRoles = ["MAIN_ADMIN", "INCHARGE", "HEADWARDEN", "WARDEN"];
+        if (!allowedRoles.includes(req.user?.role) && !req.user?.isSupervisor) {
+            return res.status(403).json({
+                message: "Access denied: Authorized administrative clearance required for administrative closure.",
+                code: "ADMIN_CLOSURE_UNAUTHORIZED"
+            });
+        }
+
+        const now = new Date();
+        const previousState = {
+            status: complaint.status,
+            lifecycleState: complaint.lifecycleState
+        };
+
+        complaint.status = "Resolved";
+        complaint.lifecycleState = "ADMINISTRATIVELY_CLOSED";
+        complaint.followUpRequired = false;
+
+        complaint.administrativeClosure = {
+            closedBy: req.user.id,
+            closedByName: req.user.name || "Administrator",
+            closedByRole: req.user.role || "ADMIN",
+            closedAt: now,
+            reason: closeReason
+        };
+
+        complaint.statusHistory.push({
+            status: "Closed",
+            timestamp: now,
+            actor: `${req.user.name || "Administrator"} (${req.user.role || "ADMIN"})`,
+            note: `Administrative closure: ${closeReason}`
+        });
+
+        await complaint.save();
+
+        await ComplaintEvent.create({
+            complaintId: complaint._id,
+            eventType: "ADMINISTRATIVE_CLOSURE",
+            actor: { id: req.user.id, name: req.user.name || "Administrator", role: req.user.role || "ADMIN" },
+            previousState,
+            newState: { status: "Resolved", lifecycleState: "ADMINISTRATIVELY_CLOSED" },
+            note: `Administrative closure: ${closeReason}`
+        });
+
+        await AuditLog.create({
+            action: "COMPLAINT_ADMINISTRATIVE_CLOSURE",
+            performedBy: { id: req.user.id, name: req.user.name, role: req.user.role, email: req.user.email },
+            target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+            details: { reason: closeReason, previousState, outcome: "SUCCESS" }
+        });
+
+        const populated = await Complaint.findById(id)
+            .populate("studentId", "name fullName email doorNumber mobileNumber")
+            .populate("assignedTo", "name email staffRole designation")
+            .populate("departmentId", "name code template supervisor")
+            .lean();
+
+        emitComplaintStatusUpdated(populated || complaint);
+        res.json({
+            success: true,
+            message: "Complaint administratively closed and audited.",
+            complaint: populated || complaint
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to administratively close complaint", error: err.message });
+    }
+};
+
+// =============================================================================
 // POST /api/complaints/:id/reopen
-// Student / Management: Reopen a resolved complaint
+// Student / Management: Reopen a resolved complaint with lifecycle & permission checks
 // =============================================================================
 exports.reopenComplaint = async (req, res) => {
     try {
         const { id } = req.params;
-        const { reason } = req.body;
+        const { reason, expectedVersion, version } = req.body;
+        const targetVersion = expectedVersion !== undefined ? expectedVersion : version;
+
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
+        // Archival immutability check
+        if (complaint.isArchived) {
+            return res.status(400).json({
+                message: "Cannot modify an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
+            });
+        }
+
+        // Stale update check
+        const versionCheck = checkVersionConflict(complaint, targetVersion);
+        if (versionCheck.hasConflict) {
+            return res.status(409).json(versionCheck);
+        }
+
+        // Duplicate safe handling
+        if (complaint.status === "Reopened") {
+            return res.status(200).json({
+                success: true,
+                message: "Complaint is already reopened.",
+                isDuplicate: true,
+                complaint
+            });
+        }
+
+        // State machine transition validation: Only Resolved can be Reopened!
+        if (complaint.status !== "Resolved") {
+            return res.status(400).json({
+                message: `Invalid transition: Only resolved complaints can be reopened. Current status is "${complaint.status}".`
+            });
+        }
+
+        // Permission check: Only Student owner (or roommate or management) can reopen; Staff cannot reopen!
+        const permCheck = validateStatusPermission(req.user, complaint, "Reopened");
+        if (!permCheck.allowed) {
+            return res.status(permCheck.status || 403).json({
+                message: permCheck.message,
+                code: permCheck.code
+            });
+        }
+
         const now = new Date();
         const actorName = req.user.name || "Student";
+        const previousState = {
+            status: complaint.status,
+            lifecycleState: complaint.lifecycleState
+        };
+
         complaint.status = "Reopened";
         complaint.followUpRequired = true;
         complaint.roomConfirmedWorking = false;
+        complaint.lifecycleState = "REOPENED";
+
+        // Check if assigned technician is still active; if inactive, return ticket to unassigned queue
+        if (complaint.assignedTo) {
+            const assignedTech = await User.findById(complaint.assignedTo, "isActive");
+            if (!assignedTech || assignedTech.isActive === false) {
+                complaint.assignedTo = null;
+                complaint.lifecycleState = "SUBMITTED";
+                complaint.statusHistory.push({
+                    status: "Reopened",
+                    timestamp: now,
+                    actor: "System",
+                    note: "Previous technician account is inactive; complaint returned to unassigned pending queue."
+                });
+            }
+        }
+
         complaint.statusHistory.push({
             status: "Reopened",
             timestamp: now,
             actor: actorName,
+            actorId: req.user.id || req.user._id,
             note: reason ? `Complaint reopened: ${reason}` : "Complaint reopened for further inspection"
         });
         await complaint.save();
@@ -1028,14 +1726,15 @@ exports.reopenComplaint = async (req, res) => {
         await ComplaintEvent.create({
             complaintId: complaint._id,
             eventType: "REOPENED",
-            actor: { id: req.user.id, name: actorName, role: req.user.role },
-            newState: { status: "Reopened" },
+            actor: { id: req.user.id || req.user._id, name: actorName, role: req.user.role },
+            previousState,
+            newState: { status: "Reopened", lifecycleState: "REOPENED" },
             note: reason || "Complaint reopened"
         });
 
         await AuditLog.create({
             action: "COMPLAINT_REOPENED",
-            performedBy: { id: req.user.id, name: actorName, role: req.user.role, email: req.user.email || "" },
+            performedBy: { id: req.user.id || req.user._id, name: actorName, role: req.user.role, email: req.user.email || "" },
             target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
             details: { reason: reason || "Complaint reopened for further inspection", outcome: "SUCCESS" }
         }).catch(e => console.error("AuditLog error:", e.message));
@@ -1048,6 +1747,12 @@ exports.reopenComplaint = async (req, res) => {
         emitComplaintStatusUpdated(populated || complaint);
         res.json({ success: true, message: "Complaint reopened successfully", complaint: populated || complaint });
     } catch (err) {
+        if (err.name === "VersionError") {
+            return res.status(409).json({
+                message: "Conflict: This complaint was modified simultaneously by another session. Please refresh.",
+                code: "STALE_UPDATE_CONFLICT"
+            });
+        }
         res.status(500).json({ message: "Server error", error: err.message });
     }
 };
@@ -1125,8 +1830,10 @@ exports.getStudentContact = async (req, res) => {
         // 3. Water/Electricity/General complaints: Accessible by Wardens and Management
         const isSelf = userId === String(student._id || student.id);
         if (complaint.isAntiRagging || ["Anti-Ragging", "Anti Ragging", "Ragging"].includes(complaint.category)) {
-            const isAntiRaggingAuthorized = ["MAIN_ADMIN", "INCHARGE"].includes(userRole) ||
-                (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING");
+            const isAntiRaggingAuthorized = userRole === "MAIN_ADMIN" ||
+                (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+                (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
+                userRole === "ANTI_RAGGING";
             if (!isAntiRaggingAuthorized) {
                 return res.status(403).json({
                     message: "Access denied: Strictly confidential Anti-Ragging clearance required",
@@ -1176,6 +1883,7 @@ exports.getWifiQueue = async (req, res) => {
     try {
         const { status, floor, search } = req.query;
         const filter = {
+            isArchived: { $ne: true },
             $or: [
                 { category: "Internet" },
                 { quickCategory: "WIFI_NOT_WORKING" }
@@ -1202,12 +1910,47 @@ exports.getWifiQueue = async (req, res) => {
             ];
         }
 
+        const total = await Complaint.countDocuments(filter);
+        res.set("X-Total-Count", String(total));
+
+        if (req.query.page) {
+            const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+            const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+            const skip = (page - 1) * limit;
+            const totalPages = Math.ceil(total / limit);
+
+            const complaints = await Complaint.find(filter)
+                .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
+                .populate("assignedTo", "name email staffRole")
+                .populate("departmentId", "name code template supervisor")
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean();
+
+            res.set("X-Page", String(page));
+            res.set("X-Per-Page", String(limit));
+            res.set("X-Total-Pages", String(totalPages));
+
+            return res.json({
+                complaints,
+                total,
+                page,
+                totalPages,
+                limit,
+                hasMore: page < totalPages
+            });
+        }
+
+        const safeLimit = req.query.limit ? Math.min(parseInt(req.query.limit, 10), 200) : 200;
         // Mobile number is explicitly NOT populated in list queries to prevent leaks
         const complaints = await Complaint.find(filter)
             .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
             .populate("assignedTo", "name email staffRole")
             .populate("departmentId", "name code template supervisor")
-            .sort({ createdAt: -1 });
+            .sort({ createdAt: -1 })
+            .limit(safeLimit)
+            .lean();
 
         res.json(complaints);
     } catch (err) {
@@ -1217,12 +1960,13 @@ exports.getWifiQueue = async (req, res) => {
 
 // =============================================================================
 // PUT /api/complaints/wifi/:id/status
-// Wi-Fi In-Charge: update status & record progress
+// Wi-Fi In-Charge: update status & record progress with concurrency safety
 // =============================================================================
 exports.updateWifiComplaintStatus = async (req, res) => {
     try {
         const { id } = req.params;
-        const { status, note } = req.body;
+        const { status, note, expectedVersion, version } = req.body;
+        const targetVersion = expectedVersion !== undefined ? expectedVersion : version;
 
         const allowed = ["Pending", "In Progress", "Resolved"];
         if (!status || !allowed.includes(status)) {
@@ -1232,30 +1976,73 @@ exports.updateWifiComplaintStatus = async (req, res) => {
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
+        // Archival immutability check
+        if (complaint.isArchived) {
+            return res.status(400).json({
+                message: "Cannot modify an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
+            });
+        }
+
+        // Stale update check
+        const versionCheck = checkVersionConflict(complaint, targetVersion);
+        if (versionCheck.hasConflict) return res.status(409).json(versionCheck);
+
+        // Transition check
+        const currentStatus = complaint.status || "Pending";
+        const transitionCheck = validateTransition(currentStatus, status);
+        if (transitionCheck.isDuplicate) {
+            return res.status(200).json({
+                message: transitionCheck.message,
+                isDuplicate: true,
+                complaint
+            });
+        }
+        if (!transitionCheck.valid) {
+            return res.status(400).json({ message: transitionCheck.message });
+        }
+
         const cat = complaint.quickCategory || complaint.category;
         if (cat !== "WIFI_NOT_WORKING" && cat !== "Internet") {
             return res.status(400).json({ message: "This action is restricted to Wi-Fi complaints only." });
         }
 
         const now = new Date();
-        const update = {
-            status,
-            $push: {
-                statusHistory: {
-                    status,
-                    timestamp: now,
-                    actor: "Wi-Fi In-Charge",
-                    note: note || `Wi-Fi status updated to ${status}`
-                }
-            }
+        const previousState = {
+            status: complaint.status,
+            lifecycleState: complaint.lifecycleState
         };
 
-        if (status === "Resolved") {
-            update.resolvedAt = now;
-            update.resolutionNote = note || "Wi-Fi issue inspected and resolved";
+        complaint.status = status;
+        if (status === "In Progress") {
+            if (!complaint.workStartedAt) complaint.workStartedAt = now;
+            complaint.lifecycleState = "IN_PROGRESS";
+        } else if (status === "Resolved") {
+            complaint.resolvedAt = now;
+            complaint.resolutionNote = note || "Wi-Fi issue inspected and resolved";
+            complaint.lifecycleState = "RESOLVED";
         }
 
-        const updatedComplaint = await Complaint.findByIdAndUpdate(id, update, { new: true })
+        complaint.statusHistory.push({
+            status,
+            timestamp: now,
+            actor: "Wi-Fi In-Charge",
+            actorId: req.user.id || req.user._id,
+            note: note || `Wi-Fi status updated to ${status}`
+        });
+
+        await complaint.save();
+
+        await ComplaintEvent.create({
+            complaintId: complaint._id,
+            eventType: status === "Resolved" ? "WORK_COMPLETED" : "WORK_STARTED",
+            actor: { id: req.user.id, name: req.user.name || "Wi-Fi In-Charge", role: req.user.role },
+            previousState,
+            newState: { status, lifecycleState: complaint.lifecycleState },
+            note: note || `Wi-Fi status updated to ${status}`
+        }).catch(e => console.error("ComplaintEvent error:", e.message));
+
+        const updatedComplaint = await Complaint.findById(id)
             .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
             .populate("assignedTo", "name email staffRole")
             .populate("departmentId", "name code template supervisor");
@@ -1272,6 +2059,12 @@ exports.updateWifiComplaintStatus = async (req, res) => {
             complaint: updatedComplaint
         });
     } catch (err) {
+        if (err.name === "VersionError") {
+            return res.status(409).json({
+                message: "Conflict: This complaint was modified simultaneously by another session. Please refresh.",
+                code: "STALE_UPDATE_CONFLICT"
+            });
+        }
         res.status(500).json({ message: "Server error", error: err.message });
     }
 };
@@ -1282,7 +2075,9 @@ exports.updateWifiComplaintStatus = async (req, res) => {
 exports.reassignComplaint = async (req, res) => {
     try {
         const { id } = req.params;
-        const { newStaffId, reason } = req.body;
+        const { newStaffId, reason, expectedVersion, version } = req.body;
+        const targetVersion = expectedVersion !== undefined ? expectedVersion : version;
+
         if (!reason || !reason.trim()) {
             return res.status(400).json({ message: "A mandatory reassignment reason must be provided." });
         }
@@ -1297,10 +2092,292 @@ exports.reassignComplaint = async (req, res) => {
             complaintId: id,
             newStaffId,
             reason,
-            actor
+            actor,
+            expectedVersion: targetVersion
         });
         res.json({ message: "Complaint reassigned successfully", ...result });
     } catch (err) {
+        if (err.name === "VersionError" || err.statusCode === 409) {
+            return res.status(409).json({ message: err.message, code: "STALE_UPDATE_CONFLICT" });
+        }
         res.status(400).json({ message: err.message });
     }
 };
+
+exports.getActiveDepartments = async (req, res) => {
+    try {
+        const Department = require("../models/Department");
+        const departments = await Department.find({ isActive: true })
+            .sort({ order: 1, name: 1 })
+            .lean();
+
+        // If student is non-resident, they can only see Anti-Ragging and Security
+        const isStudent = req.user?.role === "STUDENT";
+        const isNonResident = req.user?.isHostelResident === false || req.user?.hostelAdmissionStatus !== "ACTIVE";
+
+        let available = departments;
+        if (isStudent && isNonResident) {
+            available = departments.filter(d => d.code === "ANTI_RAGGING" || d.code === "SECURITY");
+        }
+
+        res.json({
+            success: true,
+            count: available.length,
+            departments: available.map(d => ({
+                id: d._id,
+                _id: d._id,
+                name: d.name,
+                code: d.code,
+                template: d.template,
+                description: d.description || "",
+                workloadPolicy: d.workloadPolicy || {}
+            }))
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to fetch active departments", error: err.message });
+    }
+};
+
+exports.getActiveCategories = async (req, res) => {
+    try {
+        const ComplaintCategory = require("../models/ComplaintCategory");
+        const categories = await ComplaintCategory.find({ isActive: true })
+            .populate("departmentId", "name code isActive")
+            .sort({ name: 1 })
+            .lean();
+
+        // Only return categories whose mapped department is currently active
+        const activeCategories = categories.filter(c => c.departmentId && c.departmentId.isActive !== false);
+
+        res.json({
+            success: true,
+            count: activeCategories.length,
+            categories: activeCategories.map(c => ({
+                id: c._id,
+                name: c.name,
+                code: c.code,
+                departmentId: c.departmentId._id,
+                departmentName: c.departmentId.name,
+                departmentCode: c.departmentId.code,
+                defaultPriority: c.defaultPriority,
+                isConfidential: Boolean(c.isConfidential)
+            }))
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to fetch active complaint categories", error: err.message });
+    }
+};
+
+exports.changeDepartment = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { departmentId, reason } = req.body;
+        if (!departmentId) return res.status(400).json({ message: "Target departmentId is required." });
+
+        const complaint = await Complaint.findById(id);
+        if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+
+        // Archival immutability check
+        if (complaint.isArchived) {
+            return res.status(400).json({
+                message: "Cannot modify an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
+            });
+        }
+
+        const Department = require("../models/Department");
+        const dept = await Department.findById(departmentId);
+        if (!dept) return res.status(404).json({ message: "Target department not found" });
+
+        const previousDept = complaint.departmentId;
+        complaint.departmentId = dept._id;
+        complaint.assignedTo = null; // Unassign from previous staff since department changed
+        complaint.lifecycleState = "ROUTED";
+        complaint.statusHistory.push({
+            status: complaint.status,
+            actor: req.user.name || "Main Admin",
+            actorId: req.user.id,
+            timestamp: new Date(),
+            note: reason ? `Department changed to ${dept.name}: ${reason}` : `Department reassigned to ${dept.name}`
+        });
+        await complaint.save();
+
+        await ComplaintEvent.create({
+            complaintId: complaint._id,
+            eventType: "ROUTED",
+            actor: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role },
+            previousState: { departmentId: previousDept },
+            newState: { departmentId: dept._id, departmentName: dept.name },
+            note: reason || `Department changed to ${dept.name}`
+        });
+
+        await AuditLog.create({
+            action: "COMPLAINT_DEPARTMENT_CHANGED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
+            target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+            details: { previousDepartmentId: previousDept, newDepartmentId: dept._id, newDepartmentName: dept.name, reason }
+        });
+
+        const populated = await Complaint.findById(id)
+            .populate("studentId", "name fullName email prn rollNumber classDiv year branch joiningYear doorNumber mobileNumber")
+            .populate("departmentId", "name code template supervisor description")
+            .lean();
+
+        emitComplaintStatusUpdated(populated || complaint);
+        res.json({ success: true, message: `Complaint routed to ${dept.name}`, complaint: populated });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to change complaint department", error: err.message });
+    }
+};
+
+exports.addAdminNote = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { note } = req.body;
+        if (!note || !note.trim()) return res.status(400).json({ message: "Note text is required." });
+
+        const complaint = await Complaint.findById(id);
+        if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+
+        // Archival immutability check
+        if (complaint.isArchived) {
+            return res.status(400).json({
+                message: "Cannot modify an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
+            });
+        }
+
+        complaint.workNotes.push({
+            note: note.trim(),
+            addedBy: req.user.id,
+            addedByName: `${req.user.name || "Admin"} (${req.user.role || "ADMIN"})`,
+            addedAt: new Date()
+        });
+        complaint.statusHistory.push({
+            status: complaint.status,
+            actor: req.user.name || "Admin",
+            actorId: req.user.id,
+            timestamp: new Date(),
+            note: `Admin note added: ${note.trim().slice(0, 100)}`
+        });
+        await complaint.save();
+
+        await AuditLog.create({
+            action: "COMPLAINT_ADMIN_NOTE_ADDED",
+            performedBy: { id: req.user.id, name: req.user.name || "Admin", role: req.user.role, email: req.user.email },
+            target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+            details: { note: note.trim() }
+        });
+
+        res.json({ success: true, workNotes: complaint.workNotes });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to add administrative note", error: err.message });
+    }
+};
+
+// =============================================================================
+// PATCH /api/complaints/:id/priority
+// Management/Supervisor: Update priority and recalculate SLA / acknowledgement deadlines
+// =============================================================================
+exports.updateComplaintPriority = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { priority, reason } = req.body;
+
+        if (!priority) {
+            return res.status(400).json({ message: "Priority is required." });
+        }
+
+        const complaint = await Complaint.findById(id).populate("departmentId");
+        if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+
+        if (complaint.isArchived) {
+            return res.status(400).json({
+                message: "Cannot modify an archived complaint.",
+                code: "COMPLAINT_ARCHIVED"
+            });
+        }
+
+        const { normalizePriority, calculateDeadlines } = require("../services/workloadRoutingService");
+        const newPriority = normalizePriority(priority);
+        const previousPriority = complaint.priority || "Normal";
+
+        complaint.priority = newPriority;
+
+        // Recalculate deadlines if routed/assigned
+        const baseTime = complaint.routedAt || complaint.createdAt || new Date();
+        const { ackDeadline, slaDueAt } = calculateDeadlines(complaint.departmentId, newPriority, baseTime);
+        complaint.slaDueAt = slaDueAt;
+        if (!complaint.acceptedAt) {
+            complaint.ackDeadline = ackDeadline;
+        }
+
+        complaint.statusHistory.push({
+            status: complaint.status,
+            actor: req.user.name || "Manager",
+            actorId: req.user.id,
+            timestamp: new Date(),
+            note: `Priority changed from ${previousPriority} to ${newPriority}${reason ? `. Reason: ${reason}` : ""}`
+        });
+
+        await complaint.save();
+
+        await ComplaintEvent.create({
+            complaintId: complaint._id,
+            eventType: "PRIORITY_CHANGED",
+            actor: { id: req.user.id, name: req.user.name || "Manager", role: req.user.role },
+            previousState: { priority: previousPriority },
+            newState: { priority: newPriority, slaDueAt, ackDeadline: complaint.ackDeadline },
+            note: reason || `Priority adjusted to ${newPriority}`
+        });
+
+        await AuditLog.create({
+            action: "COMPLAINT_PRIORITY_CHANGED",
+            performedBy: { id: req.user.id, name: req.user.name || "Manager", role: req.user.role, email: req.user.email },
+            target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+            details: { previousPriority, newPriority, slaDueAt, reason }
+        });
+
+        const populated = await Complaint.findById(id)
+            .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber mobileNumber")
+            .populate("assignedTo", "name email staffRole designation")
+            .populate("departmentId", "name code template supervisor")
+            .lean();
+
+        emitComplaintStatusUpdated(populated || complaint);
+
+        res.json({
+            success: true,
+            message: `Priority updated to ${newPriority}`,
+            complaint: populated || complaint
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to update complaint priority", error: err.message });
+    }
+};
+
+// =============================================================================
+// POST /api/complaints/run-overdue-checks
+// Trigger acknowledgement timeout & SLA breach detection engine
+// =============================================================================
+exports.runOverdueChecks = async (req, res) => {
+    try {
+        const { checkOverdueAcknowledgements, checkSLABreaches } = require("../services/workloadRoutingService");
+        const [overdueAcks, slaBreaches] = await Promise.all([
+            checkOverdueAcknowledgements(),
+            checkSLABreaches()
+        ]);
+
+        res.json({
+            success: true,
+            timestamp: new Date(),
+            overdueAcknowledgementsCount: overdueAcks.length,
+            overdueAcknowledgements: overdueAcks,
+            slaBreachesCount: slaBreaches.length,
+            slaBreaches
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to run overdue checks", error: err.message });
+    }
+};
+

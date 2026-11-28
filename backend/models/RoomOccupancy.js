@@ -4,8 +4,7 @@ const RoomOccupancySchema = new mongoose.Schema({
     roomNumber: {
         type: String,
         required: true,
-        unique: true,
-        index: true
+        unique: true
     },
     occupantCount: {
         type: Number,
@@ -28,6 +27,9 @@ const RoomOccupancySchema = new mongoose.Schema({
         default: Date.now
     }
 });
+
+RoomOccupancySchema.index({ occupantCount: 1 });
+RoomOccupancySchema.index({ isOverCapacity: 1 });
 
 const RoomOccupancy = mongoose.models.RoomOccupancy || mongoose.model("RoomOccupancy", RoomOccupancySchema);
 

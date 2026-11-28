@@ -136,6 +136,33 @@ export default function AntiRaggingDashboard() {
     { to: "/anti-ragging-dashboard", label: "Confidential Cases", icon: ShieldAlert },
   ];
 
+  const hasAntiRaggingAccess = user?.role === "MAIN_ADMIN" ||
+    (user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+    (user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
+    user?.role === "ANTI_RAGGING";
+
+  if (!hasAntiRaggingAccess || error?.response?.status === 403) {
+    return (
+      <AppShell
+        product="Anti-Ragging Squad"
+        roleLabel="Confidential Protection Vault"
+        userName={user?.fullName || "Staff"}
+        userSubtitle={user?.email}
+        nav={[]}
+      >
+        <div className="flex flex-col items-center justify-center p-12 text-center space-y-4 my-auto">
+          <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600">
+            <Lock className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Access Denied: Strictly Confidential Anti-Ragging Vault</h2>
+          <p className="text-sm text-slate-500 max-w-md">
+            This workspace is strictly restricted to designated Anti-Ragging Committee members and Main Administrators. General hostel staff, wardens, and in-charge management are excluded.
+          </p>
+        </div>
+      </AppShell>
+    );
+  }
+
   return (
     <AppShell
       product="Anti-Ragging Squad"

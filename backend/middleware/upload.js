@@ -1,10 +1,11 @@
-const multer  = require("multer");
-const path    = require("path");
-const fs      = require("fs");
+const multer = require("multer");
+const path = require("path");
+const fs = require("fs");
 const { v4: uuidv4 } = require("uuid");
 const FileType = require("file-type");
+const logger = require("../utils/logger");
 
-// ─── Allowed MIME types ────────────────────────────────────────────────────────
+// ─── Allowed MIME types and extensions ───────────────────────────────────────
 const ALLOWED_IMAGE_MIME = new Set([
     "image/jpeg", "image/png", "image/gif", "image/webp",
     "image/heic", "image/heif", "image/bmp", "image/tiff"
@@ -21,16 +22,20 @@ const ALLOWED_EXTS = new Set([
     ".mp4", ".webm", ".mov", ".mkv", ".avi", ".3gp", ".mpeg", ".mpg", ".ogv"
 ]);
 
+const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB per image
+const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB per video
+
 // ─── Storage: UUID filenames (no user-controlled strings hit the filesystem) ───
-const uploadDir = process.env.UPLOAD_DIR || path.join(__dirname, "../uploads");
+const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, "../uploads"));
 if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
 }
 
 const storage = multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, uploadDir),
-    filename:    (_req, _file,  cb) => {
-        cb(null, uuidv4());
+    filename: (_req, _file, cb) => {
+        // Temporary safe UUID without user extension until verified by magic-byte checker
+        cb(null, `tmp_${uuidv4()}`);
     }
 });
 
@@ -50,63 +55,95 @@ const fileFilter = (_req, file, cb) => {
 const upload = multer({
     storage,
     limits: {
-        fileSize: 50 * 1024 * 1024, // Increased to 50 MB per file to support high-res video uploads
-        files: 6                    // 5 images + 1 video max
+        fileSize: MAX_VIDEO_SIZE_BYTES, // Upper ceiling handled at stream level (50 MB)
+        files: 6                         // 5 images + 1 video max
     },
     fileFilter
 });
 
-// ─── Post-upload magic-byte & extension validation ───────────────────────────
+// ─── Post-upload magic-byte, size & extension validation ─────────────────────
 const validateFileMagicBytes = async (req, res, next) => {
     const allFiles = [
         ...(req.files?.images || []),
-        ...(req.files?.video  || []),
+        ...(req.files?.video || []),
         req.file                        // backward compat with upload.single()
     ].filter(Boolean);
 
+    const cleanupAll = () => {
+        for (const f of allFiles) {
+            try {
+                if (f.path && fs.existsSync(f.path)) fs.unlinkSync(f.path);
+            } catch (_) {}
+        }
+    };
+
     for (const file of allFiles) {
         try {
-            let type = await FileType.fromFile(file.path);
-            let ext = type?.ext;
-            let mime = type?.mime;
+            // 1. Strict size checks per media type
+            const isVideoField = file.fieldname === "video" || file.mimetype.startsWith("video/");
+            const maxAllowedSize = isVideoField ? MAX_VIDEO_SIZE_BYTES : MAX_IMAGE_SIZE_BYTES;
 
-            // Fallback detection if file-type cannot determine container mime
-            if (!mime || !ALL_ALLOWED_MIME.has(mime)) {
-                const originalExt = path.extname(file.originalname || "").toLowerCase();
-                if (ALLOWED_EXTS.has(originalExt) || ALL_ALLOWED_MIME.has(file.mimetype)) {
-                    mime = ALL_ALLOWED_MIME.has(file.mimetype) ? file.mimetype : "application/octet-stream";
-                    ext = originalExt.replace(".", "") || "bin";
-                }
-            }
-
-            if (!ext) {
-                // Cleanup all uploaded temp files
-                for (const f of allFiles) {
-                    try { if (fs.existsSync(f.path)) fs.unlinkSync(f.path); } catch (_) {}
-                }
+            if (file.size > maxAllowedSize) {
+                cleanupAll();
+                logger.warn(`[UploadDiagnostics] File size limit exceeded: originalName=${file.originalname}, field=${file.fieldname}, sizeBytes=${file.size}, maxAllowed=${maxAllowedSize}, requestId=${req.id || 'N/A'}`);
+                const limitMb = isVideoField ? 50 : 10;
                 return res.status(400).json({
-                    message: `File "${file.originalname}" failed security validation. Only real images/videos are accepted.`
+                    message: `${isVideoField ? "Video" : "Image"} file "${file.originalname}" exceeds maximum size limit of ${limitMb} MB.`
                 });
             }
 
-            // Append safe verified extension
-            const safePath = `${file.path}.${ext}`;
+            // 2. Real file signature (magic bytes) validation via file-type
+            const type = await FileType.fromFile(file.path);
+
+            if (!type || !ALL_ALLOWED_MIME.has(type.mime)) {
+                cleanupAll();
+                logger.warn(`[UploadDiagnostics] Security signature validation failed: originalName=${file.originalname}, declaredMime=${file.mimetype}, detectedMime=${type?.mime || 'unknown'}, size=${file.size}, requestId=${req.id || 'N/A'}`);
+                return res.status(400).json({
+                    message: `File "${file.originalname}" failed security validation. File signature did not match an authorized image or video format.`
+                });
+            }
+
+            // 3. Field consistency verification (cannot upload video into images field or vice versa)
+            if (file.fieldname === "images" && !type.mime.startsWith("image/")) {
+                cleanupAll();
+                return res.status(400).json({
+                    message: `File "${file.originalname}" is not a valid image format.`
+                });
+            }
+            if (file.fieldname === "video" && !type.mime.startsWith("video/")) {
+                cleanupAll();
+                return res.status(400).json({
+                    message: `File "${file.originalname}" is not a valid video format.`
+                });
+            }
+
+            // 4. Safe server-side rename with verified extension & path traversal prevention
+            const safeExt = type.ext || (type.mime.startsWith("image/") ? "jpg" : "mp4");
+            const safeBaseName = uuidv4();
+            const safeFilename = `${safeBaseName}.${safeExt}`;
+            const safePath = path.join(uploadDir, safeFilename);
+
             if (fs.existsSync(file.path)) {
                 fs.renameSync(file.path, safePath);
             }
-            
-            // Update the file object so the controller uses the correct filename
+
+            // Update file object for downstream controllers
             file.path = safePath;
-            file.filename = `${file.filename}.${ext}`;
+            file.filename = safeFilename;
+            file.mimetype = type.mime;
 
         } catch (err) {
-            for (const f of allFiles) {
-                try { if (fs.existsSync(f.path)) fs.unlinkSync(f.path); } catch (_) {}
-            }
+            cleanupAll();
+            logger.error(`Error during file verification: ${err.message}`);
             return res.status(500).json({ message: "Error processing uploaded media." });
         }
     }
     next();
 };
 
-module.exports = { upload, validateFileMagicBytes };
+module.exports = {
+    upload,
+    validateFileMagicBytes,
+    MAX_IMAGE_SIZE_BYTES,
+    MAX_VIDEO_SIZE_BYTES
+};

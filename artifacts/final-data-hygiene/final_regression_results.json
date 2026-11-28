@@ -1,0 +1,48 @@
+{
+  "dataHygiene": {
+    "totalDepts": 43,
+    "activeDeptsCount": 7,
+    "inactiveDeptsCount": 36,
+    "canonicalNames": [
+      "Plumbing",
+      "Electrical",
+      "Workshop",
+      "Cleaning",
+      "Wi-Fi",
+      "Security",
+      "Anti-Ragging"
+    ],
+    "staff4Active": false,
+    "housekeepingActive": true,
+    "totalComplaints": 298,
+    "preservedDeptComplaints": 298
+  },
+  "antiRagging": {
+    "authorizedDashboardStatus": "PASS",
+    "listCasesHttp": 200,
+    "createCaseHttp": 201,
+    "caseDetailHttp": 200,
+    "exportHttp": 200,
+    "studentBlockedStatus": 403,
+    "staffBlockedStatus": 403,
+    "leakedPublicCases": 0
+  },
+  "cleaningStaff": {
+    "canonicalLoginStatus": "PASS",
+    "landingUrl": "http://127.0.0.1:5173/staff-dashboard",
+    "studentDashboardBlocked": true,
+    "mainAdminBlocked": true,
+    "staff4RejectionHttp": 403,
+    "staff4UIBlocked": true
+  },
+  "mainAdminAreas": {
+    "area1OverviewWithChart": "PASS",
+    "area2CleanDepartments": "PASS",
+    "area2ReturnedCount": 7,
+    "area3RbacMatrix": "PASS",
+    "area4StaffOversight": "PASS",
+    "area5AuditTrail": "PASS"
+  },
+  "securityBoundaries": {},
+  "benchmarks": {}
+}

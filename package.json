@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "dev": "npm --prefix frontend-react run dev",
+    "start": "npm run dev",
+    "dev": "concurrently -k -n \"backend,frontend\" -c \"cyan,magenta\" \"npm --prefix backend run dev\" \"npm --prefix frontend-react run dev\"",
     "dev:frontend": "npm --prefix frontend-react run dev",
     "dev:backend": "npm --prefix backend run dev",
     "test": "mocha \"tests/**/*.spec.js\" --timeout 10000"
@@ -15,5 +16,8 @@
   "dependencies": {
     "mocha": "^11.7.5",
     "selenium-webdriver": "^4.43.0"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
   }
 }

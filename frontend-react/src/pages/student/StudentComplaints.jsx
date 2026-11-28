@@ -27,16 +27,21 @@ import { AuthContext } from "@/context/AuthContext";
 import { useSocket } from "@/context/SocketContext";
 import api from "@/services/api";
 
-const CATEGORIES = [
-  { label: "Plumbing (Water, Taps, Leakages)", value: "Plumbing" },
-  { label: "Electrical (Lights, Fans, Sockets)", value: "Electrical" },
-  { label: "Workshop (Furniture, Door, Locks, Beds)", value: "Furniture" },
-  { label: "Cleaning (Housekeeping, Corridors, Washrooms)", value: "Cleanliness" },
-  { label: "Wi-Fi & Internet", value: "Internet" },
-  { label: "Campus Security & Safety", value: "Security" },
-  { label: "Anti-Ragging (Strictly Confidential)", value: "Anti-Ragging" },
-  { label: "Other Services", value: "Other" },
+const DEFAULT_DEPARTMENTS = [
+  { label: "Plumbing (Plumbers — Taps, Water, Leakages)", value: "Plumbing", name: "Plumbing", code: "PLUMBING" },
+  { label: "Electrical (Electricians — Lights, Fans, Sockets)", value: "Electrical", name: "Electrical", code: "ELECTRICAL" },
+  { label: "Workshop / Furniture (Carpenters — Desks, Chairs, Beds, Doors)", value: "Workshop", name: "Workshop", code: "WORKSHOP" },
+  { label: "Housekeeping & Cleaning (Cleaning Staff — Corridors, Washrooms)", value: "Cleaning", name: "Cleaning", code: "CLEANING" },
+  { label: "Wi-Fi & Internet (Network Specialists)", value: "Wi-Fi", name: "Wi-Fi", code: "WIFI" },
+  { label: "Campus Security & Safety (Security Officers)", value: "Security", name: "Security", code: "SECURITY" },
+  { label: "Anti-Ragging (Strictly Confidential Committee)", value: "Anti-Ragging", name: "Anti-Ragging", code: "ANTI_RAGGING" },
 ];
+
+const generateSubmissionKey = () => (
+  typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `sub-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`
+);
 
 export default function StudentComplaints() {
   const { user } = useContext(AuthContext);
@@ -47,12 +52,16 @@ export default function StudentComplaints() {
   const [openNew, setOpenNew] = useState(false);
   const [selected, setSelected] = useState(null);
 
-  // New Complaint Form
-  const [category, setCategory] = useState("Electrical");
+  const isResident = user?.isHostelResident !== false;
+
+  // New Complaint Form & Idempotency Key
+  const [configuredDepartments, setConfiguredDepartments] = useState([]);
+  const [department, setDepartment] = useState(isResident ? "Plumbing" : "Anti-Ragging");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [attachments, setAttachments] = useState([]);
   const [submitting, setSubmitting] = useState(false);
+  const [submissionKey, setSubmissionKey] = useState(generateSubmissionKey);
 
   // Feedback State for selected complaint
   const [feedbackSatisfied, setFeedbackSatisfied] = useState(null);
@@ -73,6 +82,21 @@ export default function StudentComplaints() {
 
   useEffect(() => {
     fetchMyComplaints();
+    api.get("/complaints/departments")
+      .then((res) => {
+        if (res.data?.departments && res.data.departments.length > 0) {
+          setConfiguredDepartments(
+            res.data.departments.map((d) => ({
+              id: d._id || d.id,
+              name: d.name,
+              code: d.code,
+              label: `${d.name}${d.description ? ` (${d.description})` : ''}`,
+              value: d.name
+            }))
+          );
+        }
+      })
+      .catch(() => { });
   }, [fetchMyComplaints]);
 
   // Real-time socket updates
@@ -164,6 +188,7 @@ export default function StudentComplaints() {
   // Submit New Complaint
   async function handleSubmitComplaint(e) {
     e.preventDefault();
+    if (submitting) return; // Prevent accidental double submissions
     if (!title.trim() || !description.trim()) {
       toast.error("Please enter a title and description.");
       return;
@@ -171,10 +196,22 @@ export default function StudentComplaints() {
 
     setSubmitting(true);
     try {
+      const deptList = configuredDepartments.length > 0 ? configuredDepartments : DEFAULT_DEPARTMENTS;
+      const deptObj = deptList.find(d => d.value === department || d.name === department || d.code === department);
+
       const fd = new FormData();
       fd.append("title", title.trim());
       fd.append("description", description.trim());
-      fd.append("category", category);
+      if (deptObj) {
+        if (deptObj.id) fd.append("departmentId", deptObj.id);
+        if (deptObj.code) fd.append("departmentCode", deptObj.code);
+        fd.append("departmentName", deptObj.name || department);
+        fd.append("department", deptObj.name || department);
+      } else {
+        fd.append("department", department);
+      }
+      fd.append("category", deptObj?.name || department);
+      fd.append("idempotencyKey", submissionKey);
       if (user?.doorNumber) {
         fd.append("doorNumber", user.doorNumber);
       }
@@ -191,14 +228,24 @@ export default function StudentComplaints() {
       });
 
       const res = await api.post("/complaints", fd, {
-        headers: { "Content-Type": "multipart/form-data" },
+        headers: {
+          "Content-Type": "multipart/form-data",
+          "X-Idempotency-Key": submissionKey
+        },
       });
 
-      toast.success("Complaint submitted successfully!");
+      if (res.data?.isDuplicate) {
+        toast.info(res.data?.message || "Complaint already recorded.");
+      } else {
+        toast.success("Complaint submitted successfully!");
+      }
+
       setTitle("");
       setDescription("");
       setAttachments([]);
       setOpenNew(false);
+      // Generate a fresh unique submission key for the next complaint
+      setSubmissionKey(generateSubmissionKey());
 
       const createdComplaint = res.data?.complaint || res.data;
       if (createdComplaint && createdComplaint._id) {
@@ -210,7 +257,12 @@ export default function StudentComplaints() {
         fetchMyComplaints();
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to submit complaint.");
+      // Intentionally keep submissionKey unchanged so retrying the same submission uses the same key
+      if (!err.response) {
+        toast.warning("Network issue. Server outcome unknown — please check your complaints list or retry.");
+      } else {
+        toast.error(err.response?.data?.message || "Failed to submit complaint.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -326,29 +378,46 @@ export default function StudentComplaints() {
       <Dialog open={openNew} onOpenChange={setOpenNew}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Report a problem</DialogTitle>
+            <DialogTitle>{isResident ? "Report a problem" : "Submit Confidential Incident Report"}</DialogTitle>
             <DialogDescription>
-              Let the maintenance team know what needs attention in room {user?.doorNumber || "your room"}.
+              {isResident
+                ? `Let the maintenance team or Anti-Ragging committee know what needs attention in room ${user?.doorNumber || "your room"}.`
+                : "Submit a confidential incident report directly to the institutional Anti-Ragging Committee."}
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSubmitComplaint} className="space-y-4">
+            {department === "Anti-Ragging" && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
+                <p className="font-semibold mb-1">🛡️ Strictly Confidential Anti-Ragging Case</p>
+                <p>This report bypasses general hostel wardens and maintenance employees. It is routed directly and exclusively to the authorized PICT Anti-Ragging Committee and Central Executive Authority.</p>
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              <Label htmlFor="cat">Category</Label>
-              <Select value={category} onValueChange={setCategory}>
-                <SelectTrigger id="cat" className="h-11">
+              <Label htmlFor="dept" className="font-semibold text-foreground">Responsible Department <span className="text-destructive">*</span></Label>
+              <Select value={department} onValueChange={setDepartment}>
+                <SelectTrigger id="dept" className="h-11 font-medium">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {CATEGORIES.map((c) => (
-                    <SelectItem key={c.value} value={c.value}>
-                      {c.label}
+                  {(isResident
+                    ? (configuredDepartments.length > 0 ? configuredDepartments : DEFAULT_DEPARTMENTS)
+                    : [
+                        { label: "Anti-Ragging (Strictly Confidential Committee)", value: "Anti-Ragging", code: "ANTI_RAGGING" },
+                        { label: "Campus Security & Safety (Security Officers)", value: "Security", code: "SECURITY" },
+                      ]
+                  ).map((d) => (
+                    <SelectItem key={d.code || d.value} value={d.value}>
+                      {d.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-[11px] text-muted-foreground italic">
-                * The selected category determines the department where your complaint will be automatically routed.
+                {isResident
+                  ? "* The student's department selection is the definitive routing decision. Your complaint will be routed immediately to this department and auto-assigned to an active technician."
+                  : "* Non-resident institutional reporting is restricted to safety and confidential anti-ragging incident routes."}
               </p>
             </div>
 

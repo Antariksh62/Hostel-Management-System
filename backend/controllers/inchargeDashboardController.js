@@ -59,7 +59,17 @@ exports.getOverview = async (req, res) => {
             ]),
             Complaint.aggregate([
                 { $match: { status: "Resolved", resolvedAt: { $exists: true, $ne: null } } },
-                { $project: { resolutionMs: { $subtract: ["$resolvedAt", "$createdAt"] } } },
+                {
+                    $project: {
+                        resolutionMs: {
+                            $cond: [
+                                { $gt: ["$resolvedAt", "$createdAt"] },
+                                { $subtract: ["$resolvedAt", "$createdAt"] },
+                                0
+                            ]
+                        }
+                    }
+                },
                 { $group: { _id: null, avgMs: { $avg: "$resolutionMs" }, minMs: { $min: "$resolutionMs" }, maxMs: { $max: "$resolutionMs" } } }
             ]),
             Complaint.countDocuments({ createdAt: { $gte: week } }),
@@ -81,9 +91,11 @@ exports.getOverview = async (req, res) => {
         const statusMap = {};
         statusCounts.forEach(({ _id, count }) => { statusMap[_id] = count; });
         const totalComplaints  = Object.values(statusMap).reduce((a, b) => a + b, 0);
-        const pendingCount     = (statusMap["Pending"] || 0) + (statusMap["Reopened"] || 0);
+        const pendingCount     = statusMap["Pending"] || 0;
+        const reopenedCount    = statusMap["Reopened"] || 0;
         const resolvedCount    = statusMap["Resolved"] || 0;
         const inProgressCount  = statusMap["In Progress"] || 0;
+        const activeCount      = pendingCount + inProgressCount + reopenedCount;
         const resolutionRate   = totalComplaints > 0 ? Math.round((resolvedCount / totalComplaints) * 100) : 0;
 
         const avgResHours = resolvedComplaints[0] ? msToHours(resolvedComplaints[0].avgMs) : null;
@@ -99,8 +111,9 @@ exports.getOverview = async (req, res) => {
             occupiedRooms,
             vacantRooms,
             totalComplaints,
-            activeComplaints:   pendingCount + inProgressCount,
+            activeComplaints:   activeCount,
             pendingComplaints:  pendingCount,
+            reopenedComplaints: reopenedCount,
             inProgressComplaints: inProgressCount,
             resolvedComplaints: resolvedCount,
             resolutionRate,
@@ -224,37 +237,65 @@ exports.getComplaintAnalytics = async (req, res) => {
 // =============================================================================
 exports.getStaffPerformance = async (req, res) => {
     try {
-        const staffList = await User.find({ role: "STAFF" }).select("name email");
+        const staffList = await User.find({ role: "STAFF" }).select("name email").lean();
+        const staffIds = staffList.map(s => s._id);
 
-        const performanceData = await Promise.all(
-            staffList.map(async (staff) => {
-                const [assigned, resolved, pending, avgRes] = await Promise.all([
-                    Complaint.countDocuments({ assignedTo: staff._id }),
-                    Complaint.countDocuments({ assignedTo: staff._id, status: "Resolved" }),
-                    Complaint.countDocuments({ assignedTo: staff._id, status: { $in: ["In Progress", "Pending", "Reopened"] } }),
-                    Complaint.aggregate([
-                        { $match: { assignedTo: staff._id, status: "Resolved", resolvedAt: { $exists: true, $ne: null } } },
-                        { $project: { resolutionMs: { $subtract: ["$resolvedAt", "$createdAt"] } } },
-                        { $group: { _id: null, avgMs: { $avg: "$resolutionMs" } } }
-                    ])
-                ]);
+        const statsAgg = await Complaint.aggregate([
+            { $match: { assignedTo: { $in: staffIds } } },
+            {
+                $group: {
+                    _id: "$assignedTo",
+                    assigned: { $sum: 1 },
+                    resolved: { $sum: { $cond: [{ $eq: ["$status", "Resolved"] }, 1, 0] } },
+                    pending: { $sum: { $cond: [{ $in: ["$status", ["In Progress", "Pending", "Reopened"]] }, 1, 0] } },
+                    totalResMs: {
+                        $sum: {
+                            $cond: [
+                                { $and: [{ $eq: ["$status", "Resolved"] }, { $ne: ["$resolvedAt", null] }, { $gt: ["$resolvedAt", "$createdAt"] }] },
+                                { $subtract: ["$resolvedAt", "$createdAt"] },
+                                0
+                            ]
+                        }
+                    },
+                    resolvedCountWithTime: {
+                        $sum: {
+                            $cond: [
+                                { $and: [{ $eq: ["$status", "Resolved"] }, { $ne: ["$resolvedAt", null] }, { $gt: ["$resolvedAt", "$createdAt"] }] },
+                                1,
+                                0
+                            ]
+                        }
+                    }
+                }
+            }
+        ]);
 
-                const resolutionRate = assigned > 0 ? Math.round((resolved / assigned) * 100) : 0;
-                const avgResHours    = avgRes[0] ? msToHours(avgRes[0].avgMs) : null;
+        const statsMap = {};
+        for (const item of statsAgg) {
+            statsMap[String(item._id)] = item;
+        }
 
-                return {
-                    id:             staff._id,
-                    name:           staff.name,
-                    email:          staff.email,
-                    assigned,
-                    resolved,
-                    pending,
-                    resolutionRate,
-                    avgResolutionHours: avgResHours,
-                    efficiencyScore: Math.round((resolutionRate * 0.7) + (avgResHours ? Math.max(0, 30 - (avgResHours / 24)) : 0))
-                };
-            })
-        );
+        const performanceData = staffList.map((staff) => {
+            const stats = statsMap[String(staff._id)] || { assigned: 0, resolved: 0, pending: 0, totalResMs: 0, resolvedCountWithTime: 0 };
+            const assigned = stats.assigned;
+            const resolved = stats.resolved;
+            const pending = stats.pending;
+            const avgResMs = stats.resolvedCountWithTime > 0 ? (stats.totalResMs / stats.resolvedCountWithTime) : null;
+            const resolutionRate = assigned > 0 ? Math.round((resolved / assigned) * 100) : 0;
+            const avgResHours = avgResMs ? msToHours(avgResMs) : null;
+
+            return {
+                id: staff._id,
+                name: staff.name,
+                email: staff.email,
+                assigned,
+                resolved,
+                pending,
+                resolutionRate,
+                avgResolutionHours: avgResHours,
+                efficiencyScore: Math.round((resolutionRate * 0.7) + (avgResHours ? Math.max(0, 30 - (avgResHours / 24)) : 0))
+            };
+        });
 
         // Sort by efficiency score desc
         performanceData.sort((a, b) => b.efficiencyScore - a.efficiencyScore);
@@ -469,7 +510,17 @@ exports.getKPIs = async (req, res) => {
             Complaint.countDocuments({ status: "Resolved" }),
             Complaint.aggregate([
                 { $match: { status: "Resolved", resolvedAt: { $exists: true, $ne: null } } },
-                { $project: { resMs: { $subtract: ["$resolvedAt", "$createdAt"] } } },
+                {
+                    $project: {
+                        resMs: {
+                            $cond: [
+                                { $gt: ["$resolvedAt", "$createdAt"] },
+                                { $subtract: ["$resolvedAt", "$createdAt"] },
+                                0
+                            ]
+                        }
+                    }
+                },
                 { $group: { _id: null, avg: { $avg: "$resMs" } } }
             ]),
             Complaint.aggregate([
@@ -487,7 +538,7 @@ exports.getKPIs = async (req, res) => {
                 },
                 { $group: { _id: null, avg: { $avg: "$assignMs" } } }
             ]),
-            Complaint.countDocuments({ status: { $in: ["Pending", "Reopened"] } }),
+            Complaint.countDocuments({ status: { $in: ["Pending", "In Progress", "Reopened"] } }),
             Complaint.aggregate([
                 {
                     $match: {
@@ -652,9 +703,10 @@ exports.getHeatmap = async (req, res) => {
                 $group: {
                     _id:        "$doorNumber",
                     total:      { $sum: 1 },
-                    pending:    { $sum: { $cond: [{ $in: ["$status", ["Pending","Reopened"]] }, 1, 0] } },
-                    inProgress: { $sum: { $cond: [{ $eq: ["$status","In Progress"] }, 1, 0] } },
-                    resolved:   { $sum: { $cond: [{ $eq: ["$status","Resolved"] }, 1, 0] } },
+                    pending:    { $sum: { $cond: [{ $eq: ["$status", "Pending"] }, 1, 0] } },
+                    reopened:   { $sum: { $cond: [{ $eq: ["$status", "Reopened"] }, 1, 0] } },
+                    inProgress: { $sum: { $cond: [{ $eq: ["$status", "In Progress"] }, 1, 0] } },
+                    resolved:   { $sum: { $cond: [{ $eq: ["$status", "Resolved"] }, 1, 0] } },
                     categories: { $push: "$category" }
                 }
             },
@@ -671,6 +723,7 @@ exports.getHeatmap = async (req, res) => {
                 roomShort:  door.slice(1),
                 total:      room.total,
                 pending:    room.pending,
+                reopened:   room.reopened,
                 inProgress: room.inProgress,
                 resolved:   room.resolved,
                 topCategory: getMostFrequent(room.categories)
@@ -833,7 +886,8 @@ exports.getComparison = async (req, res) => {
                         _id:      null,
                         total:    { $sum: 1 },
                         resolved: { $sum: { $cond: [{ $eq: ["$status", "Resolved"] }, 1, 0] } },
-                        pending:  { $sum: { $cond: [{ $in: ["$status", ["Pending", "Reopened"]] }, 1, 0] } },
+                        pending:  { $sum: { $cond: [{ $eq: ["$status", "Pending"] }, 1, 0] } },
+                        reopened: { $sum: { $cond: [{ $eq: ["$status", "Reopened"] }, 1, 0] } },
                         inProg:   { $sum: { $cond: [{ $eq: ["$status", "In Progress"] }, 1, 0] } }
                     }
                 }
@@ -845,15 +899,16 @@ exports.getComparison = async (req, res) => {
                         _id:      null,
                         total:    { $sum: 1 },
                         resolved: { $sum: { $cond: [{ $eq: ["$status", "Resolved"] }, 1, 0] } },
-                        pending:  { $sum: { $cond: [{ $in: ["$status", ["Pending", "Reopened"]] }, 1, 0] } },
+                        pending:  { $sum: { $cond: [{ $eq: ["$status", "Pending"] }, 1, 0] } },
+                        reopened: { $sum: { $cond: [{ $eq: ["$status", "Reopened"] }, 1, 0] } },
                         inProg:   { $sum: { $cond: [{ $eq: ["$status", "In Progress"] }, 1, 0] } }
                     }
                 }
             ])
         ]);
 
-        const c = curr[0] || { total: 0, resolved: 0, pending: 0, inProg: 0 };
-        const l = last[0] || { total: 0, resolved: 0, pending: 0, inProg: 0 };
+        const c = curr[0] || { total: 0, resolved: 0, pending: 0, reopened: 0, inProg: 0 };
+        const l = last[0] || { total: 0, resolved: 0, pending: 0, reopened: 0, inProg: 0 };
         const delta = (cv, lv) => lv > 0 ? Math.round(((cv - lv) / lv) * 100) : (cv > 0 ? 100 : 0);
 
         res.json({
@@ -863,6 +918,7 @@ exports.getComparison = async (req, res) => {
                 total:    delta(c.total,    l.total),
                 resolved: delta(c.resolved, l.resolved),
                 pending:  delta(c.pending,  l.pending),
+                reopened: delta(c.reopened, l.reopened),
                 inProg:   delta(c.inProg,   l.inProg)
             },
             currentMonthLabel: now.toLocaleDateString("en-IN", { month: "long", year: "numeric" }),
@@ -1042,6 +1098,332 @@ exports.getKanban = async (req, res) => {
         res.json(board);
     } catch (err) {
         res.status(500).json({ message: "Server error", error: err.message });
+    }
+};
+
+/**
+ * =============================================================================
+ * GET /api/incharge/operational-dashboard and /api/admin/operational-dashboard
+ * Institution-Wide Operational Controls & Real-Time Workload Metrics
+ * =============================================================================
+ */
+exports.getOperationalDashboard = async (req, res) => {
+    try {
+        const now = new Date();
+        const Department = require("../models/Department");
+
+        // 1. Fetch Staff with their department and current assignments
+        const staffList = await User.find({
+            role: { $in: ["STAFF", "WIFI_INCHARGE"] },
+            isActive: true
+        })
+            .populate("departmentId", "name code template workloadPolicy")
+            .lean();
+
+        // Calculate active workload per employee
+        const activeWorkloadPerEmployee = [];
+        const employeesByAvailability = {
+            available: [],
+            busy: [],
+            offDuty: [],
+            onLeave: [],
+            temporarilyUnavailable: [],
+            inactive: []
+        };
+
+        for (const staff of staffList) {
+            const openComplaints = await Complaint.find({
+                assignedTo: staff._id,
+                status: { $in: ["Pending", "In Progress", "Reopened"] },
+                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
+            }).select("status priority createdAt assignedAt slaDueAt ackDeadline").lean();
+
+            let pendingCount = 0;
+            let inProgressCount = 0;
+            let overdueCount = 0;
+
+            for (const c of openComplaints) {
+                if (c.status === "Pending") pendingCount++;
+                else inProgressCount++;
+
+                if (c.slaDueAt && now > new Date(c.slaDueAt)) overdueCount++;
+            }
+
+            const maxCapacity = staff.maxConcurrentJobs || staff.departmentId?.workloadPolicy?.maxActiveJobsPerEmployee || 10;
+            const activeJobsCount = openComplaints.length;
+            const utilPct = Math.min(100, Math.round((activeJobsCount / maxCapacity) * 100));
+
+            const empSummary = {
+                staffId: staff._id,
+                name: staff.name,
+                email: staff.email,
+                department: staff.departmentId?.name || "General Maintenance",
+                departmentCode: staff.departmentId?.code || "GENERAL",
+                designation: staff.designation || staff.staffRole || "Staff",
+                availabilityStatus: staff.availabilityStatus || (staff.isAvailable !== false ? "AVAILABLE" : "OFF_DUTY"),
+                isAvailable: staff.isAvailable !== false && (!staff.availabilityStatus || staff.availabilityStatus === "AVAILABLE"),
+                shift: staff.shift || "GENERAL",
+                activeJobsCount,
+                pendingJobsCount: pendingCount,
+                inProgressJobsCount: inProgressCount,
+                overdueJobsCount: overdueCount,
+                maxConcurrentJobs: maxCapacity,
+                capacityUtilizationPct: utilPct,
+                lastAssignedAt: staff.lastAssignedAt || null
+            };
+
+            activeWorkloadPerEmployee.push(empSummary);
+
+            const statusKey = (empSummary.availabilityStatus || "AVAILABLE").toLowerCase();
+            if (statusKey === "available") employeesByAvailability.available.push(empSummary);
+            else if (statusKey === "busy") employeesByAvailability.busy.push(empSummary);
+            else if (statusKey === "off_duty") employeesByAvailability.offDuty.push(empSummary);
+            else if (statusKey === "on_leave") employeesByAvailability.onLeave.push(empSummary);
+            else if (statusKey === "temporarily_unavailable") employeesByAvailability.temporarilyUnavailable.push(empSummary);
+            else employeesByAvailability.inactive.push(empSummary);
+        }
+
+        // 2. Unassigned Complaints
+        const unassignedDocs = await Complaint.find({
+            assignedTo: null,
+            status: { $in: ["Pending", "In Progress"] },
+            isArchived: { $ne: true }
+        })
+            .populate("departmentId", "name code")
+            .populate("studentId", "name doorNumber")
+            .sort({ priority: -1, createdAt: -1 })
+            .limit(50)
+            .lean();
+
+        const unassignedComplaints = unassignedDocs.map(c => ({
+            id: c._id,
+            title: c.title,
+            department: c.departmentId?.name || "Unrouted",
+            departmentCode: c.departmentId?.code || "GENERAL",
+            priority: c.priority || "Normal",
+            doorNumber: c.doorNumber || c.studentId?.doorNumber || "—",
+            studentName: c.studentId?.name || "Resident",
+            lifecycleState: c.lifecycleState,
+            createdAt: c.createdAt
+        }));
+
+        // 3. Unacknowledged Assignments
+        const unackedDocs = await Complaint.find({
+            assignedTo: { $ne: null },
+            acceptedAt: null,
+            lifecycleState: "ASSIGNED",
+            status: { $in: ["Pending", "In Progress"] }
+        })
+            .populate("departmentId", "name code")
+            .populate("assignedTo", "name email staffRole")
+            .sort({ ackDeadline: 1 })
+            .limit(50)
+            .lean();
+
+        const unacknowledgedAssignments = unackedDocs.map(c => ({
+            id: c._id,
+            title: c.title,
+            department: c.departmentId?.name || "General",
+            assignedTo: c.assignedTo ? { id: c.assignedTo._id, name: c.assignedTo.name, email: c.assignedTo.email } : null,
+            assignedAt: c.assignedAt,
+            ackDeadline: c.ackDeadline,
+            ackOverdue: Boolean(c.ackOverdue || (c.ackDeadline && now > new Date(c.ackDeadline))),
+            priority: c.priority || "Normal"
+        }));
+
+        // 4. Overdue Complaints
+        const overdueDocs = await Complaint.find({
+            status: { $in: ["Pending", "In Progress", "Reopened"] },
+            $or: [
+                { slaBreached: true },
+                { ackOverdue: true },
+                { slaDueAt: { $lt: now } }
+            ]
+        })
+            .populate("departmentId", "name code")
+            .populate("assignedTo", "name staffRole")
+            .sort({ slaDueAt: 1 })
+            .limit(50)
+            .lean();
+
+        const overdueComplaints = overdueDocs.map(c => ({
+            id: c._id,
+            title: c.title,
+            department: c.departmentId?.name || "General",
+            assignedTo: c.assignedTo?.name || "Unassigned",
+            priority: c.priority || "Normal",
+            createdAt: c.createdAt,
+            slaDueAt: c.slaDueAt,
+            escalationLevel: c.escalationLevel || 0
+        }));
+
+        // 5. Reassignments metrics
+        const reassignmentsAggregation = await Complaint.aggregate([
+            { $unwind: "$reassignmentHistory" },
+            { $sort: { "reassignmentHistory.timestamp": -1 } },
+            { $limit: 30 },
+            {
+                $lookup: {
+                    from: "users",
+                    localField: "reassignmentHistory.previousStaff",
+                    foreignField: "_id",
+                    as: "prevStaff"
+                }
+            },
+            {
+                $lookup: {
+                    from: "users",
+                    localField: "reassignmentHistory.newStaff",
+                    foreignField: "_id",
+                    as: "nextStaff"
+                }
+            },
+            {
+                $project: {
+                    complaintId: "$_id",
+                    title: "$title",
+                    previousStaff: { $arrayElemAt: ["$prevStaff.name", 0] },
+                    newStaff: { $arrayElemAt: ["$nextStaff.name", 0] },
+                    reason: "$reassignmentHistory.reason",
+                    reassignedByRole: "$reassignmentHistory.reassignedByRole",
+                    timestamp: "$reassignmentHistory.timestamp"
+                }
+            }
+        ]);
+
+        const totalReassignmentsCount = await Complaint.aggregate([
+            { $unwind: "$reassignmentHistory" },
+            { $count: "total" }
+        ]);
+
+        // 6. Department Workload Breakdown
+        const allDepts = await Department.find({ isActive: true }).lean();
+        const departmentWorkload = [];
+
+        for (const dept of allDepts) {
+            const totalStaffInDept = staffList.filter(s =>
+                String(s.departmentId?._id) === String(dept._id) || (s.authorizedDepartments || []).map(String).includes(String(dept._id))
+            );
+            const availableStaffInDept = totalStaffInDept.filter(s =>
+                s.isAvailable !== false && (!s.availabilityStatus || s.availabilityStatus === "AVAILABLE")
+            );
+
+            const openComplaintsCount = await Complaint.countDocuments({
+                departmentId: dept._id,
+                status: { $in: ["Pending", "In Progress", "Reopened"] },
+                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
+            });
+
+            const unassignedCount = await Complaint.countDocuments({
+                departmentId: dept._id,
+                assignedTo: null,
+                status: { $in: ["Pending", "In Progress"] }
+            });
+
+            const resolvedCount = await Complaint.countDocuments({
+                departmentId: dept._id,
+                status: "Resolved"
+            });
+
+            departmentWorkload.push({
+                departmentId: dept._id,
+                name: dept.name,
+                code: dept.code,
+                strategy: dept.workloadPolicy?.balancingStrategy || "LOWEST_WORKLOAD",
+                maxActiveJobsPerEmployee: dept.workloadPolicy?.maxActiveJobsPerEmployee || 10,
+                totalStaff: totalStaffInDept.length,
+                availableStaff: availableStaffInDept.length,
+                openComplaints: openComplaintsCount,
+                unassignedComplaints: unassignedCount,
+                resolvedComplaints: resolvedCount
+            });
+        }
+
+        // 7. Reopened Complaints
+        const reopenedDocs = await Complaint.find({
+            status: "Reopened"
+        })
+            .populate("studentId", "name doorNumber")
+            .populate("departmentId", "name")
+            .populate("assignedTo", "name staffRole")
+            .sort({ updatedAt: -1 })
+            .limit(30)
+            .lean();
+
+        const reopenedComplaints = reopenedDocs.map(c => ({
+            id: c._id,
+            title: c.title,
+            department: c.departmentId?.name || "General",
+            assignedTo: c.assignedTo?.name || "Unassigned",
+            studentName: c.studentId?.name || "Resident",
+            feedbackReason: c.feedback?.text || "Marked not resolved by student",
+            reopenedAt: c.feedback?.submittedAt || c.updatedAt
+        }));
+
+        // 8. Overall Summary & Averages
+        const totalOpenComplaints = await Complaint.countDocuments({
+            status: { $in: ["Pending", "In Progress", "Reopened"] },
+            isArchived: { $ne: true }
+        });
+
+        const ackAgg = await Complaint.aggregate([
+            { $match: { assignedAt: { $ne: null }, acceptedAt: { $ne: null } } },
+            {
+                $project: {
+                    ackMinutes: {
+                        $divide: [{ $subtract: ["$acceptedAt", "$assignedAt"] }, 1000 * 60]
+                    }
+                }
+            },
+            { $group: { _id: null, avgAck: { $avg: "$ackMinutes" } } }
+        ]);
+        const avgAcknowledgementMinutes = ackAgg[0]?.avgAck ? Math.round(ackAgg[0].avgAck * 10) / 10 : 0;
+
+        const resAgg = await Complaint.aggregate([
+            { $match: { assignedAt: { $ne: null }, resolvedAt: { $ne: null } } },
+            {
+                $project: {
+                    resHours: {
+                        $divide: [{ $subtract: ["$resolvedAt", "$assignedAt"] }, 1000 * 60 * 60]
+                    }
+                }
+            },
+            { $group: { _id: null, avgRes: { $avg: "$resHours" } } }
+        ]);
+        const avgResolutionHours = resAgg[0]?.avgRes ? Math.round(resAgg[0].avgRes * 10) / 10 : 0;
+
+        res.json({
+            success: true,
+            timestamp: now,
+            summary: {
+                totalStaff: staffList.length,
+                availableStaff: employeesByAvailability.available.length,
+                busyStaff: employeesByAvailability.busy.length,
+                offDutyStaff: employeesByAvailability.offDuty.length,
+                onLeaveStaff: employeesByAvailability.onLeave.length,
+                totalOpenComplaints,
+                unassignedComplaints: unassignedComplaints.length,
+                unacknowledgedComplaints: unacknowledgedAssignments.length,
+                overdueComplaints: overdueComplaints.length,
+                reopenedComplaints: reopenedComplaints.length,
+                totalReassignments: totalReassignmentsCount[0]?.total || 0,
+                avgAcknowledgementMinutes,
+                avgResolutionHours
+            },
+            activeWorkloadPerEmployee,
+            employeesByAvailability,
+            unassignedComplaints,
+            unacknowledgedAssignments,
+            overdueComplaints,
+            reassignments: {
+                totalCount: totalReassignmentsCount[0]?.total || 0,
+                recent: reassignmentsAggregation
+            },
+            departmentWorkload,
+            reopenedComplaints
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to generate operational dashboard", error: err.message });
     }
 };
 

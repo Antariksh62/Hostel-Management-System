@@ -75,8 +75,9 @@ const IncidentSchema = new mongoose.Schema({
 
 // Indexes for fast lookup by service, status, and creation time
 IncidentSchema.index({ serviceType: 1, status: 1 });
-IncidentSchema.index({ isResolved: 1, timestamp: -1 });
 IncidentSchema.index({ status: 1, createdAt: -1 });
+IncidentSchema.index({ affectedRooms: 1, status: 1 });
+IncidentSchema.index({ linkedComplaints: 1 });
 IncidentSchema.index({ createdAt: -1 });
 
 module.exports = mongoose.model("Incident", IncidentSchema);

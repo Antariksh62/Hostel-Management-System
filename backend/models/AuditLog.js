@@ -3,8 +3,7 @@ const mongoose = require("mongoose");
 const AuditLogSchema = new mongoose.Schema({
     action: {
         type: String,
-        required: true,
-        index: true
+        required: true
     },
     performedBy: {
         id: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
@@ -27,10 +26,36 @@ const AuditLogSchema = new mongoose.Schema({
     },
     timestamp: {
         type: Date,
-        default: Date.now,
-        index: true
+        default: Date.now
     }
 }, { timestamps: false });
+
+const SENSITIVE_KEYS = ["password", "otp", "token", "jwt", "secret", "hash", "accesstoken", "refreshtoken"];
+
+function scrubSecrets(obj) {
+    if (!obj || typeof obj !== "object") return;
+    for (const key of Object.keys(obj)) {
+        if (SENSITIVE_KEYS.some(s => key.toLowerCase().includes(s))) {
+            delete obj[key];
+        } else if (typeof obj[key] === "object" && obj[key] !== null) {
+            scrubSecrets(obj[key]);
+        }
+    }
+}
+
+// Automatic credential stripping before persistence (defense-in-depth)
+AuditLogSchema.pre("save", function (next) {
+    if (this.details && typeof this.details === "object") {
+        try {
+            const copy = JSON.parse(JSON.stringify(this.details));
+            scrubSecrets(copy);
+            this.details = copy;
+        } catch (_) {}
+    }
+    if (typeof next === "function") {
+        return next();
+    }
+});
 
 AuditLogSchema.index({ action: 1, timestamp: -1 });
 AuditLogSchema.index({ "performedBy.id": 1, timestamp: -1 });

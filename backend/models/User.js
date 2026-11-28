@@ -9,7 +9,6 @@ const UserSchema = new mongoose.Schema({
     password: { type: String },
     role: {
         type: String,
-        enum: ["STUDENT", "WARDEN", "STAFF", "HEADWARDEN", "INCHARGE", "WIFI_INCHARGE", "MAIN_ADMIN"],
         required: true
     },
     preferredLanguage: {
@@ -24,6 +23,29 @@ const UserSchema = new mongoose.Schema({
     isAvailable: {
         type: Boolean,
         default: true
+    },
+    availabilityStatus: {
+        type: String,
+        enum: ["AVAILABLE", "BUSY", "OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"],
+        default: "AVAILABLE"
+    },
+    shift: {
+        type: String,
+        enum: ["MORNING", "EVENING", "NIGHT", "GENERAL", "ON_CALL"],
+        default: "GENERAL"
+    },
+    maxConcurrentJobs: {
+        type: Number,
+        default: null
+    },
+    availabilityUpdatedAt: {
+        type: Date,
+        default: Date.now
+    },
+    availabilityUpdatedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null
     },
     availabilityReason: {
         type: String,
@@ -50,11 +72,28 @@ const UserSchema = new mongoose.Schema({
     exportPermissions: {
         type: Boolean,
         default: false
+    },
+    grantedPermissions: [{
+        type: String,
+        uppercase: true,
+        trim: true
+    }],
+    revokedPermissions: [{
+        type: String,
+        uppercase: true,
+        trim: true
+    }],
+    refreshTokenHash: {
+        type: String,
+        default: null
     }
 }, options);
 
 UserSchema.index({ role: 1 });
 UserSchema.index({ role: 1, doorNumber: 1 });
+UserSchema.index({ role: 1, departmentId: 1, isActive: 1 });
+UserSchema.index({ departmentId: 1, isActive: 1 });
+UserSchema.index({ authorizedDepartments: 1 });
 
 const User = mongoose.model("User", UserSchema);
 
@@ -69,7 +108,7 @@ const RoomHistoryEntrySchema = new mongoose.Schema({
 }, { _id: false });
 
 const StudentSchema = new mongoose.Schema({
-    prn: { type: String, required: true, unique: true },
+    prn: { type: String, required: false, trim: true, sparse: true },
     fullName: { type: String },           // Set during profile completion
     rollNumber: { type: String },
     classDiv: { type: String },           // e.g. "SY-1" or "FY-3"
@@ -83,6 +122,17 @@ const StudentSchema = new mongoose.Schema({
     mobileNumber: { type: String, default: null }, // Student registered contact number
     isVerified: { type: Boolean, default: false },
     profileComplete: { type: Boolean, default: false },
+
+    // Institutional Affiliation & Hostel Residency Attributes (Independent Dimensions)
+    institution: { type: String, default: "PICT", trim: true },
+    isHostelResident: { type: Boolean, default: true },
+    hostelAdmissionStatus: {
+        type: String,
+        enum: ["ACTIVE", "PENDING_APPROVAL", "EXPIRED", "CHECKED_OUT", "REVOKED", "NOT_ADMITTED"],
+        default: "ACTIVE"
+    },
+    admissionDate: { type: Date, default: null },
+    departureDate: { type: Date, default: null },
 
     // Admin-managed Parent / Guardian Contact
     guardianName: { type: String, default: "" },
@@ -142,4 +192,13 @@ const MainAdmin = User.discriminator("MAIN_ADMIN", new mongoose.Schema({
     officeLocation: { type: String, default: "Central Administration" }
 }));
 
-module.exports = { User, Student, Warden, HeadWarden, Incharge, WifiIncharge, Staff, MainAdmin };
+function getOrRegisterRoleModel(role) {
+    if (!role) return User;
+    const cleanRole = String(role).toUpperCase().trim();
+    if (User.discriminators && User.discriminators[cleanRole]) {
+        return User.discriminators[cleanRole];
+    }
+    return User.discriminator(cleanRole, new mongoose.Schema({}));
+}
+
+module.exports = { User, Student, Warden, HeadWarden, Incharge, WifiIncharge, Staff, MainAdmin, getOrRegisterRoleModel };

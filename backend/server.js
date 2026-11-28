@@ -1,10 +1,15 @@
-require("dotenv").config();
+const path = require("path");
+require("dotenv").config({ path: path.resolve(__dirname, ".env") });
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
 const helmet = require("helmet");
 const logger = require("./utils/logger");
+const { validateEnvironment } = require("./config/envValidator");
+
+// Validate environment variables on startup without leaking secrets
+validateEnvironment();
 
 const app = express();
 
@@ -28,7 +33,8 @@ app.use(cors({
         return callback(new Error("CORS policy violation: Origin not allowed"));
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "X-Request-Id"],
+    exposedHeaders: ["X-Request-Id", "X-Total-Count"],
     credentials: true
 }));
 
@@ -36,41 +42,89 @@ app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 app.use(cookieParser());
 
-// ─── Health Check Endpoints ──────────────────────────────────────────────────
-const healthHandler = (_req, res) => {
+// ─── Request Correlation & Structured Access Logging ──────────────────────────
+const crypto = require("crypto");
+app.use((req, res, next) => {
+    const requestId = req.headers["x-request-id"] || crypto.randomUUID();
+    req.id = requestId;
+    res.setHeader("X-Request-Id", requestId);
+
+    const startTime = Date.now();
+    res.on("finish", () => {
+        const durationMs = Date.now() - startTime;
+        const isHealth = req.originalUrl === "/health" || req.originalUrl === "/api/health";
+        if (!isHealth) {
+            logger.info(`${req.method} ${req.originalUrl || req.url} ${res.statusCode} ${durationMs}ms`, {
+                requestId,
+                method: req.method,
+                url: req.originalUrl || req.url,
+                statusCode: res.statusCode,
+                durationMs,
+                ip: req.ip || req.connection?.remoteAddress
+            });
+        }
+    });
+    next();
+});
+
+// ─── Health Check Endpoints (Enriched Observability) ──────────────────────────
+const { getSocketDiagnostics } = require("./socket");
+const RoomOccupancy = require("./models/RoomOccupancy");
+
+const healthHandler = async (_req, res) => {
     const isDbConnected = mongoose.connection.readyState === 1;
-    const status = isDbConnected ? 200 : 503;
+    const socketDiag = await getSocketDiagnostics().catch(() => ({ initialized: false, connectedClients: 0 }));
+
+    let roomCount = 0;
+    let inventoryVerified = false;
+    if (isDbConnected) {
+        try {
+            roomCount = await RoomOccupancy.countDocuments();
+            inventoryVerified = (roomCount === 77);
+        } catch (_) { }
+    }
+
+    const isDegraded = !isDbConnected || !socketDiag.initialized || (isDbConnected && !inventoryVerified);
+    const status = isDegraded ? 503 : 200;
+
     res.status(status).json({
-        status: isDbConnected ? "ok" : "degraded",
+        status: isDegraded ? "degraded" : "ok",
         uptimeSeconds: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
         database: {
             connected: isDbConnected,
-            state: ["disconnected", "connected", "connecting", "disconnecting"][mongoose.connection.readyState] || "unknown"
+            state: ["disconnected", "connected", "connecting", "disconnecting"][mongoose.connection.readyState] || "unknown",
+            host: mongoose.connection.host || "127.0.0.1",
+            poolSize: mongoose.connection.client?.s?.options?.maxPoolSize || 50
+        },
+        socket: socketDiag,
+        inventory: {
+            totalRooms: roomCount,
+            verified77Rooms: inventoryVerified
         },
         memory: {
             rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
-            heapUsedMb: Math.round(process.memoryUsage().heapUsed / (1024 * 1024))
+            heapUsedMb: Math.round(process.memoryUsage().heapUsed / (1024 * 1024)),
+            heapTotalMb: Math.round(process.memoryUsage().heapTotal / (1024 * 1024))
+        },
+        system: {
+            nodeVersion: process.version,
+            pid: process.pid,
+            environment: process.env.NODE_ENV || "development"
         }
     });
 };
 app.get("/health", healthHandler);
 app.get("/api/health", healthHandler);
 
-// Request logging
-app.use((req, _res, next) => {
-    logger.info(`${req.method} ${req.url}`);
-    next();
-});
-
 // ─── Routes ───────────────────────────────────────────────────────────────────
 const authRoutes = require("./routes/authRoutes");
 const complaintRoutes = require("./routes/complaintRoutes");
 const userRoutes = require("./routes/userRoutes");
-const roomRoutes     = require("./routes/roomRoutes");
+const roomRoutes = require("./routes/roomRoutes");
 const inchargeRoutes = require("./routes/inchargeRoutes");
 const incidentRoutes = require("./routes/incidentRoutes");
-const serviceRoutes  = require("./routes/serviceRoutes");
+const serviceRoutes = require("./routes/serviceRoutes");
 const residentRoutes = require("./routes/residentRoutes");
 const staffAnalyticsRoutes = require("./routes/staffAnalyticsRoutes");
 const admissionRoutes = require("./routes/admissionRoutes");
@@ -83,10 +137,10 @@ const departmentStaffRoutes = require("./routes/departmentStaffRoutes");
 app.use("/api/auth", authRoutes);
 app.use("/api/complaints", complaintRoutes);
 app.use("/api/users", userRoutes);
-app.use("/api/rooms",    roomRoutes);
+app.use("/api/rooms", roomRoutes);
 app.use("/api/incharge", inchargeRoutes);
 app.use("/api/incidents", incidentRoutes);
-app.use("/api/services",  serviceRoutes);
+app.use("/api/services", serviceRoutes);
 app.use("/api/residents", residentRoutes);
 app.use("/api/staff-analytics", staffAnalyticsRoutes);
 app.use("/api/admissions", admissionRoutes);
@@ -101,23 +155,39 @@ app.use("/api/department-staff", departmentStaffRoutes);
 const protectedMedia = require("./middleware/protectedMedia");
 app.use("/uploads", protectedMedia);
 
-// ─── Global error handler for Multer / validation errors ──────────────────────
-app.use((err, _req, res, _next) => {
+// ─── Global Error Handler with Request Correlation & Upload Diagnostics ──────
+app.use((err, req, res, _next) => {
+    const reqId = req.id || "N/A";
     if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(400).json({ message: "File too large. Maximum size is 20 MB." });
+        logger.warn(`[UploadDiagnostics] LIMIT_FILE_SIZE exceeded (reqId=${reqId})`);
+        return res.status(400).json({ message: "File too large. Maximum size is 10 MB for images and 50 MB for videos." });
     }
     if (err.code === "LIMIT_FILE_COUNT") {
+        logger.warn(`[UploadDiagnostics] LIMIT_FILE_COUNT exceeded (reqId=${reqId})`);
         return res.status(400).json({ message: "Too many files. Maximum is 5 images + 1 video." });
     }
+    if (err.code === "ENOSPC") {
+        logger.error(`[StorageDiagnostics] Storage full (ENOSPC) (reqId=${reqId})`);
+        return res.status(507).json({ message: "Storage full. Unable to process media upload." });
+    }
+    if (err.code === "EACCES" || err.code === "EROFS") {
+        logger.error(`[StorageDiagnostics] Storage write permission error (${err.code}) (reqId=${reqId})`);
+        return res.status(500).json({ message: "Storage write permission error. Unable to save media." });
+    }
     if (err.message?.includes("File type not allowed")) {
+        logger.warn(`[UploadDiagnostics] File type not allowed: ${err.message} (reqId=${reqId})`);
         return res.status(400).json({ message: err.message });
     }
-    logger.error("Unhandled error:", err);
+    logger.error(`Unhandled error on ${req.method} ${req.originalUrl || req.url} (reqId=${reqId}):`, {
+        message: err.message,
+        stack: err.stack,
+        requestId: reqId
+    });
     res.status(500).json({ message: "Internal server error" });
 });
 
 const http = require("http");
-const { initSocket } = require("./socket");
+const { initSocket, getIO } = require("./socket");
 
 const server = http.createServer(app);
 initSocket(server);
@@ -127,6 +197,17 @@ const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/hostelDB";
 const { cleanupOldComplaints } = require("./controllers/complaintController");
 const { syncRoomOccupancy } = require("./services/roomOccupancyService");
 const { backfillExistingStudents } = require("./services/admissionService");
+
+// Database connection lifecycle logging
+mongoose.connection.on("disconnected", () => {
+    logger.warn("[Database] MongoDB connection disconnected. Driver attempting reconnection...");
+});
+mongoose.connection.on("reconnected", () => {
+    logger.info("[Database] MongoDB connection reconnected successfully.");
+});
+mongoose.connection.on("error", (err) => {
+    logger.error("[Database] MongoDB connection error:", { error: err.message });
+});
 
 mongoose.connect(MONGO_URI, {
     maxPoolSize: 50,
@@ -150,10 +231,61 @@ mongoose.connect(MONGO_URI, {
         // Autonomous Escalation Engine (Runs every 5 mins)
         const { evaluateEscalations } = require("./services/escalationService");
         evaluateEscalations().catch(err => logger.error("initial escalation check error:", err));
-        setInterval(() => evaluateEscalations().catch(() => {}), 5 * 60 * 1000);
+        setInterval(() => evaluateEscalations().catch(() => { }), 5 * 60 * 1000);
+        // Persistent Socket.IO Outbox Recovery
+        const { recoverPendingOutbox } = require("./socket");
+        recoverPendingOutbox().catch(err => logger.error("recoverPendingOutbox error:", err));
+        // Periodic Orphaned Media Cleanup (Every 6 hours)
+        const { cleanupOrphanedMedia } = require("./services/mediaRetentionService");
+        cleanupOrphanedMedia(60).catch(err => logger.error("cleanupOrphanedMedia error:", err));
+        setInterval(() => cleanupOrphanedMedia(60).catch(() => { }), 6 * 60 * 60 * 1000);
     })
     .catch((err) => logger.error("❌ DB Error:", err));
 
 // ─── Start ────────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => logger.info(`🚀 Server & Socket.IO running on port ${PORT}`));
+
+// ─── Process Lifecycle & Graceful Shutdown ─────────────────────────────────────
+const handleShutdown = async (signal) => {
+    logger.info(`Received ${signal}. Starting graceful shutdown...`);
+    try {
+        server.close(async () => {
+            logger.info("HTTP server closed to new connections.");
+            try {
+                const io = getIO();
+                if (io) {
+                    io.close();
+                    logger.info("WebSocket engine cleanly closed.");
+                }
+                await mongoose.connection.close(false);
+                logger.info("MongoDB connection closed.");
+                process.exit(0);
+            } catch (dbErr) {
+                logger.error("Error during graceful resource closure:", dbErr);
+                process.exit(1);
+            }
+        });
+
+        // Force shutdown after 10 seconds if connections refuse to close
+        setTimeout(() => {
+            logger.error("Graceful shutdown timeout exceeded. Forcing exit.");
+            process.exit(1);
+        }, 10000).unref();
+    } catch (err) {
+        logger.error("Error during graceful shutdown:", err);
+        process.exit(1);
+    }
+};
+
+process.on("SIGTERM", () => handleShutdown("SIGTERM"));
+process.on("SIGINT", () => handleShutdown("SIGINT"));
+
+process.on("unhandledRejection", (reason, promise) => {
+    logger.error("Unhandled Promise Rejection at:", promise, "reason:", reason);
+});
+
+process.on("uncaughtException", (err) => {
+    logger.error("Uncaught Exception thrown:", err);
+});
+
