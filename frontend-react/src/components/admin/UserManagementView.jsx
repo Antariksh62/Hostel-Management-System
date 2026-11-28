@@ -267,7 +267,7 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
                 <thead className="bg-muted/40 text-muted-foreground uppercase tracking-wider font-semibold border-b border-border">
                   <tr>
                     <th className="p-3">User Member</th>
-                    <th className="p-3">Identifier / ID</th>
+                    <th className="p-3">Designation / PRN</th>
                     <th className="p-3">User Type</th>
                     <th className="p-3">Department</th>
                     <th className="p-3">Contact Phone</th>
@@ -314,7 +314,7 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
                             </div>
                           </div>
                         </td>
-                        <td className="p-3 font-mono text-[11px] text-muted-foreground">
+                        <td className="p-3 text-[11px] text-muted-foreground font-medium">
                           {u.identifier}
                         </td>
                         <td className="p-3">

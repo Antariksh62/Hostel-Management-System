@@ -111,8 +111,8 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1.5 flex-1 min-w-[280px]">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 font-bold">
-                    #{complaint?._id ? complaint._id.toString().slice(-6).toUpperCase() : "..."}
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 font-semibold">
+                    Room {complaint?.doorNumber || student?.doorNumber || "General"}
                   </span>
                   <Badge variant={complaint?.status === "Resolved" ? "success" : complaint?.status === "In Progress" ? "warning" : "default"}>
                     {complaint?.status || "Pending"}
@@ -133,7 +133,7 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
                   {isLoading ? "Loading complaint..." : complaint?.title || "Complaint Detail"}
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-500">
-                  Room {complaint?.doorNumber || student?.doorNumber || "General"} · Category: <strong>{complaint?.category || "General"}</strong> · Submitted {createdAtDate ? createdAtDate.toLocaleString() : "—"}
+                  Category: <strong>{complaint?.category || "General"}</strong> · Priority: <strong>{complaint?.priority || "Medium"}</strong> · Submitted {createdAtDate ? createdAtDate.toLocaleString() : "—"}
                 </DialogDescription>
               </div>
 
@@ -362,6 +362,12 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
                         )}
                       </div>
                     )}
+
+                    {/* Forensic Record Identification */}
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span>Internal Record ID: <span className="font-mono text-slate-600 dark:text-slate-300 select-all">{complaint._id}</span></span>
+                      <span>Department: <strong className="text-slate-600 dark:text-slate-300">{complaint.category || "General"}</strong></span>
+                    </div>
                   </div>
                 )}
 

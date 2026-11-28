@@ -29,7 +29,6 @@ export function ComplaintHeader({
         {complaint.overdue && complaint.status !== "Resolved" && complaint.status !== "resolved" ? (
           <OverdueBadge />
         ) : null}
-        {displayId && <span className="text-xs text-muted-foreground tabular-nums">{displayId}</span>}
       </div>
       {heading ?? <h2 className="text-lg leading-6 font-semibold tracking-tight text-balance">{localizedTitle}</h2>}
     </div>

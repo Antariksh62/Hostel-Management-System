@@ -69,7 +69,7 @@ export const MAIN_ADMIN_NAV_ITEMS: NavItem[] = [
   { id: "security", label: "Security Watch", icon: Shield, desc: "Campus patrols & perimeter incidents" },
   { id: "antiragging", label: "Anti-Ragging Vault", icon: Lock, desc: "Confidential cell & hearings" },
   { id: "audit", label: "Audit Logs", icon: FileText, desc: "Administrative & security audit trail" },
-  { id: "wifi", label: "Wi-Fi Portal", icon: Wifi, desc: "Specialist networking dashboard", isExternal: true },
+  { id: "wifi", label: "Wi-Fi Operations", icon: Wifi, desc: "Specialist networking queue & heatmap", isExternal: true },
 ];
 
 export function HostelSidebar({

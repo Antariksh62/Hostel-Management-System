@@ -9,7 +9,7 @@ export function SignalStrip() {
   const { narrow, openDrawer, openDrilldownList } = useInvestigation();
   const { data, isLoading } = useSignals();
 
-  if (isLoading || !data) {
+  if (isLoading) {
     return (
       <section className="scroll-mt-32 animate-pulse opacity-50">
         <div className="h-12 w-1/3 bg-card rounded-md mb-8"></div>
@@ -21,6 +21,8 @@ export function SignalStrip() {
       </section>
     );
   }
+
+  if (!data || !data.SIGNALS) return null;
 
   const { SIGNALS } = data;
 

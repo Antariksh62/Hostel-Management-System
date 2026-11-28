@@ -134,6 +134,7 @@ export default function MainAdminDashboard() {
   const paramTab = searchParams.get("tab") || "overview";
   const [activeTab, setActiveTab] = useState(paramTab);
   const [selectedCategoryKey, setSelectedCategoryKey] = useState(null);
+  const [showSpatialHeatmap, setShowSpatialHeatmap] = useState(false);
 
   useEffect(() => {
     if (paramTab && paramTab !== activeTab) {
@@ -743,14 +744,6 @@ export default function MainAdminDashboard() {
                         </div>
                       </div>
                     </div>
-
-                    {/* Real-time Operational KPI Strip */}
-                    <SignalStrip />
-
-                    {/* Complaint & Staff Ownership Band */}
-                    <div className="space-y-12">
-                      <OwnershipBand />
-                    </div>
                   </>
                 )}
               </div>
@@ -760,26 +753,41 @@ export default function MainAdminDashboard() {
                 TAB 2: COMPLAINTS & LIVE FEED
                ═══════════════════════════════════════════════════════════════ */}
             {(activeTab === "monitoring" || activeTab === "complaints") && (
-              <div className="space-y-8">
-                <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
                   <div className="flex items-center gap-2">
                     <ClipboardList className="size-5 text-primary" />
-                    <span className="text-sm font-semibold">Authoritative 77-Room Spatial Heatmap & Complaint Intelligence</span>
+                    <div>
+                      <span className="text-sm font-semibold text-foreground">Complaints Feed & Live Activity</span>
+                      <p className="text-xs text-muted-foreground">Comprehensive real-time complaint tracking across all operational departments.</p>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab("overview")}
-                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                  >
-                    ← Return to Overview
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowSpatialHeatmap(!showSpatialHeatmap)}
+                      className="text-xs h-8 rounded-xl cursor-pointer"
+                    >
+                      <Layers className="size-3.5 mr-1.5" />
+                      {showSpatialHeatmap ? "Hide Spatial Heatmap" : "View 77-Room Spatial Heatmap"}
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
                 </div>
 
-                {/* Spatial Heatmap across 77 rooms */}
-                <HeatmapBand />
-
-                {/* Complaint analytics & repeat issues */}
-                <ComplaintsBand />
+                {/* Collapsible Spatial Heatmap across 77 rooms */}
+                {showSpatialHeatmap && (
+                  <div className="transition-all animate-in fade-in duration-200">
+                    <HeatmapBand />
+                  </div>
+                )}
 
                 {/* Live Complaints Feed Table & Controls */}
                 <div className="rounded-2xl border border-border bg-card p-6 shadow-soft space-y-4">
@@ -1080,7 +1088,11 @@ export default function MainAdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border">
-                        {categoryData.map((cat) => (
+                        {categoryData.filter(cat => {
+                          const name = (cat.name || "").toUpperCase();
+                          const code = (cat.code || "").toUpperCase();
+                          return !name.includes("QA") && !code.includes("QA");
+                        }).map((cat) => (
                           <tr key={cat._id} className="hover:bg-muted/40">
                             <td className="p-3 font-semibold text-foreground">{cat.name}</td>
                             <td className="p-3 font-mono text-[11px] text-muted-foreground">{cat.code}</td>
@@ -1127,16 +1139,16 @@ export default function MainAdminDashboard() {
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {instanceData.map((inst) => (
+                    {instanceData.filter(inst => {
+                      const name = (inst.name || "").toUpperCase();
+                      return !name.includes("QA") && !name.includes("SPECIALIZED") && !name.includes("HVAC CELL");
+                    }).map((inst) => (
                       <div key={inst._id} className="p-4 rounded-2xl border border-border bg-card space-y-2 shadow-soft">
                         <div className="flex items-center justify-between">
                           <span className="font-bold text-sm text-foreground">{inst.name}</span>
                           <Badge variant="outline" className="text-[10px]">{inst.templateId}</Badge>
                         </div>
-                        <div className="text-xs text-muted-foreground font-mono">ID: {inst.instanceId}</div>
-                        <div className="text-xs text-muted-foreground">
-                          Department: <strong className="text-foreground">{inst.departmentId?.name || "General"}</strong>
-                        </div>
+                        <div className="text-xs text-muted-foreground">Department: <strong className="text-foreground">{inst.departmentId?.name || "General"}</strong></div>
                         <div className="flex flex-wrap gap-1 pt-1">
                           {(inst.activeModules || []).map((m) => (
                             <span key={m} className="px-2 py-0.5 rounded-md bg-muted text-[10px] font-medium text-muted-foreground">
@@ -1314,7 +1326,7 @@ export default function MainAdminDashboard() {
                       >
                         <div className="flex items-center justify-between">
                           <div className="font-bold text-foreground flex items-center gap-2">
-                            <span className="font-mono text-red-600 group-hover:underline">{arc.caseNumber}</span>
+                            <span className="font-mono text-red-600 group-hover:underline">{arc.referenceId || arc.caseNumber}</span>
                             <span>{arc.title}</span>
                           </div>
                           <div className="flex items-center gap-2">

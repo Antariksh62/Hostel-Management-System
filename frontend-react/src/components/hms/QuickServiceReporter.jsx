@@ -122,13 +122,13 @@ export default function QuickServiceReporter({ onComplaintSubmitted }) {
       });
       const created = res.data?.complaint || res.data;
 
-      const ticketRef = created?.complaintId || created?._id?.slice(-6) || "registered";
+      const roomNum = user?.doorNumber ? ` for Room ${user.doorNumber}` : "";
       if (res.data?.isDuplicate) {
-        toast.info(res.data?.message || `Existing report retrieved (#${ticketRef}).`);
+        toast.info(res.data?.message || `Existing report active${roomNum}.`);
       } else if (parentComplaintId) {
-        toast.success(`Associated report with active room issue! Ticket #${ticketRef}`);
+        toast.success(`Associated report with active room issue${roomNum}.`);
       } else {
-        toast.success(`${service.label} report submitted! Ticket #${ticketRef}`);
+        toast.success(`${service.label} request successfully submitted${roomNum}.`);
       }
       setDuplicateWarning(null);
 
@@ -223,7 +223,7 @@ export default function QuickServiceReporter({ onComplaintSubmitted }) {
             <div className="space-y-3 py-2 text-sm">
               <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 space-y-1.5 text-xs text-foreground">
                 <p className="font-semibold text-amber-600 dark:text-amber-400">
-                  Existing Ticket #{duplicateWarning.existing.complaintId || duplicateWarning.existing.id?.slice(-6) || duplicateWarning.existing._id?.slice(-6)}
+                  Active Ticket: {duplicateWarning.existing.title || duplicateWarning.existing.category || 'Maintenance Issue'} — Room {duplicateWarning.existing.doorNumber || 'Your Room'}
                 </p>
                 <div className="grid grid-cols-2 gap-1 text-muted-foreground">
                   <div>Status: <span className="font-medium text-foreground">{duplicateWarning.existing.status}</span></div>

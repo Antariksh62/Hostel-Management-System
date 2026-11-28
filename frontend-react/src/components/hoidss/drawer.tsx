@@ -192,10 +192,11 @@ export function DrilldownListSheet() {
                   onClick={() => {
                     openDrawer({
                       kind: "Complaint",
-                      title: `Complaint #${String(c.id).slice(-6)} · ${c.category}`,
+                      title: `${c.category} Issue — Room ${c.room}`,
                       subtitle: `${c.studentName} (PRN: ${c.prn || c.rollNumber}) · Room ${c.room}`,
                       health: c.hoursElapsed > 48 ? "crit" : c.status === "Resolved" ? "ok" : "warn",
                       facts: [
+                        { label: "Internal Record ID", value: String(c.id) },
                         { label: "Student Name", value: c.studentName },
                         { label: "Student PRN", value: c.prn || c.rollNumber },
                         { label: "Room Number", value: `Room ${c.room}` },

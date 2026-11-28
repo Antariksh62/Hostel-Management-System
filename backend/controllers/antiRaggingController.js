@@ -1,6 +1,44 @@
 const AntiRaggingCase = require("../models/AntiRaggingCase");
+const SystemCounter = require("../models/SystemCounter");
 const AuditLog = require("../models/AuditLog");
 const { broadcastNotification } = require("../services/notificationService");
+
+// Helper to atomically generate sequential professional reference IDs: AR-YYYY-XXX
+const generateNextReferenceId = async (year) => {
+    const yr = year || new Date().getFullYear();
+    const key = `anti_ragging_${yr}`;
+
+    // Ensure atomic counter document exists and is seeded with at least the current max sequence
+    let counter = await SystemCounter.findOne({ key });
+    if (!counter) {
+        const regex = new RegExp(`^AR-${yr}-(\\d+)$`, "i");
+        const existingCases = await AntiRaggingCase.find({ referenceId: regex }).select("referenceId").lean();
+        let maxSeq = 0;
+        for (const c of existingCases) {
+            if (c.referenceId) {
+                const m = c.referenceId.match(regex);
+                if (m && m[1]) {
+                    const num = parseInt(m[1], 10);
+                    if (!isNaN(num) && num > maxSeq) maxSeq = num;
+                }
+            }
+        }
+        try {
+            await SystemCounter.create({ key, sequence: maxSeq });
+        } catch (_) {
+            // Concurrent creation caught gracefully
+        }
+    }
+
+    // Atomic increment
+    const updated = await SystemCounter.findOneAndUpdate(
+        { key },
+        { $inc: { sequence: 1 } },
+        { returnDocument: 'after', upsert: true }
+    );
+
+    return `AR-${yr}-${String(updated.sequence).padStart(3, "0")}`;
+};
 
 exports.getAllCases = async (req, res) => {
     try {
@@ -84,26 +122,44 @@ exports.createCase = async (req, res) => {
             return res.status(400).json({ message: "Case title and description are required." });
         }
 
-        const caseNumber = `ARC-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
-        const caseRecord = await AntiRaggingCase.create({
-            caseNumber,
-            title: title.trim(),
-            description: description.trim(),
-            incidentDate: incidentDate || new Date(),
-            location: location || "Hostel Campus",
-            victimInfo: victimInfo || { isAnonymous: false },
-            accusedInfo: accusedInfo || [],
-            severity,
-            status: "CONFIDENTIAL_REPORTED",
-            assignedOfficer: assignedOfficer || null
-        });
+        const year = new Date().getFullYear();
+        let attempts = 0;
+        let caseRecord = null;
+        let referenceId = null;
+
+        while (attempts < 3) {
+            attempts++;
+            try {
+                const caseNumber = `ARC-${year}-${Date.now().toString().slice(-4)}${attempts > 1 ? `-${attempts}` : ''}`;
+                referenceId = await generateNextReferenceId(year);
+                caseRecord = await AntiRaggingCase.create({
+                    caseNumber,
+                    referenceId,
+                    title: title.trim(),
+                    description: description.trim(),
+                    incidentDate: incidentDate || new Date(),
+                    location: location || "Hostel Campus",
+                    victimInfo: victimInfo || { isAnonymous: false },
+                    accusedInfo: accusedInfo || [],
+                    severity,
+                    status: "CONFIDENTIAL_REPORTED",
+                    assignedOfficer: assignedOfficer || null
+                });
+                break;
+            } catch (err) {
+                if (err.code === 11000 && attempts < 3) {
+                    continue; // Atomic retry in the rare event of index collision
+                }
+                throw err;
+            }
+        }
 
         // Notify strictly MAIN_ADMIN and specifically cleared Anti-Ragging committee members
         broadcastNotification({
             roles: ["MAIN_ADMIN"],
             permission: "ANTI_RAGGING",
             type: "CONFIDENTIAL_ANTI_RAGGING_ALERT",
-            title: `🔒 Anti-Ragging Case Reported: ${caseNumber}`,
+            title: `🔒 Anti-Ragging Case Reported: ${referenceId}`,
             message: `Confidential incident filed with severity ${severity}. Direct investigation mandated.`,
             link: "/anti-ragging-dashboard"
         }).catch(() => {});
@@ -289,6 +345,7 @@ exports.exportCaseReport = async (req, res) => {
             generatedAt: new Date().toISOString(),
             generatedBy: { name: req.user.name, role: req.user.role, email: req.user.email },
             caseNumber: caseRecord.caseNumber,
+            referenceId: caseRecord.referenceId || caseRecord.caseNumber,
             title: caseRecord.title,
             description: caseRecord.description,
             severity: caseRecord.severity,

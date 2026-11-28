@@ -315,7 +315,7 @@ export default function AuditLogsView({ onTargetClick }) {
                             className="font-semibold text-primary hover:underline text-left cursor-pointer truncate max-w-[180px] block"
                             title={`Click to open ${log.target.model}`}
                           >
-                            {log.target?.identifier || `${log.target?.model} #${String(log.target?.id).slice(-6)}`}
+                            {log.target?.identifier || `${log.target?.model || "Internal"} Record`}
                           </button>
                         ) : (
                           <span className="font-medium text-foreground truncate max-w-[180px] block">
@@ -392,8 +392,8 @@ export default function AuditLogsView({ onTargetClick }) {
                   <DialogTitle className="text-base font-bold text-foreground">
                     Audit Event Dossier
                   </DialogTitle>
-                  <p className="text-[11px] font-mono text-muted-foreground">
-                    Record ID: {selectedLog?._id}
+                  <p className="text-[11px] text-muted-foreground">
+                    {selectedLog?.timestamp ? new Date(selectedLog.timestamp).toLocaleString() : ""} · Security Audit Dossier
                   </p>
                 </div>
               </div>
@@ -458,7 +458,7 @@ export default function AuditLogsView({ onTargetClick }) {
                         {selectedLog.target?.model || "Internal"}
                       </Badge>
                       <span className="text-[10px] text-muted-foreground font-mono">
-                        ID: {selectedLog.target?.id ? String(selectedLog.target.id).slice(-8) : "N/A"}
+                        Target ID: <span className="select-all">{selectedLog.target?.id ? String(selectedLog.target.id) : "N/A"}</span>
                       </span>
                     </div>
                     <p className="text-[10px] text-muted-foreground pt-1 flex items-center gap-1 font-mono">
@@ -532,7 +532,8 @@ export default function AuditLogsView({ onTargetClick }) {
             </div>
           )}
 
-          <div className="pt-3 border-t border-border flex justify-end">
+          <div className="pt-3 border-t border-border flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>Internal Record ID: <span className="font-mono text-foreground select-all">{selectedLog?._id}</span></span>
             <Button variant="outline" onClick={() => setSelectedLog(null)} className="h-8 text-xs rounded-xl">
               Close Dossier
             </Button>

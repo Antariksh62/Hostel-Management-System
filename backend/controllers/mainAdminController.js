@@ -680,8 +680,17 @@ exports.getAllTemplates = async (req, res) => {
 
 exports.getAllInstances = async (req, res) => {
     try {
-        const instances = await DashboardInstance.find().populate("departmentId assignedEmployees", "name email staffRole isActive").sort({ name: 1 });
-        res.json({ success: true, instances });
+        const instances = await DashboardInstance.find()
+            .populate("departmentId assignedEmployees", "name email staffRole isActive isSynthetic code")
+            .sort({ name: 1 });
+        const filtered = instances.filter(inst => {
+            if (!inst) return false;
+            if (inst.departmentId && isSyntheticDeptRecord(inst.departmentId)) return false;
+            const name = (inst.name || "").toUpperCase();
+            if (name.includes("AUTOMATED QA") || name.includes("QA DEPT") || name.startsWith("SPECIALIZED") || name.includes("HVAC CELL")) return false;
+            return true;
+        });
+        res.json({ success: true, instances: filtered });
     } catch (err) {
         res.status(500).json({ message: "Failed to fetch instances", error: err.message });
     }
@@ -1062,10 +1071,16 @@ exports.triggerEscalationCheck = async (req, res) => {
 exports.getAllCategories = async (req, res) => {
     try {
         const categories = await ComplaintCategory.find()
-            .populate("departmentId", "name code template")
+            .populate("departmentId", "name code template isSynthetic isActive")
             .sort({ name: 1 })
             .lean();
-        res.json({ success: true, count: categories.length, categories });
+        const filtered = categories.filter(cat => {
+            if (!cat) return false;
+            if (cat.code === "QA_TESTING" || (cat.name && cat.name.toUpperCase().includes("QA TESTING"))) return false;
+            if (cat.departmentId && isSyntheticDeptRecord(cat.departmentId)) return false;
+            return true;
+        });
+        res.json({ success: true, count: filtered.length, categories: filtered });
     } catch (err) {
         res.status(500).json({ message: "Failed to fetch categories", error: err.message });
     }
@@ -1990,7 +2005,7 @@ exports.getOperationalCategoryDetail = async (req, res) => {
                     })),
                     cases: cases.map(c => ({
                         id: c._id,
-                        caseNumber: c.caseNumber || `#ARC-${c._id.toString().slice(-4).toUpperCase()}`,
+                        caseNumber: c.referenceId || c.caseNumber || "ARC",
                         title: c.title,
                         status: c.status,
                         severity: c.severity,
@@ -2143,13 +2158,22 @@ exports.getAllUsers = async (req, res) => {
             else if ((u.dashboardPermissions || []).includes("ANTI_RAGGING")) userType = "Anti-Ragging Committee";
             else if (u.role === "STAFF" || u.role === "WIFI_INCHARGE") userType = "Maintenance Staff";
 
+            let identifier = "—";
+            if (u.role === "STUDENT") {
+                identifier = u.prn || u.rollNumber || "Student";
+            } else if (u.employeeId && !u.employeeId.startsWith("staff_")) {
+                identifier = u.employeeId;
+            } else {
+                identifier = u.designation || u.staffRole || u.role;
+            }
+
             return {
                 ...u,
                 id: u._id,
                 userType,
                 departmentName: u.departmentId?.name || "None Assigned",
                 departmentCode: u.departmentId?.code || null,
-                identifier: u.employeeId || u.prn || u.rollNumber || "—",
+                identifier,
                 contactNumber: u.phoneNumber || u.mobileNumber || "—"
             };
         });

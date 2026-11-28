@@ -25,6 +25,13 @@ const AntiRaggingCaseSchema = new mongoose.Schema({
         unique: true,
         uppercase: true
     },
+    referenceId: {
+        type: String,
+        unique: true,
+        sparse: true,
+        uppercase: true,
+        trim: true
+    },
     title: {
         type: String,
         required: true,

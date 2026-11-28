@@ -34,7 +34,7 @@ export function ComplaintsBand() {
   const { data, isLoading } = useComplaints();
   const focus = scope.category;
 
-  if (isLoading || !data) {
+  if (isLoading) {
     return (
       <section className="scroll-mt-32 animate-pulse opacity-50">
         <div className="h-12 w-1/3 bg-card rounded-md mb-8"></div>
@@ -42,6 +42,8 @@ export function ComplaintsBand() {
       </section>
     );
   }
+
+  if (!data) return null;
 
   const { CATEGORIES, COMPLAINT_TREND, AGING, REPEAT_STATS, verdict } = data;
 

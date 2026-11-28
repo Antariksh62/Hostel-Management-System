@@ -126,7 +126,7 @@ export default function CategoryDetailView({
   const filteredCases = (data.cases || []).filter(cs => {
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
-    return cs.title?.toLowerCase().includes(q) || cs.caseNumber?.toLowerCase().includes(q) || cs.assignedOfficer?.toLowerCase().includes(q);
+    return cs.title?.toLowerCase().includes(q) || cs.referenceId?.toLowerCase().includes(q) || cs.caseNumber?.toLowerCase().includes(q) || cs.assignedOfficer?.toLowerCase().includes(q);
   });
 
   return (
@@ -332,8 +332,7 @@ export default function CategoryDetailView({
               <table className="w-full text-left text-xs">
                 <thead className="bg-muted/40 text-muted-foreground uppercase tracking-wider font-semibold border-b border-border">
                   <tr>
-                    <th className="p-3">Complaint ID</th>
-                    <th className="p-3">Subject / Title</th>
+                    <th className="p-3">Subject / Issue</th>
                     <th className="p-3">Resident</th>
                     <th className="p-3">Room</th>
                     <th className="p-3">Priority</th>
@@ -346,7 +345,7 @@ export default function CategoryDetailView({
                 <tbody className="divide-y divide-border">
                   {complaints.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="p-8 text-center text-muted-foreground">
+                      <td colSpan={8} className="p-8 text-center text-muted-foreground">
                         No complaints found under {complaintStatusFilter === "all" ? "this department" : `status "${complaintStatusFilter}"`}.
                       </td>
                     </tr>
@@ -357,11 +356,13 @@ export default function CategoryDetailView({
                         onClick={() => onComplaintClick && onComplaintClick(c.id)}
                         className="hover:bg-muted/50 cursor-pointer transition-colors group"
                       >
-                        <td className="p-3 font-mono font-bold text-primary group-hover:underline">
-                          {c.complaintId}
-                        </td>
-                        <td className="p-3 font-semibold text-foreground max-w-xs truncate">
-                          {c.title}
+                        <td className="p-3">
+                          <div className="font-semibold text-foreground group-hover:text-primary transition-colors max-w-xs truncate">
+                            {c.title}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground truncate">
+                            {c.category}
+                          </div>
                         </td>
                         <td className="p-3 text-muted-foreground">
                           <div className="font-medium text-foreground">{c.studentName}</div>
@@ -930,7 +931,7 @@ export default function CategoryDetailView({
                   ) : (
                     filteredCases.map((cs) => (
                       <tr key={cs.id} className="hover:bg-red-500/5 transition-colors">
-                        <td className="p-3 font-mono font-bold text-red-600">{cs.caseNumber}</td>
+                        <td className="p-3 font-mono font-bold text-red-600">{cs.referenceId || cs.caseNumber}</td>
                         <td className="p-3 font-semibold text-foreground">{cs.title}</td>
                         <td className="p-3">
                           <Badge variant="destructive" className="text-[10px]">{cs.severity}</Badge>

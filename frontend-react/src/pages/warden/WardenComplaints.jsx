@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronUp, Droplets, Layers, Loader2, UserPlus, Zap } from "lucide-react";
+import { ChevronDown, ChevronUp, Droplets, Inbox, Layers, Loader2, Zap } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -10,7 +10,7 @@ import { ComplaintCard } from "@/components/hms/complaint-card";
 import { ComplaintHeader, ComplaintMeta, DetailSection, ResolutionSummary } from "@/components/hms/complaint-detail";
 import { ComplaintTimeline } from "@/components/hms/complaint-timeline";
 import { MediaGallery } from "@/components/hms/media-gallery";
-import { formatDateTime } from "@/components/hms/status";
+import { formatDateTime, normalizeStatus } from "@/components/hms/status";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -28,8 +28,11 @@ import api from "@/services/api";
 const STATUS_FILTERS = [
   { value: "all", label: "All status" },
   { value: "Pending", label: "Pending" },
+  { value: "Assigned", label: "Assigned" },
   { value: "In Progress", label: "In Progress" },
+  { value: "Awaiting Confirmation", label: "Awaiting Confirmation" },
   { value: "Resolved", label: "Resolved" },
+  { value: "Closed", label: "Closed" },
   { value: "Reopened", label: "Reopened" },
 ];
 
@@ -170,14 +173,16 @@ export default function WardenComplaints() {
     }
     // 1. Status Filter
     if (statusFilter !== "all") {
-      const s = (c.status || "").toLowerCase();
+      const normalized = normalizeStatus(c.status, c);
       const f = statusFilter.toLowerCase();
       if (f === "in progress") {
-        if (s !== "in progress" && s !== "in_progress" && s !== "assigned") return false;
+        if (normalized !== "In Progress" && normalized !== "Acknowledged") return false;
       } else if (f === "pending") {
-        if (s !== "pending" && s !== "submitted") return false;
-      } else if (s !== f) {
-        return false;
+        if (normalized !== "Pending") return false;
+      } else if (f === "resolved") {
+        if (normalized !== "Resolved" && normalized !== "Awaiting Confirmation") return false;
+      } else {
+        if (normalized.toLowerCase() !== f) return false;
       }
     }
 
@@ -499,7 +504,7 @@ export default function WardenComplaints() {
         </div>
       ) : filtered.length === 0 ? (
         <EmptyState
-          icon={UserPlus}
+          icon={Inbox}
           title="No complaints matching filter"
           description="Try changing the status or time filters above."
         />

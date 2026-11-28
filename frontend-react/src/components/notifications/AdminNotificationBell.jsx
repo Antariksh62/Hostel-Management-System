@@ -322,7 +322,7 @@ export default function AdminNotificationBell({ className }) {
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
-                        {notif.message}
+                        {cleanNotificationTitle(notif.message)}
                       </p>
                       <div className="mt-1.5 flex items-center gap-2">
                         <span className="inline-flex items-center rounded-sm bg-muted px-1.5 py-0.5 text-[9px] font-semibold text-muted-foreground uppercase tracking-wider">

@@ -22,6 +22,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AuthContext } from "@/context/AuthContext";
 import { useSocket } from "@/context/SocketContext";
+import { toast } from "sonner";
+import { formatDateTime } from "@/components/hms/status";
 import api from "@/services/api";
 import { cn } from "@/lib/utils";
 
@@ -83,9 +85,10 @@ export default function AntiRaggingDashboard() {
       await api.post("/anti-ragging/cases", form);
       setIsCaseOpen(false);
       setForm({ title: "", description: "", location: "", severity: "HIGH", isAnonymous: true });
+      toast.success("Confidential anti-ragging case logged successfully");
       queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to log confidential anti-ragging case");
+      toast.error(err.response?.data?.message || "Failed to log confidential anti-ragging case");
     } finally {
       setBusy(false);
     }
@@ -94,9 +97,10 @@ export default function AntiRaggingDashboard() {
   const handleStatusUpdate = async (id, status) => {
     try {
       await api.patch(`/anti-ragging/cases/${id}/status`, { status });
+      toast.success("Case status updated successfully");
       queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to update case status");
+      toast.error(err.response?.data?.message || "Failed to update case status");
     }
   };
 
@@ -108,9 +112,10 @@ export default function AntiRaggingDashboard() {
       await api.post(`/anti-ragging/cases/${activeCase._id}/notes`, { note: noteText.trim() });
       setIsNoteOpen(false);
       setNoteText("");
+      toast.success("Confidential squad note added");
       queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to add confidential note");
+      toast.error(err.response?.data?.message || "Failed to add confidential note");
     } finally {
       setBusy(false);
     }
@@ -124,9 +129,10 @@ export default function AntiRaggingDashboard() {
       await api.post(`/anti-ragging/cases/${activeCase._id}/actions`, actionForm);
       setIsActionOpen(false);
       setActionForm({ actionType: "WRITTEN_WARNING", details: "" });
+      toast.success("Disciplinary action recorded");
       queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to record squad action");
+      toast.error(err.response?.data?.message || "Failed to record squad action");
     } finally {
       setBusy(false);
     }
@@ -260,6 +266,9 @@ export default function AntiRaggingDashboard() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-bold text-red-600 bg-red-500/10 px-2 py-0.5 rounded border border-red-500/20">
+                      {c.referenceId || c.caseNumber}
+                    </span>
                     <span className="font-bold text-base text-foreground">{c.title}</span>
                     <Badge variant="destructive" className="text-[10px] font-extrabold">
                       {c.severity}
@@ -275,7 +284,7 @@ export default function AntiRaggingDashboard() {
                   </div>
                   <p className="text-xs text-muted-foreground flex items-center gap-3">
                     <span>Location: <strong>{c.location}</strong></span>
-                    <span>Logged: {new Date(c.createdAt).toLocaleString("en-IN")}</span>
+                    <span>Logged: {formatDateTime(c.createdAt)}</span>
                   </p>
                 </div>
 

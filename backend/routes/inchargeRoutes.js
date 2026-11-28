@@ -13,9 +13,9 @@ const {
 
 const { authMiddleware } = require("../middleware/auth");
 
-// INCHARGE or HEADWARDEN only
+// INCHARGE, HEADWARDEN, or MAIN_ADMIN
 const seniorOnly = (req, res, next) => {
-    if (req.user && ["INCHARGE", "HEADWARDEN"].includes(req.user.role)) return next();
+    if (req.user && ["INCHARGE", "HEADWARDEN", "MAIN_ADMIN"].includes(req.user.role)) return next();
     return res.status(403).json({ message: "Access denied: Senior management only" });
 };
 

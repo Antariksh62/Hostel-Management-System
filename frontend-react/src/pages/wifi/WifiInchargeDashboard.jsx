@@ -159,7 +159,9 @@ export default function WifiInchargeDashboard() {
       userSubtitle={user?.officeLocation || "IT & Wi-Fi Operations"}
       nav={[
         { to: "/wifi-dashboard", label: "Wi-Fi Heat Map & Queue", icon: Wifi },
-        ...(user?.role === "INCHARGE"
+        ...(user?.role === "MAIN_ADMIN"
+          ? [{ to: "/main-admin-dashboard", label: "Central Administration", icon: ArrowLeft }]
+          : user?.role === "INCHARGE"
           ? [{ to: "/incharge-dashboard", label: "Operations Intelligence", icon: ArrowLeft }]
           : user?.role === "HEADWARDEN"
           ? [{ to: "/headwarden-dashboard", label: "Head Warden Portal", icon: ArrowLeft }]

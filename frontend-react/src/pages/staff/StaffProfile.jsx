@@ -7,12 +7,14 @@ export default function StaffProfile() {
   const { t } = useTranslation();
   const { user } = useContext(AuthContext);
 
-  const staffId = (user?.id || user?._id || "STAFF").slice(-6).toUpperCase();
+  const staffIdentifier = user?.employeeId && !user.employeeId.startsWith("staff_")
+    ? user.employeeId
+    : user?.designation || user?.departmentName || "Maintenance Staff";
 
   const rows = [
     [t("staff.full_name", "Full name"), user?.name || "—"],
     [t("staff.email_address", "Email address"), user?.email || "—"],
-    [t("staff.staff_id", "Staff ID"), `STF-${staffId}`],
+    [t("staff.staff_id", "Staff Designation / ID"), staffIdentifier],
     [t("staff.role", "Role"), t("staff.maintenance_staff", "Hostel Maintenance Staff")],
     [t("staff.office_location", "Office location"), user?.officeLocation || t("staff.maintenance_office_location", "Hostel Maintenance Office, Ground Floor")],
     [t("staff.shift", "Shift"), user?.shift || t("staff.general_day_shift", "General Day Shift (8:00 AM – 6:00 PM)")],

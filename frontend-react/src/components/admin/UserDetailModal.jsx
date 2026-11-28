@@ -248,7 +248,7 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
                   </Badge>
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-500 font-mono">
-                  {u?.email} · Role: <strong>{u?.role}</strong> {u?.employeeId ? `· ID: ${u.employeeId}` : u?.prn ? `· PRN: ${u.prn}` : ""}
+                  {u?.email} · Role: <strong>{u?.role}</strong> {u?.employeeId && !u.employeeId.startsWith("staff_") ? `· Emp ID: ${u.employeeId}` : u?.prn ? `· PRN: ${u.prn}` : ""}
                 </DialogDescription>
               </div>
             </div>
@@ -341,8 +341,8 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
                   </h4>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                     <div>
-                      <span className="text-slate-400 block text-[11px]">Account ID</span>
-                      <span className="font-mono text-slate-700 dark:text-slate-300">{u._id}</span>
+                      <span className="text-slate-400 block text-[11px]">Internal Record ID</span>
+                      <span className="font-mono text-slate-700 dark:text-slate-300 select-all">{u._id}</span>
                     </div>
                     <div>
                       <span className="text-slate-400 block text-[11px]">Primary Role</span>

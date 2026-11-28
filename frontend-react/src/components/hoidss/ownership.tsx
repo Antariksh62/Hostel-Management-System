@@ -38,7 +38,7 @@ export function OwnershipBand() {
   const visible = showAll ? filtered : filtered.slice(0, 5);
   const hidden = filtered.length - visible.length;
 
-  if (isLoading || !data) {
+  if (isLoading) {
     return (
       <section className="scroll-mt-32 animate-pulse opacity-50">
         <div className="h-12 w-1/3 bg-card rounded-md mb-8"></div>
@@ -46,6 +46,8 @@ export function OwnershipBand() {
       </section>
     );
   }
+
+  if (!data) return null;
 
   const { QUEUE, STAFF, verdict } = data;
 

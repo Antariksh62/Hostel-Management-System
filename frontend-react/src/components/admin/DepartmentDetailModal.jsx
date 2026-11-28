@@ -504,7 +504,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                               </td>
                               <td className="p-3">
                                 <div>{s.phoneNumber || s.phone || "—"}</div>
-                                <div className="font-mono text-[10px] text-slate-400">{s.employeeId ? `ID: ${s.employeeId}` : ""}</div>
+                                <div className="font-mono text-[10px] text-slate-400">{s.employeeId && !s.employeeId.startsWith("staff_") ? `ID: ${s.employeeId}` : ""}</div>
                               </td>
                               <td className="p-3 text-slate-600 dark:text-slate-400">{s.designation}</td>
                               <td className="p-3 text-center font-bold text-slate-900 dark:text-white">
@@ -727,7 +727,6 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                               className="hover:bg-blue-50/40 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
                             >
                               <td className="p-3 font-semibold text-slate-900 dark:text-white max-w-xs truncate">
-                                <span className="font-mono text-blue-600 mr-1.5">#{c._id.toString().slice(-6).toUpperCase()}</span>
                                 {c.title}
                               </td>
                               <td className="p-3 font-semibold">
@@ -978,7 +977,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                               const found = (allStaff || []).find(s => String(s.id || s._id) === String(uid)) ||
                                 (staffMembers || []).find(s => String(s.id || s._id) === String(uid)) ||
                                 (dept?.notificationRecipients || []).find(r => String(r._id || r) === String(uid));
-                              const label = found?.name ? `${found.name} (${found.designation || found.staffRole || 'Staff'})` : `User ${String(uid).slice(-4)}`;
+                              const label = found?.name ? `${found.name} (${found.designation || found.staffRole || 'Staff'})` : "Staff Recipient";
                               return (
                                 <Badge key={uid} variant="secondary" className="flex items-center gap-1 text-xs">
                                   <span>{label}</span>

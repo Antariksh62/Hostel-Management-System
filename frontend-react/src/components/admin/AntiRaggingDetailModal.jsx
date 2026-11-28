@@ -113,7 +113,7 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
         <!DOCTYPE html>
         <html>
         <head>
-          <title>${report.caseNumber} - Confidential Anti-Ragging Report</title>
+          <title>${report.referenceId || report.caseNumber} - Confidential Anti-Ragging Report</title>
           <style>
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; color: #1e293b; line-height: 1.5; }
             .header { text-align: center; border-bottom: 2px solid #dc2626; padding-bottom: 20px; margin-bottom: 25px; }
@@ -140,7 +140,7 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
           <div class="section">
             <div class="title">1. Incident Overview</div>
             <div class="grid">
-              <div><span class="field-label">Case Reference:</span> <span class="field-val">${report.caseNumber}</span></div>
+              <div><span class="field-label">Case Reference:</span> <span class="field-val">${report.referenceId || report.caseNumber}</span></div>
               <div><span class="field-label">Current Status:</span> <span class="field-val">${report.status}</span></div>
               <div><span class="field-label">Severity Level:</span> <span class="field-val">${report.severity}</span></div>
               <div><span class="field-label">Incident Location:</span> <span class="field-val">${report.location}</span></div>
@@ -254,7 +254,7 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
               <div className="space-y-1.5 flex-1 min-w-[280px]">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs px-2 py-0.5 rounded bg-red-600 text-white font-bold tracking-wider">
-                    {caseRecord?.caseNumber || "ARC"}
+                    {caseRecord?.referenceId || caseRecord?.caseNumber || "ARC"}
                   </span>
                   <Badge variant="destructive" className="font-bold text-xs">
                     {caseRecord?.severity || "SERIOUS"}
