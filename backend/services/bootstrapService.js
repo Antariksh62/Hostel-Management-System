@@ -206,7 +206,7 @@ async function bootstrapDepartmentsAndTemplates() {
         const mainAdminEmail = process.env.MAIN_ADMIN_EMAIL || "mainadmin@pict.edu";
         const existingAdmin = await User.findOne({ email: mainAdminEmail });
         if (!existingAdmin) {
-            const defaultPassword = process.env.MAIN_ADMIN_PASSWORD || "Admin@Pict2024!";
+            const defaultPassword = process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!";
             const salt = await bcrypt.genSalt(10);
             const hashedPassword = await bcrypt.hash(defaultPassword, salt);
             await MainAdmin.create({

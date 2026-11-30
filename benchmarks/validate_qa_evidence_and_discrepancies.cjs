@@ -569,7 +569,7 @@ class QAValidationRunner {
 
         const adminAuth = await apiRequest('POST', '/api/auth/login', {
             email: 'mainadmin@pict.edu',
-            password: 'Admin@Pict2024!'
+            password: process.env.MAIN_ADMIN_PASSWORD || 'Admin@HostelDev2026!'
         });
         const adminToken = adminAuth.data?.token;
 

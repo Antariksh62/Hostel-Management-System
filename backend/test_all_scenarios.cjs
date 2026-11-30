@@ -78,7 +78,7 @@ async function main() {
     // 1. Admin login via /api/auth/login
     const loginRes = await request("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email: "mainadmin@pict.edu", password: "Admin@Pict2024!" })
+      body: JSON.stringify({ email: "mainadmin@pict.edu", password: process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!" })
     });
     assert(loginRes.status === 200, `Admin login failed: ${JSON.stringify(loginRes.data)}`);
     adminToken = loginRes.data.token;

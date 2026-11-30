@@ -575,7 +575,7 @@ async function run() {
         console.log("\n--------------------------------------------------------------------------------");
         console.log("👑 [ROLE 2/9] MAIN ADMIN (mainadmin@pict.edu)");
         console.log("--------------------------------------------------------------------------------");
-        await browser.loginPasswordUser("mainadmin@pict.edu", "Admin@Pict2024!", "warden");
+        await browser.loginPasswordUser("mainadmin@pict.edu", process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!", "warden");
 
         const adminUrl = await browser.evaluate("window.location.pathname");
         const adminDashboardLoaded = adminUrl.includes("/main-admin-dashboard");

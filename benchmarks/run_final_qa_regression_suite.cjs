@@ -492,7 +492,7 @@ class FinalQARegressionRunner {
         // Login as Main Admin
         const adminLogin = await apiRequest('POST', '/api/auth/login', {
             email: 'mainadmin@pict.edu',
-            password: 'Admin@Pict2024!'
+            password: process.env.MAIN_ADMIN_PASSWORD || 'Admin@HostelDev2026!'
         });
         const adminToken = adminLogin.data?.token;
         const adminUser = adminLogin.data?.user;

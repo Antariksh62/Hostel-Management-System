@@ -186,7 +186,7 @@ async function main() {
   console.log("[3/6] Authenticating canonical Main Admin...");
   const loginRes = await postJson("http://127.0.0.1:5000/api/auth/login", {
     email: "mainadmin@pict.edu",
-    password: "Admin@Pict2024!",
+    password: process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!",
   });
   if (loginRes.status !== 200 || !loginRes.data.token) {
     throw new Error("Failed to authenticate Main Admin: " + JSON.stringify(loginRes.data));

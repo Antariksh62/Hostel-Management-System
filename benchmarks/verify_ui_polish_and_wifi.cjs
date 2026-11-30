@@ -232,7 +232,7 @@ async function runVerification() {
 
     // 1. Authenticate Main Admin via API & set localStorage
     log("Authenticating Main Admin via API...");
-    const loginRes = await postJson("/api/auth/login", { email: "mainadmin@pict.edu", password: "Admin@Pict2024!" });
+    const loginRes = await postJson("/api/auth/login", { email: "mainadmin@pict.edu", password: process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!" });
     if (loginRes.status !== 200 || !loginRes.data.token) {
         throw new Error("Failed to authenticate Main Admin: " + JSON.stringify(loginRes.data));
     }

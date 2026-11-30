@@ -381,7 +381,7 @@ async function main() {
     console.log("\n=======================================================");
     console.log("[JOURNEY 5/6] Verifying Main Admin Portal (Clean Layout & RBAC)");
     console.log("=======================================================");
-    const adminUser = await loginAs("mainadmin@pict.edu", "Admin@Pict2024!");
+    const adminUser = await loginAs("mainadmin@pict.edu", process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!");
     console.log(` Authenticated Main Admin: ${adminUser.name} (${adminUser.role})`);
 
     // Overview Tab

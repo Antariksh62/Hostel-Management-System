@@ -298,7 +298,7 @@ class FullSystemQACampaign {
                 name: "Main Administrator",
                 roleCode: "MAIN_ADMIN",
                 email: "mainadmin@pict.edu",
-                pass: "Admin@Pict2024!",
+                pass: process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!",
                 dashboardUrl: "/main-admin-dashboard?tab=overview",
                 expectedHeader: "Central Operational Control",
                 forbiddenUrl: "/student-dashboard",
@@ -611,7 +611,7 @@ class FullSystemQACampaign {
         log("================================================================================");
 
         try {
-            const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: 'Admin@Pict2024!' });
+            const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: process.env.MAIN_ADMIN_PASSWORD || 'Admin@HostelDev2026!' });
             const adminToken = adminAuth.data?.token;
 
             const staffAuth = await apiRequest('POST', '/api/auth/login', { email: 'staff1@test.com', password: '123456' });
@@ -719,7 +719,7 @@ class FullSystemQACampaign {
         log("================================================================================");
 
         try {
-            const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: 'Admin@Pict2024!' });
+            const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: process.env.MAIN_ADMIN_PASSWORD || 'Admin@HostelDev2026!' });
             const adminToken = adminAuth.data?.token;
 
             const deptRes = await apiRequest('GET', '/api/admin/departments', null, adminToken);
@@ -778,11 +778,11 @@ class FullSystemQACampaign {
         log("   PHASE 9 — COMPLETE API ROUTE GROUP VALIDATION");
         log("================================================================================");
 
-        const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: 'Admin@Pict2024!' });
+        const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: process.env.MAIN_ADMIN_PASSWORD || 'Admin@HostelDev2026!' });
         const adminToken = adminAuth.data?.token;
 
         const routeGroups = [
-            { name: "Auth Group (POST /api/auth/login)", fn: () => apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: 'Admin@Pict2024!' }) },
+            { name: "Auth Group (POST /api/auth/login)", fn: () => apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: process.env.MAIN_ADMIN_PASSWORD || 'Admin@HostelDev2026!' }) },
             { name: "OTP Group (POST /api/auth/student/send-otp)", fn: () => apiRequest('POST', '/api/auth/student/send-otp', { email: 'student1@test.com' }) },
             { name: "Rooms Group (GET /api/rooms)", fn: () => apiRequest('GET', '/api/rooms', null, adminToken) },
             { name: "Complaints Feed (GET /api/complaints/categories)", fn: () => apiRequest('GET', '/api/complaints/categories', null, adminToken) },
@@ -851,7 +851,7 @@ class FullSystemQACampaign {
             { name: "Desktop FHD (1920x1080)", width: 1920, height: 1080, file: "viewport_1920x1080_desktop_fhd.png" }
         ];
 
-        const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: 'Admin@Pict2024!' });
+        const adminAuth = await apiRequest('POST', '/api/auth/login', { email: 'mainadmin@pict.edu', password: process.env.MAIN_ADMIN_PASSWORD || 'Admin@HostelDev2026!' });
         if (adminAuth.data?.token) {
             await this.navigate(`${BASE_URL}/login`);
             const token = adminAuth.data.token;

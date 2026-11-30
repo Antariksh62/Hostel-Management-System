@@ -591,11 +591,11 @@ Open your web browser and navigate to:
 | `JWT_SECRET` | Cryptographic secret for signing JWT access tokens (minimum 32 chars). | `your_super_secret_jwt_key_here` | Yes |
 | `ALLOWED_ORIGINS`| Comma-separated list of allowed CORS origins. | `http://localhost:5173` | Yes |
 | `CLIENT_URL` | Primary frontend web client URL for Socket.IO handshake. | `http://localhost:5173` | Yes |
-| `MAIN_ADMIN_EMAIL` | Initial email address used to bootstrap the Main Admin account. | `admin@pict.edu` | Yes |
-| `MAIN_ADMIN_PASSWORD` | Initial password used to bootstrap the Main Admin account. | `Admin@Hostel2026` | Yes |
+| `MAIN_ADMIN_EMAIL` | Initial email address used to bootstrap the Main Admin account. | `admin@example.com` | Yes |
+| `MAIN_ADMIN_PASSWORD` | Initial password used to bootstrap the Main Admin account. | `<your_secure_admin_password>` | Yes |
 | `UPLOAD_DIR` | Directory path where uploaded complaint photos and videos are stored. | `uploads/` | Yes |
-| `EMAIL_USER` | SMTP email account used for sending student login OTP codes. | `hostel@pict.edu` | Optional |
-| `EMAIL_PASS` | SMTP application password for email delivery. | `abcd efgh ijkl mnop` | Optional |
+| `EMAIL_USER` | SMTP email account used for sending student login OTP codes. | `notifications@example.com` | Optional |
+| `EMAIL_PASS` | SMTP application password for email delivery. | `<your_smtp_app_password>` | Optional |
 
 ### Frontend Configuration (`frontend-react/.env`)
 

@@ -102,3 +102,13 @@ VID_*.mp4
 # Scratch and Chrome profiles
 scratch/
 chrome_audit_profile_*
+
+# Credential and password-reset scripts
+*_passwords*.cjs
+*_credentials*.cjs
+*_creds*.cjs
+backend/_reset_test_passwords.cjs
+benchmarks/check_account_passwords.cjs
+benchmarks/update_passwords.cjs
+benchmarks/_check_creds.cjs
+
