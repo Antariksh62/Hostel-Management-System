@@ -53,6 +53,8 @@ import { OwnershipBand } from "@/components/hoidss/ownership";
 
 // Modals & submodules
 import DepartmentDetailModal from "@/components/admin/DepartmentDetailModal";
+import DepartmentStatusConfirmDialog from "@/components/admin/DepartmentStatusConfirmDialog";
+import AddStaffModal from "@/components/admin/AddStaffModal";
 import ComplaintDetailModal from "@/components/admin/ComplaintDetailModal";
 import AntiRaggingDetailModal from "@/components/admin/AntiRaggingDetailModal";
 import AuditLogsView from "@/components/admin/AuditLogsView";
@@ -76,6 +78,7 @@ const OPERATIONAL_CATEGORY_ICONS = {
   electrical: Zap,
   workshop: Hammer,
   cleaning: Sparkles,
+  wifi: Wifi,
   security: Shield,
   anti_ragging: Lock
 };
@@ -92,6 +95,7 @@ function formatDeptName(dept) {
 function isSyntheticDept(dept) {
   if (!dept) return false;
   if (dept.isSynthetic === true) return true;
+  if (dept.isSystem === true) return false;
   const code = (dept.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "_");
   const name = (dept.name || "").toUpperCase();
   return code.startsWith("QA_") ||
@@ -167,6 +171,7 @@ export default function MainAdminDashboard() {
 
   const [showCreateDept, setShowCreateDept] = useState(false);
   const [showEditDept, setShowEditDept] = useState(false);
+  const [statusConfirmTarget, setStatusConfirmTarget] = useState(null);
   const [showCreateStaff, setShowCreateStaff] = useState(false);
   const [showEditStaff, setShowEditStaff] = useState(false);
   const [showResetPassword, setShowResetPassword] = useState(false);
@@ -268,10 +273,12 @@ export default function MainAdminDashboard() {
     queryFn: () => api.get("/anti-ragging/cases?limit=20").then((r) => r.data?.cases || []).catch(() => []),
   });
 
-  const { data: operationalCategories = [], isLoading: categoriesLoading, refetch: refetchCategories } = useQuery({
+  const { data: opCatsPayload, isLoading: categoriesLoading, refetch: refetchCategories } = useQuery({
     queryKey: ["admin-operational-categories"],
-    queryFn: () => api.get("/admin/operational-categories").then((r) => r.data?.categories || []),
+    queryFn: () => api.get("/admin/operational-categories").then((r) => r.data || { categories: [], systemCategories: [] }),
   });
+  const operationalCategories = opCatsPayload?.categories || [];
+  const systemCategories = opCatsPayload?.systemCategories || [];
 
   // Socket updates
   useEffect(() => {
@@ -304,6 +311,8 @@ export default function MainAdminDashboard() {
       setDeptForm(DEFAULT_DEPT_FORM);
       queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
       queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-department-complaint-analytics"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -315,6 +324,9 @@ export default function MainAdminDashboard() {
       setShowEditDept(false);
       queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
       queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-department-complaint-analytics"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["category-detail"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -421,6 +433,8 @@ export default function MainAdminDashboard() {
 
   // Metrics
   const departments = deptData || [];
+  const canonicalDepartments = departments.filter(d => !isSyntheticDept(d));
+  const activeDepartmentsCount = canonicalDepartments.filter(d => d.isActive !== false).length;
   const complaints = monitoringData?.complaints || [];
   const totalComplaints = monitoringData?.total || 0;
   const pendingCount = complaints.filter(c => c.status === "Pending").length;
@@ -429,7 +443,7 @@ export default function MainAdminDashboard() {
 
   const getAdminTabTitle = (tab) => {
     if (selectedCategoryKey) {
-      const cat = operationalCategories.find(c => c.key === selectedCategoryKey);
+      const cat = [...operationalCategories, ...systemCategories].find(c => c.key === selectedCategoryKey);
       return cat ? `${cat.title} Operations & Overview` : "Category Operations";
     }
     switch (tab) {
@@ -521,16 +535,15 @@ export default function MainAdminDashboard() {
                   />
                 ) : (
                   <>
-                    {/* Live Department-Wise Complaint Analytics (Screenshot 1) */}
+                    {/* Live Department-Wise Date-Filtered Complaint Analytics */}
                     <DepartmentComplaintAnalyticsChart
-                      onSelectDepartment={(deptCode, fullName) => {
-                        const targetDept = departments.find(d => d.code === deptCode || d.name === fullName);
-                        if (targetDept) {
-                          setSelectedDeptId(targetDept._id);
-                          setShowDeptDetailModal(true);
-                        } else {
-                          handleSelectTab("departments");
-                        }
+                      onComplaintClick={(complaintId) => {
+                        setSelectedComplaintId(complaintId);
+                        setShowComplaintDetailModal(true);
+                      }}
+                      onManageDepartment={(deptId) => {
+                        setSelectedDeptId(deptId);
+                        setShowDeptDetailModal(true);
                       }}
                     />
 
@@ -563,7 +576,7 @@ export default function MainAdminDashboard() {
                           <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-sky-600">Manage →</span>
                         </div>
                         <span className="text-xs font-bold text-foreground">Departments</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">{departments.filter(d => !isSyntheticDept(d)).length || 7} active depts</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">{activeDepartmentsCount} active · {canonicalDepartments.length} total</span>
                       </button>
 
                       <button
@@ -636,6 +649,9 @@ export default function MainAdminDashboard() {
                             <h3 className="text-base font-bold text-foreground flex items-center gap-2">
                               <Building2 className="size-5 text-primary" />
                               Operational Departments Status
+                              <Badge variant="outline" className="text-[10px] font-semibold ml-1">
+                                {operationalCategories.length} depts
+                              </Badge>
                             </h3>
                             <p className="text-xs text-muted-foreground mt-0.5">
                               Central operational overview. Select any category to view focused telemetry, staff capacity, and clickable SLA complaints.
@@ -657,18 +673,20 @@ export default function MainAdminDashboard() {
                                 tabIndex={0}
                                 onClick={() => setSelectedCategoryKey(cat.key)}
                                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSelectedCategoryKey(cat.key); }}
-                                className="p-5 rounded-2xl border border-border bg-card shadow-soft flex flex-col justify-between cursor-pointer hover:border-primary/40 hover:shadow-lift transition-all text-left group"
+                                className={`p-5 rounded-2xl border border-border bg-card shadow-soft flex flex-col justify-between cursor-pointer hover:border-primary/40 hover:shadow-lift hover:-translate-y-0.5 transition-all text-left group ${
+                                  cat.isActive === false ? "opacity-75" : ""
+                                }`}
                               >
                                 <div>
                                   <div className="flex items-center justify-between mb-2">
-                                    <span className="text-foreground group-hover:text-primary transition-colors flex items-center gap-2">
-                                      <span className="p-2 rounded-xl bg-primary/10 text-primary group-hover:bg-primary group-hover:text-white transition-colors">
+                                    <span className="text-foreground group-hover:text-primary transition-colors flex items-center gap-2.5">
+                                      <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/15 group-hover:bg-primary/15 group-hover:border-primary/30 transition-all">
                                         <IconComp className="size-4" />
                                       </span>
                                       <span className="font-bold">{cat.title}</span>
                                       <ChevronRight className="size-3.5 opacity-0 group-hover:opacity-100 transition-opacity text-primary" />
                                     </span>
-                                    <Badge variant="outline" className="text-[10px] font-medium border-border">
+                                    <Badge variant={cat.isActive === false ? "secondary" : "outline"} className="text-[10px] font-medium border-border">
                                       {cat.status}
                                     </Badge>
                                   </div>
@@ -686,6 +704,62 @@ export default function MainAdminDashboard() {
                             );
                           })}
                         </div>
+
+                        {/* Administrative Governance & Resident Overview (separate from Operational Departments) */}
+                        {systemCategories.length > 0 && (
+                          <div className="pt-4 space-y-3">
+                            <div className="flex items-center justify-between pb-2 border-b border-border/70">
+                              <div>
+                                <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
+                                  <ShieldCheck className="size-4 text-primary" />
+                                  Administrative Governance & Resident Overview
+                                </h4>
+                                <p className="text-[11px] text-muted-foreground">
+                                  System-level administrative roles and resident population (excluded from operational department counts).
+                                </p>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              {systemCategories.map((cat) => {
+                                const IconComp = OPERATIONAL_CATEGORY_ICONS[cat.key] || Users;
+                                return (
+                                  <div
+                                    key={cat.key}
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => setSelectedCategoryKey(cat.key)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSelectedCategoryKey(cat.key); }}
+                                    className="p-5 rounded-2xl border border-border bg-card shadow-soft flex flex-col justify-between cursor-pointer hover:border-primary/40 hover:shadow-lift hover:-translate-y-0.5 transition-all text-left group"
+                                  >
+                                    <div>
+                                      <div className="flex items-center justify-between mb-2">
+                                        <span className="text-foreground group-hover:text-primary transition-colors flex items-center gap-2.5">
+                                          <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/15 group-hover:bg-primary/15 group-hover:border-primary/30 transition-all">
+                                            <IconComp className="size-4" />
+                                          </span>
+                                          <span className="font-bold">{cat.title}</span>
+                                          <ChevronRight className="size-3.5 opacity-0 group-hover:opacity-100 transition-opacity text-primary" />
+                                        </span>
+                                        <Badge variant="outline" className="text-[10px] font-medium border-border">
+                                          {cat.status}
+                                        </Badge>
+                                      </div>
+                                      <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{cat.description}</p>
+                                    </div>
+                                    <div className="mt-4 pt-3 border-t border-border flex items-center justify-between text-xs w-full">
+                                      <span className="text-muted-foreground font-medium">
+                                        {cat.summary}
+                                      </span>
+                                      <span className="text-primary font-semibold text-[11px] group-hover:underline flex items-center gap-0.5">
+                                        View Details →
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Protected Modules Summary */}
@@ -949,6 +1023,9 @@ export default function MainAdminDashboard() {
                   <div className="flex items-center gap-2">
                     <Building2 className="size-5 text-primary" />
                     <span className="text-sm font-semibold">Department Catalog & Operational Staff Lifecycle</span>
+                    <Badge variant="outline" className="text-[10px] font-semibold">
+                      {canonicalDepartments.length} depts · {activeDepartmentsCount} active
+                    </Badge>
                   </div>
                   <div className="flex items-center gap-2">
                     <Button size="sm" onClick={() => setShowCreateDept(true)} className="rounded-xl h-8 text-xs cursor-pointer gap-1.5">
@@ -1052,7 +1129,7 @@ export default function MainAdminDashboard() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => updateDeptMutation.mutate({ id: dept._id, isActive: !dept.isActive })}
+                          onClick={() => setStatusConfirmTarget({ department: dept, targetActive: !dept.isActive })}
                           className={`h-8 text-xs rounded-xl cursor-pointer ${dept.isActive ? "text-amber-600 hover:text-amber-700" : "text-emerald-600"}`}
                         >
                           {dept.isActive ? "Deactivate" : "Activate"}
@@ -1691,118 +1768,21 @@ export default function MainAdminDashboard() {
           </DialogContent>
         </Dialog>
 
-        {/* CREATE STAFF MODAL */}
-        <Dialog open={showCreateStaff} onOpenChange={setShowCreateStaff}>
-          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Add Staff Member</DialogTitle>
-              <DialogDescription>Create a new employee login and assign department membership.</DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3 py-2">
-              <div>
-                <label className="text-xs font-semibold">Full Name *</label>
-                <Input
-                  placeholder="e.g. Ramesh Kumar"
-                  value={staffForm.name}
-                  onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-semibold">Employee ID</label>
-                  <Input
-                    placeholder="EMP-1042"
-                    value={staffForm.employeeId}
-                    onChange={(e) => setStaffForm({ ...staffForm, employeeId: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold">Phone Number</label>
-                  <Input
-                    placeholder="+91 9876543210"
-                    value={staffForm.phoneNumber}
-                    onChange={(e) => setStaffForm({ ...staffForm, phoneNumber: e.target.value })}
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Login Email / ID *</label>
-                <Input
-                  placeholder="ramesh.plumber@hostel.pict.edu"
-                  value={staffForm.email}
-                  onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Password *</label>
-                <Input
-                  type="password"
-                  placeholder="Secure password"
-                  value={staffForm.password}
-                  onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-semibold">Designation</label>
-                  <Input
-                    placeholder="e.g. Senior Electrician"
-                    value={staffForm.designation}
-                    onChange={(e) => setStaffForm({ ...staffForm, designation: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold">Staff Role</label>
-                  <select
-                    value={staffForm.staffRole}
-                    onChange={(e) => setStaffForm({ ...staffForm, staffRole: e.target.value })}
-                    className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
-                  >
-                    <option value="Technician">Technician</option>
-                    <option value="Attendant">Attendant</option>
-                    <option value="Supervisor">Supervisor</option>
-                    <option value="Security Officer">Security Officer</option>
-                    <option value="Committee Member">Committee Member</option>
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Primary Department *</label>
-                <select
-                  value={staffForm.departmentId}
-                  onChange={(e) => setStaffForm({ ...staffForm, departmentId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
-                >
-                  <option value="">Select Department</option>
-                  {departments.map((d) => (
-                    <option key={d._id} value={d._id}>{d.name} ({d.code})</option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex items-center gap-2 pt-1">
-                <input
-                  type="checkbox"
-                  id="supervisorCheck"
-                  checked={staffForm.isSupervisor}
-                  onChange={(e) => setStaffForm({ ...staffForm, isSupervisor: e.target.checked })}
-                  className="rounded border-border"
-                />
-                <label htmlFor="supervisorCheck" className="text-xs text-foreground font-medium">
-                  Designate as Department Supervisor (Can assign complaints to colleagues)
-                </label>
-              </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setShowCreateStaff(false)}>Cancel</Button>
-              <Button
-                onClick={() => createStaffMutation.mutate(staffForm)}
-                disabled={createStaffMutation.isPending || !staffForm.name || !staffForm.email || !staffForm.password || !staffForm.departmentId}
-              >
-                Create Staff Account
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {/* 3-WAY ADD STAFF MODAL */}
+        <AddStaffModal
+          open={showCreateStaff}
+          onOpenChange={setShowCreateStaff}
+          departments={canonicalDepartments}
+          initialMode="manual"
+        />
+
+        {/* DEPARTMENT ACTIVATION / DEACTIVATION CONFIRMATION */}
+        <DepartmentStatusConfirmDialog
+          open={Boolean(statusConfirmTarget)}
+          onOpenChange={(v) => { if (!v) setStatusConfirmTarget(null); }}
+          department={statusConfirmTarget?.department}
+          targetActive={statusConfirmTarget?.targetActive}
+        />
 
         {/* EDIT DEPARTMENT MODAL */}
         <Dialog open={showEditDept} onOpenChange={setShowEditDept}>

@@ -8,6 +8,7 @@ const Complaint = require("../models/Complaint");
 const ComplaintEvent = require("../models/ComplaintEvent");
 const AuditLog = require("../models/AuditLog");
 const staffLifecycleService = require("../services/staffLifecycleService");
+const staffImportService = require("../services/staffImportService");
 const { calculateEmployeeWorkload } = require("../services/workloadRoutingService");
 const { evaluateEscalations } = require("../services/escalationService");
 const { isValidRoom, ALL_ROOMS, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
@@ -506,37 +507,19 @@ exports.updateDepartment = async (req, res) => {
             dept.escalationPolicy = typeof escalationPolicy === "object" ? { ...dept.escalationPolicy?.toObject?.() || {}, ...escalationPolicy } : escalationPolicy;
         }
         if (isActive !== undefined) {
-            dept.isActive = Boolean(isActive);
-            // Synchronize associated complaint categories
+            const nextActive = Boolean(isActive);
+            const prevActive = dept.isActive !== false;
+            dept.isActive = nextActive;
+            // Synchronize associated complaint categories (prevents new routing while preserving existing records)
             await ComplaintCategory.updateMany({ departmentId: dept._id }, { isActive: dept.isActive });
 
-            // If deactivated, explicitly handle open unresolved assignments
-            if (!dept.isActive) {
-                const openComplaints = await Complaint.find({
-                    departmentId: dept._id,
-                    status: { $in: ["Pending", "In Progress", "Reopened"] },
-                    lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
+            if (prevActive !== nextActive) {
+                await AuditLog.create({
+                    action: nextActive ? "DEPARTMENT_ACTIVATED" : "DEPARTMENT_DEACTIVATED",
+                    performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
+                    target: { id: dept._id, model: "Department", identifier: dept.name },
+                    details: { previousStatus: prevActive, newStatus: nextActive }
                 });
-
-                for (const comp of openComplaints) {
-                    comp.statusHistory.push({
-                        status: comp.status,
-                        note: `Department '${dept.name}' was deactivated. Complaint moved to Management Review Queue for reassignment.`,
-                        timestamp: new Date(),
-                        actor: req.user?.name || "Main Admin"
-                    });
-                    comp.departmentId = null;
-                    comp.assignedTo = null;
-                    comp.lifecycleState = "SUBMITTED";
-                    await comp.save();
-
-                    await ComplaintEvent.create({
-                        complaintId: comp._id,
-                        eventType: "ROUTED",
-                        actor: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role },
-                        note: `Department '${dept.name}' deactivated. Moved to Management Review Queue.`
-                    });
-                }
             }
         }
 
@@ -554,28 +537,207 @@ exports.updateDepartment = async (req, res) => {
     }
 };
 
+exports.getDepartmentDependencies = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const dept = await Department.findById(id)
+            .populate("supervisor", "name email staffRole designation")
+            .lean();
+        if (!dept) return res.status(404).json({ message: "Department not found" });
+
+        const [assignedStaffCount, activeComplaints, totalHistoricalComplaints, activeCategoriesCount] = await Promise.all([
+            User.countDocuments({
+                role: { $in: ["STAFF", "WIFI_INCHARGE", "SECURITY", "ANTI_RAGGING"] },
+                $or: [
+                    { departmentId: dept._id },
+                    { authorizedDepartments: dept._id },
+                    { dashboardPermissions: dept.code }
+                ],
+                isActive: true
+            }),
+            Complaint.find({
+                departmentId: dept._id,
+                status: { $in: ["Pending", "In Progress", "Reopened"] },
+                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
+            }).select("status assignedTo lifecycleState").lean(),
+            Complaint.countDocuments({ departmentId: dept._id }),
+            ComplaintCategory.countDocuments({ departmentId: dept._id, isActive: { $ne: false } })
+        ]);
+
+        const activeComplaintsCount = activeComplaints.length;
+        const unassignedComplaintsCount = activeComplaints.filter(c => !c.assignedTo).length;
+        const pendingAssignmentsCount = activeComplaints.filter(
+            c => c.status === "Pending" || c.lifecycleState === "SUBMITTED"
+        ).length;
+
+        const warnings = [];
+        if (assignedStaffCount > 0) {
+            warnings.push(`${assignedStaffCount} active staff member${assignedStaffCount === 1 ? " is" : "s are"} currently assigned to this department. Their accounts and historical assignments will be preserved.`);
+        }
+        if (activeComplaintsCount > 0) {
+            warnings.push(`${activeComplaintsCount} active complaint${activeComplaintsCount === 1 ? "" : "s"} (${unassignedComplaintsCount} unassigned, ${pendingAssignmentsCount} pending) exist. Existing complaints will not be deleted or auto-reassigned.`);
+        }
+        if (activeCategoriesCount > 0) {
+            warnings.push(`${activeCategoriesCount} complaint categor${activeCategoriesCount === 1 ? "y" : "ies"} will be disabled for new student submissions while deactivated.`);
+        }
+        if (dept.isSystem) {
+            warnings.push("This is a core institutional department. Deactivating it will pause new complaint routing for this service area.");
+        }
+
+        res.json({
+            success: true,
+            dependencies: {
+                department: {
+                    id: dept._id,
+                    name: dept.name,
+                    code: dept.code,
+                    isActive: dept.isActive !== false,
+                    isSystem: Boolean(dept.isSystem),
+                    supervisor: dept.supervisor ? dept.supervisor.name : null,
+                    complaintCategories: dept.complaintCategories || [],
+                    autoAssignIndividual: dept.workloadPolicy?.autoAssignIndividual !== false,
+                    balancingStrategy: dept.workloadPolicy?.balancingStrategy || "LOWEST_WORKLOAD"
+                },
+                assignedStaffCount,
+                activeComplaintsCount,
+                unassignedComplaintsCount,
+                pendingAssignmentsCount,
+                totalHistoricalComplaints,
+                activeCategoriesCount,
+                hasActiveWorkflows: assignedStaffCount > 0 || activeComplaintsCount > 0,
+                warnings
+            }
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to inspect department dependencies", error: err.message });
+    }
+};
+
+exports.toggleDepartmentStatus = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { isActive, confirmStatusChange } = req.body;
+
+        if (confirmStatusChange !== true) {
+            return res.status(400).json({
+                message: "Explicit administrator confirmation is required to activate or deactivate a department.",
+                requiresConfirmation: true
+            });
+        }
+
+        if (typeof isActive !== "boolean") {
+            return res.status(400).json({ message: "isActive boolean value is required." });
+        }
+
+        const dept = await Department.findById(id);
+        if (!dept) return res.status(404).json({ message: "Department not found" });
+
+        const previousStatus = dept.isActive !== false;
+        dept.isActive = isActive;
+        await dept.save();
+
+        // Synchronize complaint categories for new submissions; preserve all staff & historical complaints intact
+        await ComplaintCategory.updateMany({ departmentId: dept._id }, { isActive: dept.isActive });
+
+        const [assignedStaffCount, activeComplaintsCount] = await Promise.all([
+            User.countDocuments({
+                role: { $in: ["STAFF", "WIFI_INCHARGE", "SECURITY", "ANTI_RAGGING"] },
+                $or: [{ departmentId: dept._id }, { authorizedDepartments: dept._id }],
+                isActive: true
+            }),
+            Complaint.countDocuments({
+                departmentId: dept._id,
+                status: { $in: ["Pending", "In Progress", "Reopened"] },
+                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
+            })
+        ]);
+
+        await AuditLog.create({
+            action: dept.isActive ? "DEPARTMENT_ACTIVATED" : "DEPARTMENT_DEACTIVATED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
+            target: { id: dept._id, model: "Department", identifier: dept.name },
+            details: {
+                previousStatus,
+                newStatus: dept.isActive,
+                assignedStaffCount,
+                activeComplaintsCount,
+                preservedHistoricalRecords: true
+            }
+        });
+
+        res.json({
+            success: true,
+            message: `Department '${dept.name}' has been ${dept.isActive ? "activated" : "deactivated"}.`,
+            department: dept
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to toggle department status", error: err.message });
+    }
+};
+
 exports.assignStaffToDepartment = async (req, res) => {
     try {
         const { id } = req.params;
         const { staffId, staffIds } = req.body;
         const targetIds = staffIds || (staffId ? [staffId] : []);
 
+        if (!Array.isArray(targetIds) || targetIds.length === 0) {
+            return res.status(400).json({ message: "Please select at least one staff member to assign." });
+        }
+
         const dept = await Department.findById(id);
         if (!dept) return res.status(404).json({ message: "Department not found" });
 
+        const candidates = await User.find({
+            _id: { $in: targetIds },
+            role: { $in: ["STAFF", "WIFI_INCHARGE"] }
+        }).select("name departmentId authorizedDepartments");
+
+        if (candidates.length === 0) {
+            return res.status(404).json({ message: "No eligible staff members found for assignment." });
+        }
+
+        const toAssign = [];
+        const alreadyAssigned = [];
+
+        for (const s of candidates) {
+            const isAlready =
+                String(s.departmentId) === String(dept._id) ||
+                (s.authorizedDepartments || []).some(d => String(d) === String(dept._id));
+            if (isAlready) {
+                alreadyAssigned.push(s);
+            } else {
+                toAssign.push(s._id);
+            }
+        }
+
+        if (toAssign.length === 0) {
+            return res.status(409).json({
+                message: `Selected staff ${alreadyAssigned.length === 1 ? "member is" : "members are"} already assigned to ${dept.name}.`
+            });
+        }
+
         const updated = await User.updateMany(
-            { _id: { $in: targetIds }, role: { $in: ["STAFF", "WIFI_INCHARGE"] } },
-            { $set: { departmentId: dept._id }, $addToSet: { authorizedDepartments: dept._id } }
+            { _id: { $in: toAssign }, role: { $in: ["STAFF", "WIFI_INCHARGE"] } },
+            {
+                $set: { departmentId: dept._id },
+                $addToSet: { authorizedDepartments: dept._id, dashboardPermissions: dept.code }
+            }
         );
 
         await AuditLog.create({
             action: "STAFF_ASSIGNED_TO_DEPARTMENT",
             performedBy: { id: req.user.id, name: req.user.name, role: req.user.role, email: req.user.email },
             target: { id: dept._id, model: "Department", identifier: dept.name },
-            details: { assignedCount: updated.modifiedCount, staffIds: targetIds }
+            details: { assignedCount: updated.modifiedCount, skippedAlreadyAssigned: alreadyAssigned.length, staffIds: toAssign }
         });
 
-        res.json({ success: true, message: `Assigned ${updated.modifiedCount} staff members to ${dept.name}` });
+        res.json({
+            success: true,
+            assignedCount: updated.modifiedCount,
+            skippedCount: alreadyAssigned.length,
+            message: `Assigned ${updated.modifiedCount} staff member${updated.modifiedCount === 1 ? "" : "s"} to ${dept.name}${alreadyAssigned.length ? ` (${alreadyAssigned.length} already assigned)` : ""}`
+        });
     } catch (err) {
         res.status(500).json({ message: "Failed to assign staff to department", error: err.message });
     }
@@ -792,6 +954,162 @@ exports.createStaff = async (req, res) => {
         res.status(201).json({ success: true, staff: result });
     } catch (err) {
         res.status(400).json({ message: err.message });
+    }
+};
+
+exports.searchStaff = async (req, res) => {
+    try {
+        const { q = "", departmentId = "", filterDepartmentId = "", status = "active", limit = "25" } = req.query;
+        const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 25, 1), 50);
+
+        const query = { role: { $in: ["STAFF", "WIFI_INCHARGE"] } };
+        if (status === "active") query.isActive = { $ne: false };
+        else if (status === "inactive") query.isActive = false;
+
+        if (req.user.role === "INCHARGE") {
+            const antiRaggingDept = await Department.findOne({ code: "ANTI_RAGGING" }).lean();
+            if (antiRaggingDept) {
+                query.departmentId = { $ne: antiRaggingDept._id };
+                query.dashboardPermissions = { $ne: "ANTI_RAGGING" };
+            }
+        }
+
+        if (filterDepartmentId && filterDepartmentId !== "all") {
+            query.$and = query.$and || [];
+            query.$and.push({
+                $or: [{ departmentId: filterDepartmentId }, { authorizedDepartments: filterDepartmentId }]
+            });
+        }
+
+        const trimmed = String(q || "").trim();
+        if (trimmed) {
+            const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const rx = new RegExp(escaped, "i");
+            query.$and = query.$and || [];
+            query.$and.push({
+                $or: [
+                    { name: rx },
+                    { employeeId: rx },
+                    { email: rx },
+                    { phoneNumber: rx }
+                ]
+            });
+        }
+
+        const [total, docs] = await Promise.all([
+            User.countDocuments(query),
+            User.find(query)
+                .select("name email role employeeId phoneNumber designation staffRole departmentId authorizedDepartments isActive isAvailable isSupervisor shift")
+                .populate("departmentId", "name code")
+                .sort({ isActive: -1, name: 1 })
+                .limit(parsedLimit)
+                .lean()
+        ]);
+
+        const staff = await Promise.all(docs.map(async (s) => {
+            const stats = await calculateEmployeeWorkload(s._id);
+            const alreadyAssigned = departmentId
+                ? (String(s.departmentId?._id || s.departmentId) === String(departmentId) ||
+                    (s.authorizedDepartments || []).some(d => String(d) === String(departmentId)))
+                : false;
+
+            return {
+                id: s._id,
+                name: s.name,
+                email: s.email,
+                role: s.role,
+                employeeId: s.employeeId || "",
+                phoneNumber: s.phoneNumber || "",
+                designation: s.designation || s.staffRole || "Technician",
+                departmentId: s.departmentId?._id || null,
+                department: s.departmentId?.name || "Unassigned",
+                departmentCode: s.departmentId?.code || "",
+                isActive: s.isActive !== false,
+                isAvailable: s.isAvailable !== false,
+                isSupervisor: Boolean(s.isSupervisor),
+                shift: s.shift || "GENERAL",
+                activeWorkload: stats.activeCount,
+                alreadyAssigned
+            };
+        }));
+
+        res.json({ success: true, total, staff });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to search staff", error: err.message });
+    }
+};
+
+exports.downloadStaffImportTemplate = async (req, res) => {
+    try {
+        const rawDepts = await Department.find({ isActive: { $ne: false } }).sort({ isSystem: -1, name: 1 }).lean();
+        const canonicalDepts = rawDepts.filter(d => !isSyntheticDeptRecord(d));
+        const buffer = staffImportService.generateStaffTemplateBuffer(canonicalDepts);
+
+        res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        res.setHeader("Content-Disposition", "attachment; filename=hostel_hub_staff_import_template.xlsx");
+        res.send(buffer);
+    } catch (err) {
+        res.status(500).json({ message: "Failed to generate staff import template", error: err.message });
+    }
+};
+
+exports.previewStaffImport = async (req, res) => {
+    try {
+        if (!req.file || !req.file.buffer) {
+            return res.status(400).json({ message: "Please upload an Excel (.xlsx, .xls) or CSV file." });
+        }
+
+        let customMappings = null;
+        if (req.body.mappings) {
+            try {
+                customMappings = typeof req.body.mappings === "string" ? JSON.parse(req.body.mappings) : req.body.mappings;
+            } catch (_) {}
+        }
+
+        const rawDepts = await Department.find().sort({ isSystem: -1, name: 1 }).lean();
+        const canonicalDepartments = rawDepts.filter(d => !isSyntheticDeptRecord(d));
+
+        const actor = { id: req.user.id, name: req.user.name || "Administrator", role: req.user.role, email: req.user.email };
+        const preview = await staffImportService.previewStaffImport({
+            buffer: req.file.buffer,
+            sheetName: req.body.sheetName || null,
+            customMappings,
+            defaultDepartmentId: req.body.defaultDepartmentId || null,
+            canonicalDepartments,
+            actor
+        });
+
+        res.json({ success: true, ...preview });
+    } catch (err) {
+        res.status(400).json({ message: err.message || "Failed to parse staff import file." });
+    }
+};
+
+exports.commitStaffImport = async (req, res) => {
+    try {
+        const { rows, confirmImport, defaultDepartmentId } = req.body;
+        if (confirmImport !== true) {
+            return res.status(400).json({ message: "Explicit confirmation is required before importing staff records." });
+        }
+
+        const rawDepts = await Department.find().sort({ isSystem: -1, name: 1 }).lean();
+        const canonicalDepartments = rawDepts.filter(d => !isSyntheticDeptRecord(d));
+
+        const actor = { id: req.user.id, name: req.user.name || "Administrator", role: req.user.role, email: req.user.email };
+        const result = await staffImportService.commitStaffImport({
+            rows,
+            defaultDepartmentId: defaultDepartmentId || null,
+            canonicalDepartments,
+            actor
+        });
+
+        res.status(201).json({
+            success: true,
+            message: `Imported ${result.importedCount} staff member${result.importedCount === 1 ? "" : "s"}${result.failedCount ? `, ${result.failedCount} failed` : ""}.`,
+            ...result
+        });
+    } catch (err) {
+        res.status(400).json({ message: err.message || "Failed to import staff records." });
     }
 };
 
@@ -1385,56 +1703,36 @@ exports.getSystemOverview = async (req, res) => {
     }
 };
 
-// ─── EXACT 10 OPERATIONAL CATEGORIES (Information Architecture Refactor) ────
+// ─── CANONICAL OPERATIONAL DEPARTMENTS & SYSTEM CATEGORIES ─────────────────
 
 exports.getOperationalCategories = async (req, res) => {
     try {
         const now = new Date();
 
-        // 1. Incharge
-        const inchargeUsers = await User.find({ role: "INCHARGE" }).select("name email phoneNumber designation isActive").lean();
-        const inchargeActive = inchargeUsers.filter(u => u.isActive !== false).length;
+        // 1. Canonical Operational Departments (single source of truth)
+        const rawDepts = await Department.find().sort({ isSystem: -1, name: 1 }).lean();
+        const canonicalDepts = rawDepts.filter(d => !isSyntheticDeptRecord(d));
 
-        // 2. Head Warden
-        const headWardenUsers = await User.find({ role: "HEADWARDEN" }).select("name email phoneNumber designation isActive").lean();
-        const headWardenActive = headWardenUsers.filter(u => u.isActive !== false).length;
+        const securityAlerts = await SecurityIncident.countDocuments({ status: { $in: ["REPORTED", "IN_PROGRESS", "ESCALATED"] } }).catch(() => 0);
+        const totalSecurityIncidents = await SecurityIncident.countDocuments().catch(() => 0);
+        const antiRaggingCasesCount = await AntiRaggingCase.countDocuments().catch(() => 0);
 
-        // 3. Warden
-        const wardenUsers = await User.find({ role: "WARDEN" }).select("name email phoneNumber designation isActive").lean();
-        const wardenActive = wardenUsers.filter(u => u.isActive !== false).length;
-
-        // 4. Students
-        const totalStudents = await User.countDocuments({ role: "STUDENT" });
-        const approvedResidents = await StudentRoster.countDocuments({ admissionStatus: "APPROVED" });
-        const occupiedRooms = await RoomOccupancy.countDocuments({ currentOccupancy: { $gt: 0 } }).catch(() => 0);
-
-        // Helper for maintenance department metrics
-        const getMaintDeptMetrics = async (code, fallbackName) => {
-            const dept = await Department.findOne({ code, isSystem: true }).lean();
-            if (!dept) {
-                return {
-                    departmentId: null,
-                    name: fallbackName,
-                    code,
-                    activeStaff: 0,
-                    openJobs: 0,
-                    pending: 0,
-                    inProgress: 0,
-                    resolved: 0,
-                    overdue: 0,
-                    totalAssigned: 0
-                };
-            }
+        const categories = await Promise.all(canonicalDepts.map(async (dept) => {
+            const staffRoleFilter = dept.code === "SECURITY"
+                ? { $in: ["STAFF", "WIFI_INCHARGE", "SECURITY"] }
+                : dept.code === "ANTI_RAGGING"
+                    ? { $in: ["STAFF", "WIFI_INCHARGE", "ANTI_RAGGING"] }
+                    : { $in: ["STAFF", "WIFI_INCHARGE"] };
 
             const staffList = await User.find({
-                role: { $in: ["STAFF", "WIFI_INCHARGE"] },
+                role: staffRoleFilter,
                 $or: [
                     { departmentId: dept._id },
                     { authorizedDepartments: dept._id },
                     { dashboardPermissions: dept.code, departmentId: { $in: [null, dept._id] } }
                 ],
                 isActive: true
-            }).lean();
+            }).select("_id").lean();
 
             const allComplaints = await Complaint.find({ departmentId: dept._id })
                 .select("status createdAt escalationLevel lifecycleState")
@@ -1457,54 +1755,79 @@ exports.getOperationalCategories = async (req, res) => {
                 if (isOverdue) overdue++;
             }
 
-            return {
-                departmentId: dept._id,
-                name: dept.name,
-                code: dept.code,
-                activeStaff: staffList.length,
-                openJobs: pending + inProgress,
+            const activeStaff = staffList.length;
+            const openJobs = pending + inProgress;
+            const isActive = dept.isActive !== false;
+            const key = (dept.code || String(dept._id)).toLowerCase();
+
+            let type = "MAINTENANCE_DEPT";
+            let summary = `${activeStaff} staff active · ${openJobs} open jobs`;
+            let status = !isActive
+                ? "Inactive"
+                : openJobs > 0
+                    ? (overdue > 0 ? "SLA Overdue" : "In Progress")
+                    : "All Clear";
+
+            const metrics = {
+                activeStaff,
+                openJobs,
                 pending,
                 inProgress,
                 resolved,
                 overdue,
                 totalAssigned: allComplaints.length
             };
-        };
 
-        const [plumbing, electrical, workshop, cleaning] = await Promise.all([
-            getMaintDeptMetrics("PLUMBING", "Plumbing"),
-            getMaintDeptMetrics("ELECTRICAL", "Electrical"),
-            getMaintDeptMetrics("WORKSHOP", "Workshop"),
-            getMaintDeptMetrics("CLEANING", "Cleaning")
+            if (dept.code === "SECURITY") {
+                type = "SECURITY_TEAM";
+                metrics.securityAlerts = securityAlerts;
+                metrics.totalIncidents = totalSecurityIncidents;
+                summary = `${activeStaff} security staff active · ${securityAlerts} active alerts`;
+                status = !isActive ? "Inactive" : (securityAlerts > 0 ? "Alert Active" : "Perimeter Secure");
+            } else if (dept.code === "ANTI_RAGGING") {
+                type = "CONFIDENTIAL_MODULE";
+                metrics.caseCount = antiRaggingCasesCount;
+                summary = `${activeStaff} squad active · ${antiRaggingCasesCount} confidential cases`;
+                status = !isActive ? "Inactive" : "Confidential Clearance";
+            }
+
+            return {
+                key,
+                title: dept.name,
+                type,
+                departmentCode: dept.code,
+                departmentId: dept._id,
+                isActive,
+                isSystem: Boolean(dept.isSystem),
+                description: dept.description || `${dept.name} operational department`,
+                metrics,
+                summary,
+                status
+            };
+        }));
+
+        // 2. System-level governance & population summaries (kept separate from operational departments)
+        const [inchargeUsers, headWardenUsers, wardenUsers, totalStudents, approvedResidents, occupiedRooms] = await Promise.all([
+            User.find({ role: "INCHARGE" }).select("isActive").lean(),
+            User.find({ role: "HEADWARDEN" }).select("isActive").lean(),
+            User.find({ role: "WARDEN" }).select("isActive").lean(),
+            User.countDocuments({ role: "STUDENT" }),
+            StudentRoster.countDocuments({ admissionStatus: "APPROVED" }),
+            RoomOccupancy.countDocuments({ currentOccupancy: { $gt: 0 } }).catch(() => 0)
         ]);
 
-        // 9. Security
-        const securityUsers = await User.find({
-            role: { $nin: ["MAIN_ADMIN", "ADMIN"] },
-            $or: [{ role: "SECURITY" }, { dashboardPermissions: "SECURITY" }]
-        }).select("name email phoneNumber designation isActive").lean();
-        const securityStaffActive = securityUsers.filter(u => u.isActive !== false).length;
-        const securityAlerts = await SecurityIncident.countDocuments({ status: { $in: ["REPORTED", "IN_PROGRESS", "ESCALATED"] } }).catch(() => 0);
-        const totalSecurityIncidents = await SecurityIncident.countDocuments().catch(() => 0);
+        const inchargeActive = inchargeUsers.filter(u => u.isActive !== false).length;
+        const headWardenActive = headWardenUsers.filter(u => u.isActive !== false).length;
+        const wardenActive = wardenUsers.filter(u => u.isActive !== false).length;
 
-        // 10. Anti-Ragging (Strictly protected counts)
-        const antiRaggingSquad = await User.find({
-            role: { $nin: ["MAIN_ADMIN", "ADMIN"] },
-            $or: [{ role: "ANTI_RAGGING" }, { dashboardPermissions: "ANTI_RAGGING" }]
-        }).select("name email phoneNumber designation isActive").lean();
-        const antiRaggingCasesCount = await AntiRaggingCase.countDocuments().catch(() => 0);
-
-        const categories = [
+        const systemCategories = [
             {
                 key: "incharge",
                 title: "Hostel Incharge",
                 type: "ADMIN_ROLE",
                 role: "INCHARGE",
                 description: "Institution-wide operational governance, inter-departmental visibility & administrative escalation",
-                metrics: {
-                    activeAccounts: inchargeActive,
-                    totalAccounts: inchargeUsers.length
-                },
+                metrics: { activeAccounts: inchargeActive, totalAccounts: inchargeUsers.length },
                 summary: `${inchargeActive} active administrative account${inchargeActive === 1 ? "" : "s"}`,
                 status: inchargeActive > 0 ? "Operational" : "Attention Needed"
             },
@@ -1514,10 +1837,7 @@ exports.getOperationalCategories = async (req, res) => {
                 type: "ADMIN_ROLE",
                 role: "HEADWARDEN",
                 description: "Senior resident disciplinary authority, floor coordination & institutional hostel oversight",
-                metrics: {
-                    activeAccounts: headWardenActive,
-                    totalAccounts: headWardenUsers.length
-                },
+                metrics: { activeAccounts: headWardenActive, totalAccounts: headWardenUsers.length },
                 summary: `${headWardenActive} active residential governance account${headWardenActive === 1 ? "" : "s"}`,
                 status: headWardenActive > 0 ? "Operational" : "Attention Needed"
             },
@@ -1527,10 +1847,7 @@ exports.getOperationalCategories = async (req, res) => {
                 type: "ADMIN_ROLE",
                 role: "WARDEN",
                 description: "Residential block supervision, gate pass verification & daily student welfare",
-                metrics: {
-                    activeAccounts: wardenActive,
-                    totalAccounts: wardenUsers.length
-                },
+                metrics: { activeAccounts: wardenActive, totalAccounts: wardenUsers.length },
                 summary: `${wardenActive} active block warden${wardenActive === 1 ? "" : "s"}`,
                 status: wardenActive > 0 ? "Operational" : "Attention Needed"
             },
@@ -1539,123 +1856,13 @@ exports.getOperationalCategories = async (req, res) => {
                 title: "Students",
                 type: "POPULATION",
                 description: "Institutional student community, verified resident roster & hostel room allocation",
-                metrics: {
-                    totalStudents,
-                    activeResidents: approvedResidents,
-                    occupiedRooms,
-                    totalRooms: 77,
-                    bedCapacity: 154
-                },
+                metrics: { totalStudents, activeResidents: approvedResidents, occupiedRooms, totalRooms: 77, bedCapacity: 154 },
                 summary: `${approvedResidents} active resident${approvedResidents === 1 ? "" : "s"} · ${occupiedRooms}/77 rooms occupied`,
                 status: "Operational"
-            },
-            {
-                key: "plumbing",
-                title: "Plumber",
-                type: "MAINTENANCE_DEPT",
-                departmentCode: "PLUMBING",
-                departmentId: plumbing.departmentId,
-                description: "Water supply, sanitary fittings, pipe fixtures, leakage repairs & bathroom drainage",
-                metrics: {
-                    activeStaff: plumbing.activeStaff,
-                    openJobs: plumbing.openJobs,
-                    pending: plumbing.pending,
-                    inProgress: plumbing.inProgress,
-                    resolved: plumbing.resolved,
-                    overdue: plumbing.overdue,
-                    totalAssigned: plumbing.totalAssigned
-                },
-                summary: `${plumbing.activeStaff} staff active · ${plumbing.openJobs} open jobs`,
-                status: plumbing.openJobs > 0 ? (plumbing.overdue > 0 ? "SLA Overdue" : "In Progress") : "All Clear"
-            },
-            {
-                key: "electrical",
-                title: "Electrician",
-                type: "MAINTENANCE_DEPT",
-                departmentCode: "ELECTRICAL",
-                departmentId: electrical.departmentId,
-                description: "Electrical infrastructure, lighting, power switches, fans, board maintenance & power backup",
-                metrics: {
-                    activeStaff: electrical.activeStaff,
-                    openJobs: electrical.openJobs,
-                    pending: electrical.pending,
-                    inProgress: electrical.inProgress,
-                    resolved: electrical.resolved,
-                    overdue: electrical.overdue,
-                    totalAssigned: electrical.totalAssigned
-                },
-                summary: `${electrical.activeStaff} staff active · ${electrical.openJobs} open jobs`,
-                status: electrical.openJobs > 0 ? (electrical.overdue > 0 ? "SLA Overdue" : "In Progress") : "All Clear"
-            },
-            {
-                key: "workshop",
-                title: "Workshop",
-                type: "MAINTENANCE_DEPT",
-                departmentCode: "WORKSHOP",
-                departmentId: workshop.departmentId,
-                description: "Carpentry, metalwork, bed frames, study tables, cupboard locks & door hinge repairs",
-                metrics: {
-                    activeStaff: workshop.activeStaff,
-                    openJobs: workshop.openJobs,
-                    pending: workshop.pending,
-                    inProgress: workshop.inProgress,
-                    resolved: workshop.resolved,
-                    overdue: workshop.overdue,
-                    totalAssigned: workshop.totalAssigned
-                },
-                summary: `${workshop.activeStaff} staff active · ${workshop.openJobs} open jobs`,
-                status: workshop.openJobs > 0 ? (workshop.overdue > 0 ? "SLA Overdue" : "In Progress") : "All Clear"
-            },
-            {
-                key: "cleaning",
-                title: "Cleaning Staff",
-                type: "MAINTENANCE_DEPT",
-                departmentCode: "CLEANING",
-                departmentId: cleaning.departmentId,
-                description: "Unified hostel cleaning, washrooms, corridors, waste clearance, and environmental hygiene",
-                metrics: {
-                    activeStaff: cleaning.activeStaff,
-                    openJobs: cleaning.openJobs,
-                    pending: cleaning.pending,
-                    inProgress: cleaning.inProgress,
-                    resolved: cleaning.resolved,
-                    overdue: cleaning.overdue,
-                    totalAssigned: cleaning.totalAssigned
-                },
-                summary: `${cleaning.activeStaff} staff active · ${cleaning.openJobs} open jobs`,
-                status: cleaning.openJobs > 0 ? (cleaning.overdue > 0 ? "SLA Overdue" : "In Progress") : "All Clear"
-            },
-            {
-                key: "security",
-                title: "Security",
-                type: "SECURITY_TEAM",
-                departmentCode: "SECURITY",
-                departmentId: securityUsers[0]?.departmentId || null,
-                description: "Campus checkpoint surveillance, perimeter watch, unauthorized access logging & patrol monitoring",
-                metrics: {
-                    activeStaff: securityStaffActive,
-                    securityAlerts,
-                    totalIncidents: totalSecurityIncidents
-                },
-                summary: `${securityStaffActive} security staff active · ${securityAlerts} active alerts`,
-                status: securityAlerts > 0 ? "Alert Active" : "Perimeter Secure"
-            },
-            {
-                key: "anti_ragging",
-                title: "Anti-Ragging",
-                type: "CONFIDENTIAL_MODULE",
-                departmentCode: "ANTI_RAGGING",
-                description: "Confidential Anti-Ragging Cell, protected investigation records, committee hearings & compliance tracking",
-                metrics: {
-                    activeStaff: antiRaggingSquad.filter(u => u.isActive).length,
-                    caseCount: antiRaggingCasesCount
-                },
-                summary: `${antiRaggingCasesCount} confidential cases · Protected Cell`,
-                status: "Confidential Clearance"
             }
         ];
 
-        res.json({ success: true, categories });
+        res.json({ success: true, categories, systemCategories });
     } catch (err) {
         res.status(500).json({ message: "Failed to fetch operational categories", error: err.message });
     }
@@ -1754,22 +1961,27 @@ exports.getOperationalCategoryDetail = async (req, res) => {
             });
         }
 
-        // 3. Maintenance Departments: plumbing, electrical, workshop, cleaning
-        if (["plumbing", "electrical", "workshop", "cleaning"].includes(key)) {
-            const codeMap = {
-                plumbing: { code: "PLUMBING", title: "Plumber", subtitle: "Plumbing & Sanitary Maintenance" },
-                electrical: { code: "ELECTRICAL", title: "Electrician", subtitle: "Electrical & Lighting Infrastructure" },
-                workshop: { code: "WORKSHOP", title: "Workshop", subtitle: "Carpentry, Locks & Furniture Repairs" },
-                cleaning: { code: "CLEANING", title: "Cleaning Staff", subtitle: "Hygiene, Sanitation & Environmental Cleanliness" }
-            };
-            const cfg = codeMap[key];
-            const dept = await Department.findOne({ code: cfg.code, isSystem: true })
+        // 3. Maintenance & Custom Operational Departments (dynamic lookup by code or _id)
+        if (!["security", "anti_ragging"].includes(key)) {
+            const mongoose = require("mongoose");
+            const codeQuery = key.toUpperCase();
+            const deptQuery = mongoose.Types.ObjectId.isValid(key)
+                ? { $or: [{ _id: key }, { code: codeQuery }] }
+                : { code: codeQuery };
+
+            const dept = await Department.findOne(deptQuery)
                 .populate("supervisor", "name email staffRole designation phoneNumber")
                 .lean();
 
             if (!dept) {
-                return res.status(404).json({ message: `Department ${cfg.code} not found.` });
+                return res.status(404).json({ message: `Department ${codeQuery} not found.` });
             }
+
+            const cfg = {
+                code: dept.code,
+                title: dept.name,
+                subtitle: dept.description || `${dept.name} Operational Department`
+            };
 
             // Staff allocated to this department
             const staffList = await User.find({
@@ -2841,79 +3053,253 @@ exports.adminResetUserPassword = async (req, res) => {
     }
 };
 
-// ─── DEPARTMENT COMPLAINT ANALYTICS (Screenshot 1) ───────────────────────────
+// ─── IST DATE RANGE HELPER FOR ANALYTICS ────────────────────────────────────
+function resolveIstDateRange(range = "14d", startParam = null, endParam = null) {
+    const now = new Date();
+    const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+    const istNow = new Date(now.getTime() + IST_OFFSET_MS);
+
+    const istStartOfDayUtc = (daysAgo) => {
+        const d = new Date(istNow);
+        d.setUTCDate(d.getUTCDate() - daysAgo);
+        d.setUTCHours(0, 0, 0, 0);
+        return new Date(d.getTime() - IST_OFFSET_MS);
+    };
+
+    const norm = String(range || "14d").toLowerCase().trim();
+
+    if (norm === "custom" && (startParam || endParam)) {
+        const startDate = startParam ? new Date(`${startParam}T00:00:00.000+05:30`) : null;
+        const endDate = endParam ? new Date(`${endParam}T23:59:59.999+05:30`) : now;
+        return {
+            rangeKey: "custom",
+            startDate: startDate && !isNaN(startDate.getTime()) ? startDate : null,
+            endDate: endDate && !isNaN(endDate.getTime()) ? endDate : now
+        };
+    }
+
+    if (norm === "24h" || norm.includes("24 hour")) {
+        return { rangeKey: "24h", startDate: new Date(now.getTime() - 24 * 60 * 60 * 1000), endDate: now };
+    }
+    if (norm === "7d" || norm.includes("7 day")) {
+        return { rangeKey: "7d", startDate: istStartOfDayUtc(6), endDate: now };
+    }
+    if (norm === "14d" || norm.includes("14 day")) {
+        return { rangeKey: "14d", startDate: istStartOfDayUtc(13), endDate: now };
+    }
+    if (norm === "30d" || norm.includes("30 day")) {
+        return { rangeKey: "30d", startDate: istStartOfDayUtc(29), endDate: now };
+    }
+    if (norm === "90d" || norm.includes("90 day")) {
+        return { rangeKey: "90d", startDate: istStartOfDayUtc(89), endDate: now };
+    }
+    if (norm === "all" || norm.includes("all time")) {
+        return { rangeKey: "all", startDate: null, endDate: now };
+    }
+
+    return { rangeKey: "14d", startDate: istStartOfDayUtc(13), endDate: now };
+}
+
+// ─── DEPARTMENT COMPLAINT ANALYTICS (Date-Filtered & Drill-Down) ─────────────
 exports.getDepartmentComplaintAnalytics = async (req, res) => {
     try {
-        const { range = "7d", mode = "incoming" } = req.query; // mode: "incoming" | "open"
+        const mongoose = require("mongoose");
+        const {
+            range = "14d",
+            mode = "incoming",
+            departmentId = "",
+            startDate: startParam = "",
+            endDate: endParam = "",
+            page = "1",
+            limit = "10"
+        } = req.query;
+
         const now = new Date();
-        let startDate = null;
+        const overdueCutoff = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+        const { rangeKey, startDate, endDate } = resolveIstDateRange(range, startParam, endParam);
 
-        const normalizedRange = String(range).toLowerCase().trim();
-        if (normalizedRange === "24h" || normalizedRange.includes("24 hours")) {
-            startDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        } else if (normalizedRange === "7d" || normalizedRange.includes("7 days")) {
-            startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        } else if (normalizedRange === "14d" || normalizedRange.includes("14 days")) {
-            startDate = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-        } else if (normalizedRange === "30d" || normalizedRange.includes("30 days")) {
-            startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        }
-
-        // Fetch legitimate service departments
-        const rawDepts = await Department.find().sort({ name: 1 }).lean();
+        // Fetch canonical operational departments (exclude synthetic QA/test records)
+        const rawDepts = await Department.find().sort({ isSystem: -1, name: 1 }).lean();
         const depts = rawDepts.filter(d => !isSyntheticDeptRecord(d));
+        const deptIds = depts.map(d => d._id);
 
-        // Query complaints
-        const complaintFilter = {};
-        if (startDate) {
-            complaintFilter.createdAt = { $gte: startDate };
+        const matchStage = {
+            departmentId: { $in: deptIds }
+        };
+        if (startDate || endDate) {
+            matchStage.createdAt = {};
+            if (startDate) matchStage.createdAt.$gte = startDate;
+            if (endDate) matchStage.createdAt.$lte = endDate;
         }
         if (mode === "open") {
-            complaintFilter.status = { $in: ["Pending", "In Progress", "Reopened"] };
-            complaintFilter.lifecycleState = { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] };
+            matchStage.status = { $in: ["Pending", "In Progress", "Reopened"] };
+            matchStage.lifecycleState = { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] };
         }
 
-        const complaints = await Complaint.find(complaintFilter)
-            .select("departmentId status createdAt resolvedAt escalationLevel lifecycleState")
-            .lean();
+        const aggRows = await Complaint.aggregate([
+            { $match: matchStage },
+            {
+                $project: {
+                    departmentId: 1,
+                    createdAt: 1,
+                    resolvedAt: 1,
+                    isResolved: {
+                        $or: [
+                            { $eq: ["$status", "Resolved"] },
+                            { $in: ["$lifecycleState", ["RESOLVED", "CONFIRMED", "CLOSED"]] }
+                        ]
+                    },
+                    isInProgRaw: {
+                        $or: [
+                            { $eq: ["$status", "In Progress"] },
+                            { $eq: ["$lifecycleState", "IN_PROGRESS"] }
+                        ]
+                    },
+                    isReopenedRaw: {
+                        $or: [
+                            { $eq: ["$status", "Reopened"] },
+                            { $eq: ["$lifecycleState", "REOPENED"] }
+                        ]
+                    },
+                    isEscalated: { $gt: [{ $ifNull: ["$escalationLevel", 0] }, 0] }
+                }
+            },
+            {
+                $project: {
+                    departmentId: 1,
+                    isResolved: 1,
+                    isInProgress: { $and: [{ $not: "$isResolved" }, "$isInProgRaw"] },
+                    isReopened: { $and: [{ $not: "$isResolved" }, { $not: "$isInProgRaw" }, "$isReopenedRaw"] },
+                    isPending: { $and: [{ $not: "$isResolved" }, { $not: "$isInProgRaw" }, { $not: "$isReopenedRaw" }] },
+                    isOverdue: {
+                        $and: [
+                            { $not: "$isResolved" },
+                            { $or: ["$isEscalated", { $lt: ["$createdAt", overdueCutoff] }] }
+                        ]
+                    },
+                    resolutionHours: {
+                        $cond: [
+                            { $and: ["$isResolved", { $ne: ["$resolvedAt", null] }, { $gte: ["$resolvedAt", "$createdAt"] }] },
+                            { $divide: [{ $subtract: ["$resolvedAt", "$createdAt"] }, 3600000] },
+                            null
+                        ]
+                    }
+                }
+            },
+            {
+                $group: {
+                    _id: "$departmentId",
+                    count: { $sum: 1 },
+                    pendingCount: { $sum: { $cond: ["$isPending", 1, 0] } },
+                    inProgressCount: { $sum: { $cond: ["$isInProgress", 1, 0] } },
+                    reopenedCount: { $sum: { $cond: ["$isReopened", 1, 0] } },
+                    resolvedCount: { $sum: { $cond: ["$isResolved", 1, 0] } },
+                    overdueCount: { $sum: { $cond: ["$isOverdue", 1, 0] } },
+                    avgResolutionHours: { $avg: "$resolutionHours" }
+                }
+            }
+        ]);
+
+        const aggMap = new Map(aggRows.map(r => [String(r._id), r]));
 
         const deptStats = depts.map(d => {
-            const deptIdStr = String(d._id);
-            const deptComplaints = complaints.filter(c => String(c.departmentId) === deptIdStr);
-            const resolvedCount = deptComplaints.filter(c =>
-                c.status === "Resolved" || ["RESOLVED", "CONFIRMED", "CLOSED"].includes(c.lifecycleState)
-            ).length;
-            const overdueCount = deptComplaints.filter(c => {
-                const isResolved = c.status === "Resolved" || ["RESOLVED", "CONFIRMED", "CLOSED"].includes(c.lifecycleState);
-                const ageHours = (now - new Date(c.createdAt)) / 3600000;
-                return !isResolved && (ageHours > 48 || (c.escalationLevel || 0) > 0);
-            }).length;
-
+            const agg = aggMap.get(String(d._id));
+            const count = agg?.count || 0;
+            const resolvedCount = agg?.resolvedCount || 0;
+            const resolutionRate = count > 0 ? Math.round((resolvedCount / count) * 100) : 0;
             return {
                 id: d._id,
                 name: d.name,
                 code: d.code,
-                count: deptComplaints.length,
-                pendingCount: deptComplaints.filter(c => c.status === "Pending" || (!c.status && c.lifecycleState !== "RESOLVED")).length,
-                inProgressCount: deptComplaints.filter(c => c.status === "In Progress" || c.lifecycleState === "IN_PROGRESS").length,
-                reopenedCount: deptComplaints.filter(c => c.status === "Reopened" || c.lifecycleState === "REOPENED").length,
+                isActive: d.isActive !== false,
+                count,
+                pendingCount: agg?.pendingCount || 0,
+                inProgressCount: agg?.inProgressCount || 0,
+                reopenedCount: agg?.reopenedCount || 0,
                 resolvedCount,
-                overdueCount
+                overdueCount: agg?.overdueCount || 0,
+                resolutionRate,
+                avgResolutionHours: agg?.avgResolutionHours != null ? Number(agg.avgResolutionHours.toFixed(1)) : null
             };
         });
 
         const totalCount = deptStats.reduce((sum, d) => sum + d.count, 0);
-        const totalOverdue = deptStats.reduce((sum, d) => sum + d.overdueCount, 0);
+        const totalPending = deptStats.reduce((sum, d) => sum + d.pendingCount, 0);
+        const totalInProgress = deptStats.reduce((sum, d) => sum + d.inProgressCount, 0);
+        const totalReopened = deptStats.reduce((sum, d) => sum + d.reopenedCount, 0);
         const totalResolved = deptStats.reduce((sum, d) => sum + d.resolvedCount, 0);
+        const totalOverdue = deptStats.reduce((sum, d) => sum + d.overdueCount, 0);
+
+        // Optional Department Drill-Down (filtered by BOTH departmentId AND date range)
+        let drilldown = null;
+        if (departmentId && mongoose.Types.ObjectId.isValid(departmentId)) {
+            const selectedDept = deptStats.find(d => String(d.id) === String(departmentId));
+            if (selectedDept) {
+                const parsedPage = Math.max(parseInt(page, 10) || 1, 1);
+                const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 50);
+                const skip = (parsedPage - 1) * parsedLimit;
+
+                const drillMatch = {
+                    ...matchStage,
+                    departmentId: new mongoose.Types.ObjectId(departmentId)
+                };
+
+                const [drillTotal, drillDocs] = await Promise.all([
+                    Complaint.countDocuments(drillMatch),
+                    Complaint.find(drillMatch)
+                        .populate("studentId", "name fullName doorNumber prn")
+                        .populate("assignedTo", "name designation staffRole")
+                        .sort({ createdAt: -1 })
+                        .skip(skip)
+                        .limit(parsedLimit)
+                        .lean()
+                ]);
+
+                drilldown = {
+                    department: selectedDept,
+                    page: parsedPage,
+                    limit: parsedLimit,
+                    totalComplaints: drillTotal,
+                    totalPages: Math.max(Math.ceil(drillTotal / parsedLimit), 1),
+                    complaints: drillDocs.map(c => {
+                        const isResolved = c.status === "Resolved" || ["RESOLVED", "CONFIRMED", "CLOSED"].includes(c.lifecycleState);
+                        const isOverdue = !isResolved && (c.createdAt < overdueCutoff || (c.escalationLevel || 0) > 0);
+                        return {
+                            id: c._id,
+                            complaintId: `#${String(c._id).slice(-6).toUpperCase()}`,
+                            title: c.title,
+                            status: c.status,
+                            lifecycleState: c.lifecycleState,
+                            priority: c.priority || "Medium",
+                            doorNumber: c.doorNumber || c.studentId?.doorNumber || "General",
+                            studentName: c.studentId?.fullName || c.studentId?.name || "Student",
+                            assignedTo: c.assignedTo?.name || "Unassigned",
+                            createdAt: c.createdAt,
+                            resolvedAt: c.resolvedAt || null,
+                            isOverdue
+                        };
+                    })
+                };
+            }
+        }
 
         res.json({
             success: true,
             mode,
-            range,
+            range: rangeKey,
+            dateBounds: {
+                startDate: startDate ? startDate.toISOString() : null,
+                endDate: endDate ? endDate.toISOString() : null,
+                timezone: "Asia/Kolkata"
+            },
             totalCount,
-            totalOverdue,
+            totalPending,
+            totalInProgress,
+            totalReopened,
             totalResolved,
-            departments: deptStats
+            totalOverdue,
+            departments: deptStats,
+            drilldown
         });
     } catch (err) {
         res.status(500).json({ success: false, message: "Failed to generate department complaint analytics", error: err.message });

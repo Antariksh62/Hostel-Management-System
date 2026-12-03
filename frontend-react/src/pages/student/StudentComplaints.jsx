@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useState, useCallback } from "react";
-import { ClipboardList, Plus, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
+import { ClipboardList, Plus, Loader2, CheckCircle2, AlertCircle, Shield } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, PageHeader } from "@/components/hms/app-shell";
@@ -43,6 +43,8 @@ const generateSubmissionKey = () => (
     : `sub-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`
 );
 
+const ANTI_RAGGING_CONFIRM_PHRASE = "I CONFIRM THIS IS AN ANTI-RAGGING COMPLAINT";
+
 export default function StudentComplaints() {
   const { user } = useContext(AuthContext);
   const { socket } = useSocket();
@@ -62,6 +64,29 @@ export default function StudentComplaints() {
   const [attachments, setAttachments] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [submissionKey, setSubmissionKey] = useState(generateSubmissionKey);
+  const [showAntiRaggingConfirm, setShowAntiRaggingConfirm] = useState(false);
+  const [antiRaggingConfirmInput, setAntiRaggingConfirmInput] = useState("");
+
+  const isAntiRaggingSelected = (() => {
+    const deptList = configuredDepartments.length > 0 ? configuredDepartments : DEFAULT_DEPARTMENTS;
+    const deptObj = deptList.find(d => d.value === department || d.name === department || d.code === department);
+    const norm = String(department || "").trim().toLowerCase();
+    return deptObj?.code === "ANTI_RAGGING" || norm === "anti-ragging" || norm === "anti ragging" || norm === "ragging";
+  })();
+
+  const isAntiRaggingPhraseValid = antiRaggingConfirmInput.trim() === ANTI_RAGGING_CONFIRM_PHRASE;
+
+  const handleDepartmentChange = (nextDept) => {
+    setDepartment(nextDept);
+    const deptList = configuredDepartments.length > 0 ? configuredDepartments : DEFAULT_DEPARTMENTS;
+    const deptObj = deptList.find(d => d.value === nextDept || d.name === nextDept || d.code === nextDept);
+    const norm = String(nextDept || "").trim().toLowerCase();
+    const nextIsAntiRagging = deptObj?.code === "ANTI_RAGGING" || norm === "anti-ragging" || norm === "anti ragging" || norm === "ragging";
+    if (!nextIsAntiRagging) {
+      setShowAntiRaggingConfirm(false);
+      setAntiRaggingConfirmInput("");
+    }
+  };
 
   // Feedback State for selected complaint
   const [feedbackSatisfied, setFeedbackSatisfied] = useState(null);
@@ -185,15 +210,9 @@ export default function StudentComplaints() {
     };
   }, [socket, user]);
 
-  // Submit New Complaint
-  async function handleSubmitComplaint(e) {
-    e.preventDefault();
+  // Submit New Complaint (core submission after any required confirmation)
+  async function executeSubmitComplaint() {
     if (submitting) return; // Prevent accidental double submissions
-    if (!title.trim() || !description.trim()) {
-      toast.error("Please enter a title and description.");
-      return;
-    }
-
     setSubmitting(true);
     try {
       const deptList = configuredDepartments.length > 0 ? configuredDepartments : DEFAULT_DEPARTMENTS;
@@ -243,6 +262,8 @@ export default function StudentComplaints() {
       setTitle("");
       setDescription("");
       setAttachments([]);
+      setShowAntiRaggingConfirm(false);
+      setAntiRaggingConfirmInput("");
       setOpenNew(false);
       // Generate a fresh unique submission key for the next complaint
       setSubmissionKey(generateSubmissionKey());
@@ -257,7 +278,9 @@ export default function StudentComplaints() {
         fetchMyComplaints();
       }
     } catch (err) {
-      // Intentionally keep submissionKey unchanged so retrying the same submission uses the same key
+      // Intentionally keep submissionKey, form data, and attachments unchanged so retrying works safely
+      setShowAntiRaggingConfirm(false);
+      setOpenNew(true);
       if (!err.response) {
         toast.warning("Network issue. Server outcome unknown — please check your complaints list or retry.");
       } else {
@@ -266,6 +289,24 @@ export default function StudentComplaints() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleSubmitComplaint(e) {
+    e.preventDefault();
+    if (submitting) return;
+    if (!title.trim() || !description.trim()) {
+      toast.error("Please enter a title and description.");
+      return;
+    }
+
+    if (isAntiRaggingSelected) {
+      setAntiRaggingConfirmInput("");
+      setOpenNew(false);
+      setShowAntiRaggingConfirm(true);
+      return;
+    }
+
+    await executeSubmitComplaint();
   }
 
   // Submit Feedback
@@ -376,31 +417,31 @@ export default function StudentComplaints() {
 
       {/* New Complaint Dialog */}
       <Dialog open={openNew} onOpenChange={setOpenNew}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
+        <DialogContent className="w-[calc(100vw-1.5rem)] sm:w-[92vw] sm:max-w-[680px] max-h-[90dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 box-border">
+          <DialogHeader className="pr-6 text-left">
             <DialogTitle>{isResident ? "Report a problem" : "Submit Confidential Incident Report"}</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="break-words">
               {isResident
                 ? `Let the maintenance team or Anti-Ragging committee know what needs attention in room ${user?.doorNumber || "your room"}.`
                 : "Submit a confidential incident report directly to the institutional Anti-Ragging Committee."}
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSubmitComplaint} className="space-y-4">
+          <form onSubmit={handleSubmitComplaint} className="space-y-4 min-w-0 w-full">
             {department === "Anti-Ragging" && (
-              <div className="rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
+              <div className="rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 break-words">
                 <p className="font-semibold mb-1">🛡️ Strictly Confidential Anti-Ragging Case</p>
                 <p>This report bypasses general hostel wardens and maintenance employees. It is routed directly and exclusively to the authorized PICT Anti-Ragging Committee and Central Executive Authority.</p>
               </div>
             )}
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0 w-full">
               <Label htmlFor="dept" className="font-semibold text-foreground">Responsible Department <span className="text-destructive">*</span></Label>
-              <Select value={department} onValueChange={setDepartment}>
-                <SelectTrigger id="dept" className="h-11 font-medium">
+              <Select value={department} onValueChange={handleDepartmentChange}>
+                <SelectTrigger id="dept" className="h-11 w-full min-w-0 font-medium text-left">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="max-w-[calc(100vw-2rem)]">
                   {(isResident
                     ? (configuredDepartments.length > 0 ? configuredDepartments : DEFAULT_DEPARTMENTS)
                     : [
@@ -408,20 +449,20 @@ export default function StudentComplaints() {
                         { label: "Campus Security & Safety (Security Officers)", value: "Security", code: "SECURITY" },
                       ]
                   ).map((d) => (
-                    <SelectItem key={d.code || d.value} value={d.value}>
+                    <SelectItem key={d.code || d.value} value={d.value} className="whitespace-normal break-words">
                       {d.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-[11px] text-muted-foreground italic">
+              <p className="text-[11px] text-muted-foreground italic break-words whitespace-normal leading-relaxed">
                 {isResident
                   ? "* The student's department selection is the definitive routing decision. Your complaint will be routed immediately to this department and auto-assigned to an active technician."
                   : "* Non-resident institutional reporting is restricted to safety and confidential anti-ragging incident routes."}
               </p>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0 w-full">
               <Label htmlFor="title">Summary</Label>
               <Input
                 id="title"
@@ -430,11 +471,11 @@ export default function StudentComplaints() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Bathroom tap leaking constantly"
-                className="h-11"
+                className="h-11 w-full min-w-0 box-border"
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0 w-full">
               <Label htmlFor="desc">Details</Label>
               <Textarea
                 id="desc"
@@ -444,24 +485,110 @@ export default function StudentComplaints() {
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Describe where the problem is and how long it's been happening..."
+                className="w-full min-w-0 box-border resize-y"
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0 w-full">
               <Label>Photos or video (optional)</Label>
               <MediaUploader attachments={attachments} onChange={setAttachments} />
             </div>
 
-            <DialogFooter className="gap-2 sm:gap-0 pt-2">
-              <Button type="button" variant="outline" onClick={() => setOpenNew(false)}>
+            <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 w-full">
+              <Button type="button" variant="outline" onClick={() => setOpenNew(false)} className="w-full sm:w-auto">
                 Cancel
               </Button>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" disabled={submitting} className="w-full sm:w-auto">
                 {submitting ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
                 Submit complaint
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Anti-Ragging Explicit Type-to-Confirm Dialog */}
+      <Dialog
+        open={showAntiRaggingConfirm}
+        onOpenChange={(open) => {
+          if (submitting) return;
+          setShowAntiRaggingConfirm(open);
+          if (!open) {
+            setAntiRaggingConfirmInput("");
+            setOpenNew(true);
+          }
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-1.5rem)] sm:w-[92vw] sm:max-w-[540px] max-h-[90dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 box-border">
+          <DialogHeader className="pr-6 text-left">
+            <DialogTitle className="flex items-center gap-2 text-base sm:text-lg">
+              <Shield className="size-5 text-amber-600 shrink-0" />
+              <span>Confirm Anti-Ragging Report</span>
+            </DialogTitle>
+            <DialogDescription className="break-words text-left">
+              You have selected <strong>Anti-Ragging</strong> as the responsible department.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 min-w-0 w-full text-sm">
+            <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed break-words">
+              Anti-Ragging reports are handled through a confidential reporting and investigation process.
+              Please confirm that you intend to submit this report under the Anti-Ragging category.
+            </p>
+
+            <div className="space-y-2 min-w-0 w-full">
+              <p className="text-xs font-medium text-foreground">To continue, type:</p>
+              <div className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 font-mono text-xs sm:text-sm font-semibold text-foreground select-all break-words">
+                {ANTI_RAGGING_CONFIRM_PHRASE}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 min-w-0 w-full">
+              <Label htmlFor="anti-ragging-confirm-input" className="text-xs font-semibold">
+                Confirmation phrase <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="anti-ragging-confirm-input"
+                type="text"
+                autoComplete="off"
+                value={antiRaggingConfirmInput}
+                onChange={(e) => setAntiRaggingConfirmInput(e.target.value)}
+                placeholder="Type the confirmation phrase exactly..."
+                disabled={submitting}
+                className="h-11 w-full min-w-0 box-border font-mono text-xs sm:text-sm"
+              />
+              {antiRaggingConfirmInput.length > 0 && !isAntiRaggingPhraseValid && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Please match the confirmation phrase above exactly.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 w-full">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={submitting}
+              onClick={() => {
+                setShowAntiRaggingConfirm(false);
+                setAntiRaggingConfirmInput("");
+                setOpenNew(true);
+              }}
+              className="w-full sm:w-auto"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={submitting || !isAntiRaggingPhraseValid}
+              onClick={executeSubmitComplaint}
+              className="w-full sm:w-auto"
+            >
+              {submitting ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
+              Confirm and Submit
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

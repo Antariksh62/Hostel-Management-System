@@ -13,6 +13,8 @@ import {
 import api from "@/services/api";
 import { toast } from "sonner";
 import SlaBadge from "./SlaBadge";
+import DepartmentStatusConfirmDialog from "./DepartmentStatusConfirmDialog";
+import AddStaffModal from "./AddStaffModal";
 
 export default function DepartmentDetailModal({ departmentId, open, onOpenChange, onComplaintClick, onStaffClick, readOnly = false }) {
   const queryClient = useQueryClient();
@@ -20,6 +22,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
   const [complaintStatusFilter, setComplaintStatusFilter] = useState("all");
   const [showAssignStaff, setShowAssignStaff] = useState(false);
   const [selectedStaffToAssign, setSelectedStaffToAssign] = useState("");
+  const [statusConfirmTargetActive, setStatusConfirmTargetActive] = useState(null);
   const [transferTarget, setTransferTarget] = useState(null); // staff member being transferred
   const [transferForm, setTransferForm] = useState({
     targetDepartmentId: "",
@@ -432,41 +435,15 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                     </Button>
                   </div>
 
-                  {/* Assign Staff Inline Selector */}
-                  {showAssignStaff && (
-                    <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-blue-900 dark:text-blue-300">
-                          Assign Existing Staff Member to {dept.name}
-                        </span>
-                        <button onClick={() => setShowAssignStaff(false)} className="text-slate-400 hover:text-slate-600">
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={selectedStaffToAssign}
-                          onChange={(e) => setSelectedStaffToAssign(e.target.value)}
-                          className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-white dark:bg-slate-900"
-                        >
-                          <option value="">Select Employee to Allocate...</option>
-                          {assignableStaff.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} ({s.department || "General"}) · {s.designation} · {s.activeWorkload || 0} active jobs
-                            </option>
-                          ))}
-                        </select>
-                        <Button
-                          size="sm"
-                          onClick={() => assignStaffMutation.mutate(selectedStaffToAssign)}
-                          disabled={assignStaffMutation.isPending || !selectedStaffToAssign}
-                          className="cursor-pointer"
-                        >
-                          Confirm Assignment
-                        </Button>
-                      </div>
-                    </div>
-                  )}
+                  {/* Add Staff Member 3-Way Modal */}
+                  <AddStaffModal
+                    open={showAssignStaff}
+                    onOpenChange={setShowAssignStaff}
+                    departments={allDepts}
+                    defaultDepartment={dept}
+                    initialMode="manual"
+                    onSuccess={() => refetch()}
+                  />
 
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
                     <table className="w-full text-left text-xs">
@@ -1075,18 +1052,27 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      <input
-                        type="checkbox"
-                        id="deptActiveCheck"
-                        checked={editForm.isActive}
-                        disabled={readOnly}
-                        onChange={(e) => setEditForm({ ...editForm, isActive: e.target.checked })}
-                        className="rounded border-slate-300"
-                      />
-                      <label htmlFor="deptActiveCheck" className="text-xs text-slate-700 dark:text-slate-300 font-medium">
-                        Department Active (Deactivating will safely re-route open complaints to Management Review Queue without orphaning)
-                      </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      <div className="text-xs">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">Department Operational Status: </span>
+                        <Badge variant={dept?.isActive !== false ? "default" : "secondary"} className="ml-1">
+                          {dept?.isActive !== false ? "Active" : "Inactive"}
+                        </Badge>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Historical complaints, staff records, and audit logs remain intact when deactivated.
+                        </p>
+                      </div>
+                      {!readOnly && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={dept?.isActive !== false ? "outline" : "default"}
+                          onClick={() => setStatusConfirmTargetActive(!(dept?.isActive !== false))}
+                          className={`cursor-pointer ${dept?.isActive !== false ? "text-amber-600 border-amber-300 hover:bg-amber-50" : "bg-emerald-600 hover:bg-emerald-700 text-white"}`}
+                        >
+                          {dept?.isActive !== false ? "Deactivate Department" : "Activate Department"}
+                        </Button>
+                      )}
                     </div>
 
                     {!readOnly && (
@@ -1199,6 +1185,16 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      <DepartmentStatusConfirmDialog
+        open={statusConfirmTargetActive !== null}
+        onOpenChange={(v) => { if (!v) setStatusConfirmTargetActive(null); }}
+        department={dept}
+        targetActive={statusConfirmTargetActive}
+        onConfirmed={(updated) => {
+          if (updated) setEditForm(prev => ({ ...prev, isActive: updated.isActive !== false }));
+        }}
+      />
     </Dialog>
   );
 }

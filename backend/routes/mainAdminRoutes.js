@@ -1,5 +1,7 @@
 const express = require("express");
 const router = express.Router();
+const multer = require("multer");
+const path = require("path");
 const {
     authMiddleware,
     mainAdminOnlyMiddleware,
@@ -9,12 +11,27 @@ const {
 const controller = require("../controllers/mainAdminController");
 const permController = require("../controllers/permissionController");
 
+const staffExcelUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+        const ext = path.extname(file.originalname || "").toLowerCase();
+        if ([".xlsx", ".xls", ".csv"].includes(ext)) {
+            cb(null, true);
+        } else {
+            cb(new Error("File type not allowed. Please upload an Excel (.xlsx, .xls) or CSV file."));
+        }
+    }
+});
+
 // ─── DEPARTMENTS ─────────────────────────────────────────────────────────────
 router.get("/departments", authMiddleware, controller.getAllDepartments);
 router.get("/departments/:id", authMiddleware, controller.getDepartmentById);
+router.get("/departments/:id/dependencies", authMiddleware, mainAdminOnlyMiddleware, controller.getDepartmentDependencies);
 router.get("/departments/:id/history", authMiddleware, controller.getDepartmentHistory);
 router.post("/departments", authMiddleware, mainAdminOnlyMiddleware, controller.createDepartment);
 router.patch("/departments/:id", authMiddleware, mainAdminOnlyMiddleware, controller.updateDepartment);
+router.post("/departments/:id/toggle-status", authMiddleware, mainAdminOnlyMiddleware, controller.toggleDepartmentStatus);
 router.post("/departments/:id/assign-staff", authMiddleware, mainAdminOnlyMiddleware, controller.assignStaffToDepartment);
 router.post("/departments/:id/remove-staff", authMiddleware, mainAdminOnlyMiddleware, controller.removeStaffFromDepartment);
 router.post("/departments/:id/supervisor", authMiddleware, mainAdminOnlyMiddleware, controller.setDepartmentSupervisor);
@@ -44,6 +61,10 @@ router.get("/permissions/audit", authMiddleware, mainAdminOnlyMiddleware, permCo
 
 // ─── STAFF MANAGEMENT ────────────────────────────────────────────────────────
 router.get("/staff", authMiddleware, staffManagementMiddleware, controller.getAllStaff);
+router.get("/staff/search", authMiddleware, staffManagementMiddleware, controller.searchStaff);
+router.get("/staff/import-template", authMiddleware, staffManagementMiddleware, controller.downloadStaffImportTemplate);
+router.post("/staff/import-preview", authMiddleware, staffManagementMiddleware, staffExcelUpload.single("file"), controller.previewStaffImport);
+router.post("/staff/import-commit", authMiddleware, staffManagementMiddleware, controller.commitStaffImport);
 router.post("/staff", authMiddleware, staffManagementMiddleware, controller.createStaff);
 router.patch("/staff/:id", authMiddleware, staffManagementMiddleware, controller.updateStaff);
 router.post("/staff/:id/reset-password", authMiddleware, mainAdminOnlyMiddleware, controller.resetStaffPassword);
@@ -64,7 +85,7 @@ router.patch("/categories/:id", authMiddleware, mainAdminOnlyMiddleware, control
 // ─── GLOBAL MONITORING FEED & OVERVIEW ───────────────────────────────────────
 router.get("/monitoring/feed", authMiddleware, controller.getGlobalMonitoringFeed);
 router.get("/overview/stats", authMiddleware, controller.getSystemOverview);
-router.get("/analytics/department-complaints", authMiddleware, controller.getDepartmentComplaintAnalytics);
+router.get("/analytics/department-complaints", authMiddleware, mainAdminOnlyMiddleware, controller.getDepartmentComplaintAnalytics);
 router.get("/operational-categories", authMiddleware, controller.getOperationalCategories);
 router.get("/operational-categories/:key", authMiddleware, controller.getOperationalCategoryDetail);
 router.get("/operational-dashboard", authMiddleware, managementOnlyMiddleware, require("../controllers/inchargeDashboardController").getOperationalDashboard);

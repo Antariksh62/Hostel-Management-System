@@ -33,7 +33,7 @@ app.use(cors({
         return callback(new Error("CORS policy violation: Origin not allowed"));
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "X-Request-Id"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "X-Request-Id", "X-Idempotency-Key"],
     exposedHeaders: ["X-Request-Id", "X-Total-Count"],
     credentials: true
 }));

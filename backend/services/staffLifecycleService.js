@@ -24,6 +24,8 @@ async function createStaffAccount({
     departmentId,
     authorizedDepartments = [],
     isSupervisor = false,
+    isActive = true,
+    shift = "GENERAL",
     dashboardPermissions = [],
     actor
 }) {
@@ -43,9 +45,15 @@ async function createStaffAccount({
 
     if (phoneNumber && phoneNumber.trim()) {
         const cleanPhone = phoneNumber.trim().replace(/\D/g, "");
-        if (cleanPhone.length < 10) {
-            throw new Error("Phone number must contain at least 10 digits.");
+        if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+            throw new Error("Phone number must contain between 10 and 15 digits.");
         }
+    }
+
+    const validShifts = ["MORNING", "EVENING", "NIGHT", "GENERAL", "ON_CALL"];
+    const cleanShift = String(shift || "GENERAL").toUpperCase().trim();
+    if (!validShifts.includes(cleanShift)) {
+        throw new Error(`Invalid shift '${shift}'. Allowed: ${validShifts.join(", ")}.`);
     }
 
     if (employeeId && employeeId.trim()) {
@@ -55,8 +63,9 @@ async function createStaffAccount({
         }
     }
 
+    let deptDoc = null;
     if (departmentId) {
-        const deptDoc = await Department.findById(departmentId);
+        deptDoc = await Department.findById(departmentId);
         if (!deptDoc) {
             throw new Error("Selected department does not exist.");
         }
@@ -68,7 +77,11 @@ async function createStaffAccount({
             throw new Error("Hostel In-Charge is only authorized to manage operational staff accounts.");
         }
         // Ensure INCHARGE is not assigning MAIN_ADMIN or ANTI_RAGGING permissions
-        if (dashboardPermissions.includes("MAIN_ADMIN") || dashboardPermissions.includes("ANTI_RAGGING")) {
+        if (
+            dashboardPermissions.includes("MAIN_ADMIN") ||
+            dashboardPermissions.includes("ANTI_RAGGING") ||
+            deptDoc?.code === "ANTI_RAGGING"
+        ) {
             throw new Error("Hostel In-Charge cannot assign administrative or Anti-Ragging privileges.");
         }
     }
@@ -82,6 +95,15 @@ async function createStaffAccount({
     const hashedPassword = await bcrypt.hash(password, salt);
 
     const finalDesignation = designation || staffRole || "Technician";
+    const finalAuthDepts = Array.isArray(authorizedDepartments) ? [...authorizedDepartments] : [];
+    if (deptDoc && !finalAuthDepts.some(d => String(d) === String(deptDoc._id))) {
+        finalAuthDepts.push(deptDoc._id);
+    }
+
+    const finalPerms = Array.isArray(dashboardPermissions) ? [...dashboardPermissions] : [];
+    if (deptDoc?.code && !finalPerms.includes(deptDoc.code)) {
+        finalPerms.push(deptDoc.code);
+    }
 
     const newStaff = await Staff.create({
         name: name.trim(),
@@ -93,11 +115,12 @@ async function createStaffAccount({
         employeeId: employeeId ? employeeId.trim() : "",
         phoneNumber: phoneNumber ? phoneNumber.trim() : "",
         departmentId: departmentId || null,
-        authorizedDepartments: Array.isArray(authorizedDepartments) ? authorizedDepartments : [],
+        authorizedDepartments: finalAuthDepts,
         isSupervisor: Boolean(isSupervisor),
-        dashboardPermissions,
-        isActive: true,
-        isAvailable: true
+        dashboardPermissions: finalPerms,
+        shift: cleanShift,
+        isActive: isActive !== false,
+        isAvailable: isActive !== false
     });
 
     // If marked as supervisor for department, update Department record
@@ -116,8 +139,10 @@ async function createStaffAccount({
             designation: newStaff.designation,
             employeeId: newStaff.employeeId,
             departmentId: newStaff.departmentId,
+            shift: newStaff.shift,
+            isActive: newStaff.isActive,
             isSupervisor: newStaff.isSupervisor,
-            permissions: dashboardPermissions
+            permissions: finalPerms
         }
     });
 
@@ -133,6 +158,8 @@ async function createStaffAccount({
         departmentId: newStaff.departmentId,
         authorizedDepartments: newStaff.authorizedDepartments,
         isSupervisor: newStaff.isSupervisor,
+        shift: newStaff.shift,
+        isActive: newStaff.isActive,
         dashboardPermissions: newStaff.dashboardPermissions
     };
 }
