@@ -60,6 +60,14 @@ const UserSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: "Department"
     }],
+    assignedFloors: [{
+        type: String,
+        trim: true
+    }],
+    assignedBlocks: [{
+        type: String,
+        trim: true
+    }],
     dashboardPermissions: [{
         type: String,
         uppercase: true,
@@ -86,6 +94,20 @@ const UserSchema = new mongoose.Schema({
     refreshTokenHash: {
         type: String,
         default: null
+    },
+    tokenInvalidBefore: {
+        type: Date,
+        default: null
+    },
+    stepUpVerifiedAt: {
+        type: Date,
+        default: null
+    },
+    scheduledLeave: {
+        startsAt: { type: Date, default: null },
+        endsAt: { type: Date, default: null },
+        reason: { type: String, default: "" },
+        applied: { type: Boolean, default: false }
     }
 }, options);
 
@@ -133,6 +155,8 @@ const StudentSchema = new mongoose.Schema({
     },
     admissionDate: { type: Date, default: null },
     departureDate: { type: Date, default: null },
+    academicTerm: { type: String, default: "", trim: true },
+    checkoutReason: { type: String, default: "", trim: true },
 
     // Admin-managed Parent / Guardian Contact
     guardianName: { type: String, default: "" },

@@ -136,12 +136,13 @@ exports.getOverview = async (req, res) => {
 // =============================================================================
 exports.getComplaintAnalytics = async (req, res) => {
     try {
+        const { parseISTDateBoundary } = require("../utils/istTime");
         const { days = 30, from, to } = req.query;
-        // If explicit date range provided, use it; otherwise fall back to 'days'
+        // If explicit date range provided, use Asia/Kolkata day boundaries; otherwise fall back to 'days'
         let since, until;
         if (from) {
-            since = new Date(from);
-            until = to ? new Date(new Date(to).setHours(23,59,59,999)) : new Date();
+            since = parseISTDateBoundary(from, false) || new Date(from);
+            until = to ? (parseISTDateBoundary(to, true) || new Date(to)) : new Date();
         } else {
             const daysNum = Math.min(parseInt(days) || 30, 365);
             since = new Date(); since.setDate(since.getDate() - daysNum);
@@ -162,7 +163,7 @@ exports.getComplaintAnalytics = async (req, res) => {
                 { $match: { createdAt: { $gte: since, $lte: until } } },
                 {
                     $group: {
-                        _id:   { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+                        _id:   { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Kolkata" } },
                         count: { $sum: 1 }
                     }
                 },
@@ -834,7 +835,9 @@ exports.getSLABreaches = async (req, res) => {
 
         const breaches = await Complaint.find({
             status: { $in: ["Pending", "In Progress", "Reopened"] },
-            createdAt: { $lte: threshold }
+            createdAt: { $lte: threshold },
+            isAntiRagging: { $ne: true },
+            isConfidential: { $ne: true }
         })
         .populate("studentId", "name fullName email prn rollNumber doorNumber year branch")
         .populate("assignedTo", "name")
@@ -967,7 +970,7 @@ exports.getTopComplainers = async (req, res) => {
 exports.getDrillDown = async (req, res) => {
     try {
         const { status, category, floor, overdue, recent24h, limit = 100 } = req.query;
-        const filter = {};
+        const filter = { isAntiRagging: { $ne: true }, isConfidential: { $ne: true } };
         if (status)   filter.status   = status;
         if (category) filter.category = category;
         if (floor)    filter.doorNumber = { $regex: `^${floor}` };
@@ -1057,7 +1060,11 @@ exports.getKanban = async (req, res) => {
         const dateFilter = {};
         if (from) dateFilter.$gte = new Date(from);
         if (to)   dateFilter.$lte = new Date(new Date(to).setHours(23,59,59,999));
-        const baseFilter = Object.keys(dateFilter).length ? { createdAt: dateFilter } : {};
+        const baseFilter = {
+            isAntiRagging: { $ne: true },
+            isConfidential: { $ne: true },
+            ...(Object.keys(dateFilter).length ? { createdAt: dateFilter } : {})
+        };
 
         const statuses = ["Pending", "In Progress", "Reopened", "Resolved"];
 
@@ -1183,11 +1190,13 @@ exports.getOperationalDashboard = async (req, res) => {
             else employeesByAvailability.inactive.push(empSummary);
         }
 
-        // 2. Unassigned Complaints
+        // 2. Unassigned Complaints (excluding confidential Anti-Ragging)
         const unassignedDocs = await Complaint.find({
             assignedTo: null,
             status: { $in: ["Pending", "In Progress"] },
-            isArchived: { $ne: true }
+            isArchived: { $ne: true },
+            isAntiRagging: { $ne: true },
+            isConfidential: { $ne: true }
         })
             .populate("departmentId", "name code")
             .populate("studentId", "name doorNumber")
@@ -1207,12 +1216,14 @@ exports.getOperationalDashboard = async (req, res) => {
             createdAt: c.createdAt
         }));
 
-        // 3. Unacknowledged Assignments
+        // 3. Unacknowledged Assignments (excluding confidential Anti-Ragging)
         const unackedDocs = await Complaint.find({
             assignedTo: { $ne: null },
             acceptedAt: null,
             lifecycleState: "ASSIGNED",
-            status: { $in: ["Pending", "In Progress"] }
+            status: { $in: ["Pending", "In Progress"] },
+            isAntiRagging: { $ne: true },
+            isConfidential: { $ne: true }
         })
             .populate("departmentId", "name code")
             .populate("assignedTo", "name email staffRole")
@@ -1231,9 +1242,11 @@ exports.getOperationalDashboard = async (req, res) => {
             priority: c.priority || "Normal"
         }));
 
-        // 4. Overdue Complaints
+        // 4. Overdue Complaints (excluding confidential Anti-Ragging)
         const overdueDocs = await Complaint.find({
             status: { $in: ["Pending", "In Progress", "Reopened"] },
+            isAntiRagging: { $ne: true },
+            isConfidential: { $ne: true },
             $or: [
                 { slaBreached: true },
                 { ackOverdue: true },

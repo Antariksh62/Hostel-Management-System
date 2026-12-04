@@ -6,7 +6,10 @@ const {
     authMiddleware,
     mainAdminOnlyMiddleware,
     managementOnlyMiddleware,
-    staffManagementMiddleware
+    staffManagementMiddleware,
+    wardenOrStaffMiddleware,
+    requirePermission,
+    requireRecentStepUp
 } = require("../middleware/auth");
 const controller = require("../controllers/mainAdminController");
 const permController = require("../controllers/permissionController");
@@ -16,83 +19,122 @@ const staffExcelUpload = multer({
     limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (_req, file, cb) => {
         const ext = path.extname(file.originalname || "").toLowerCase();
-        if ([".xlsx", ".xls", ".csv"].includes(ext)) {
+        if ([".xlsx", ".csv"].includes(ext)) {
             cb(null, true);
+        } else if (ext === ".xls") {
+            cb(new Error("Legacy binary .xls format is disabled for security reasons. Please save as .xlsx or .csv."));
         } else {
-            cb(new Error("File type not allowed. Please upload an Excel (.xlsx, .xls) or CSV file."));
+            cb(new Error("File type not allowed. Please upload an Excel (.xlsx) or CSV (.csv) file."));
         }
     }
 });
 
 // ─── DEPARTMENTS ─────────────────────────────────────────────────────────────
-router.get("/departments", authMiddleware, controller.getAllDepartments);
-router.get("/departments/:id", authMiddleware, controller.getDepartmentById);
-router.get("/departments/:id/dependencies", authMiddleware, mainAdminOnlyMiddleware, controller.getDepartmentDependencies);
-router.get("/departments/:id/history", authMiddleware, controller.getDepartmentHistory);
-router.post("/departments", authMiddleware, mainAdminOnlyMiddleware, controller.createDepartment);
-router.patch("/departments/:id", authMiddleware, mainAdminOnlyMiddleware, controller.updateDepartment);
-router.post("/departments/:id/toggle-status", authMiddleware, mainAdminOnlyMiddleware, controller.toggleDepartmentStatus);
-router.post("/departments/:id/assign-staff", authMiddleware, mainAdminOnlyMiddleware, controller.assignStaffToDepartment);
-router.post("/departments/:id/remove-staff", authMiddleware, mainAdminOnlyMiddleware, controller.removeStaffFromDepartment);
-router.post("/departments/:id/supervisor", authMiddleware, mainAdminOnlyMiddleware, controller.setDepartmentSupervisor);
+router.get("/departments", authMiddleware, wardenOrStaffMiddleware, controller.getAllDepartments);
+router.get("/departments/:id", authMiddleware, wardenOrStaffMiddleware, controller.getDepartmentById);
+router.get("/departments/:id/dependencies", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:view"), controller.getDepartmentDependencies);
+router.get("/departments/:id/readiness", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:view"), controller.getDepartmentReadinessAdmin);
+router.get("/departments/:id/history", authMiddleware, managementOnlyMiddleware, requirePermission("departments:view"), controller.getDepartmentHistory);
+router.post("/departments", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:create"), controller.createDepartment);
+router.patch("/departments/:id", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:edit"), controller.updateDepartment);
+router.post("/departments/:id/toggle-status", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:configure"), controller.toggleDepartmentStatus);
+router.post("/departments/:id/retire", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:configure"), controller.retireDepartmentAdmin);
+router.post("/departments/:id/assign-staff", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:edit"), controller.assignStaffToDepartment);
+router.post("/departments/:id/remove-staff", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:edit"), controller.removeStaffFromDepartment);
+router.post("/departments/:id/supervisor", authMiddleware, mainAdminOnlyMiddleware, requirePermission("staff:supervisor_toggle"), controller.setDepartmentSupervisor);
 
 // ─── TEMPLATES & INSTANCES ───────────────────────────────────────────────────
-router.get("/templates", authMiddleware, controller.getAllTemplates);
-router.get("/instances", authMiddleware, controller.getAllInstances);
+router.get("/templates", authMiddleware, managementOnlyMiddleware, controller.getAllTemplates);
+router.get("/instances", authMiddleware, managementOnlyMiddleware, controller.getAllInstances);
 router.post("/instances", authMiddleware, mainAdminOnlyMiddleware, controller.createInstance);
 
 // ─── SUPER ADMIN: COMPREHENSIVE USER MANAGEMENT ──────────────────────────────
-router.get("/users", authMiddleware, mainAdminOnlyMiddleware, controller.getAllUsers);
-router.get("/users/:id", authMiddleware, mainAdminOnlyMiddleware, controller.getUserById);
-router.post("/users", authMiddleware, mainAdminOnlyMiddleware, controller.createUser);
-router.patch("/users/:id", authMiddleware, mainAdminOnlyMiddleware, controller.updateUser);
-router.patch("/users/:id/status", authMiddleware, mainAdminOnlyMiddleware, controller.updateUserStatus);
-router.post("/users/:id/reset-password", authMiddleware, mainAdminOnlyMiddleware, controller.adminResetUserPassword);
+router.get("/users", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:view"), controller.getAllUsers);
+router.get("/users/:id", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:view"), controller.getUserById);
+router.post("/users", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:create"), controller.createUser);
+router.patch("/users/:id", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:edit"), controller.updateUser);
+router.patch("/users/:id/status", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:deactivate"), controller.updateUserStatus);
+router.post("/users/:id/reset-password", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:reset_password"), controller.adminResetUserPassword);
+router.post("/users/:id/revoke-sessions", authMiddleware, mainAdminOnlyMiddleware, requirePermission("system:evict_sessions"), requireRecentStepUp(), controller.revokeUserSessionsAdmin);
 
 // ─── CENTRALIZED RBAC & PERMISSION MANAGEMENT ────────────────────────────────
-router.get("/permissions/matrix", authMiddleware, mainAdminOnlyMiddleware, permController.getPermissionMatrix);
-router.post("/permissions/roles/custom", authMiddleware, mainAdminOnlyMiddleware, permController.createCustomRole);
-router.delete("/permissions/roles/custom/:role", authMiddleware, mainAdminOnlyMiddleware, permController.deleteCustomRole);
-router.post("/permissions/role/toggle", authMiddleware, mainAdminOnlyMiddleware, permController.toggleRolePermission);
-router.post("/permissions/role/restore-defaults", authMiddleware, mainAdminOnlyMiddleware, permController.restoreRoleDefaults);
-router.get("/permissions/user/:id", authMiddleware, mainAdminOnlyMiddleware, permController.getUserPermissions);
-router.post("/permissions/user/:id/override", authMiddleware, mainAdminOnlyMiddleware, permController.toggleUserPermissionOverride);
-router.get("/permissions/audit", authMiddleware, mainAdminOnlyMiddleware, permController.getPermissionAuditLogs);
+router.get("/permissions/matrix", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.getPermissionMatrix);
+router.post("/permissions/roles/custom", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.createCustomRole);
+router.delete("/permissions/roles/custom/:role", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.deleteCustomRole);
+router.post("/permissions/role/toggle", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.toggleRolePermission);
+router.post("/permissions/role/restore-defaults", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.restoreRoleDefaults);
+router.get("/permissions/user/:id", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.getUserPermissions);
+router.post("/permissions/user/:id/override", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.toggleUserPermissionOverride);
+router.get("/permissions/audit", authMiddleware, mainAdminOnlyMiddleware, requirePermission("roles:manage"), permController.getPermissionAuditLogs);
 
 // ─── STAFF MANAGEMENT ────────────────────────────────────────────────────────
-router.get("/staff", authMiddleware, staffManagementMiddleware, controller.getAllStaff);
-router.get("/staff/search", authMiddleware, staffManagementMiddleware, controller.searchStaff);
-router.get("/staff/import-template", authMiddleware, staffManagementMiddleware, controller.downloadStaffImportTemplate);
-router.post("/staff/import-preview", authMiddleware, staffManagementMiddleware, staffExcelUpload.single("file"), controller.previewStaffImport);
-router.post("/staff/import-commit", authMiddleware, staffManagementMiddleware, controller.commitStaffImport);
-router.post("/staff", authMiddleware, staffManagementMiddleware, controller.createStaff);
-router.patch("/staff/:id", authMiddleware, staffManagementMiddleware, controller.updateStaff);
-router.post("/staff/:id/reset-password", authMiddleware, mainAdminOnlyMiddleware, controller.resetStaffPassword);
-router.patch("/staff/:id/availability", authMiddleware, staffManagementMiddleware, controller.updateStaffAvailability);
-router.post("/staff/:id/deactivate", authMiddleware, staffManagementMiddleware, controller.deactivateStaff);
-router.delete("/staff/:id", authMiddleware, staffManagementMiddleware, controller.deactivateStaff);
-router.post("/staff/:id/restore", authMiddleware, staffManagementMiddleware, controller.restoreStaff);
-router.post("/staff/transfer-work", authMiddleware, staffManagementMiddleware, controller.transferWork);
-router.post("/staff/:id/transfer-department", authMiddleware, staffManagementMiddleware, controller.transferStaffDepartment);
+router.get("/staff", authMiddleware, staffManagementMiddleware, requirePermission("users:view"), controller.getAllStaff);
+router.get("/staff/search", authMiddleware, staffManagementMiddleware, requirePermission("users:view"), controller.searchStaff);
+router.get("/staff/import-template", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), controller.downloadStaffImportTemplate);
+router.post("/staff/import-preview", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), staffExcelUpload.single("file"), controller.previewStaffImport);
+router.post("/staff/import-commit", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), controller.commitStaffImport);
+router.post("/staff", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), controller.createStaff);
+router.patch("/staff/:id", authMiddleware, staffManagementMiddleware, requirePermission("users:edit"), controller.updateStaff);
+router.post("/staff/:id/reset-password", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:reset_password"), controller.resetStaffPassword);
+router.patch("/staff/:id/availability", authMiddleware, staffManagementMiddleware, requirePermission("users:edit"), controller.updateStaffAvailability);
+router.get("/staff/:id/dependencies", authMiddleware, staffManagementMiddleware, requirePermission("users:view"), controller.getStaffDependenciesAdmin);
+router.post("/staff/:id/deactivate", authMiddleware, staffManagementMiddleware, requirePermission("users:deactivate"), controller.deactivateStaff);
+router.delete("/staff/:id", authMiddleware, staffManagementMiddleware, requirePermission("users:deactivate"), controller.deactivateStaff);
+router.post("/staff/:id/restore", authMiddleware, staffManagementMiddleware, requirePermission("users:deactivate"), controller.restoreStaff);
+router.post("/staff/transfer-work", authMiddleware, staffManagementMiddleware, requirePermission("users:edit"), controller.transferWork);
+router.post("/staff/:id/transfer-department", authMiddleware, staffManagementMiddleware, requirePermission("users:edit"), controller.transferStaffDepartment);
 router.post("/staff/:id/permissions", authMiddleware, mainAdminOnlyMiddleware, controller.updateStaffPermissions);
 router.patch("/staff/:id/export-permissions", authMiddleware, mainAdminOnlyMiddleware, controller.updateStaffExportPermissions);
 
 // ─── COMPLAINT CATEGORIES ───────────────────────────────────────────────────
-router.get("/categories", authMiddleware, controller.getAllCategories);
-router.post("/categories", authMiddleware, mainAdminOnlyMiddleware, controller.createCategory);
-router.patch("/categories/:id", authMiddleware, mainAdminOnlyMiddleware, controller.updateCategory);
+router.get("/categories", authMiddleware, wardenOrStaffMiddleware, controller.getAllCategories);
+router.post("/categories", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:configure"), controller.createCategory);
+router.patch("/categories/:id", authMiddleware, mainAdminOnlyMiddleware, requirePermission("departments:configure"), controller.updateCategory);
 
 // ─── GLOBAL MONITORING FEED & OVERVIEW ───────────────────────────────────────
-router.get("/monitoring/feed", authMiddleware, controller.getGlobalMonitoringFeed);
-router.get("/overview/stats", authMiddleware, controller.getSystemOverview);
-router.get("/analytics/department-complaints", authMiddleware, mainAdminOnlyMiddleware, controller.getDepartmentComplaintAnalytics);
-router.get("/operational-categories", authMiddleware, controller.getOperationalCategories);
-router.get("/operational-categories/:key", authMiddleware, controller.getOperationalCategoryDetail);
+router.get("/monitoring/feed", authMiddleware, managementOnlyMiddleware, requirePermission("complaints:view"), controller.getGlobalMonitoringFeed);
+router.get("/exceptions", authMiddleware, managementOnlyMiddleware, requirePermission("complaints:view"), controller.getExceptionInbox);
+router.get("/overview/stats", authMiddleware, managementOnlyMiddleware, requirePermission("reports:view"), controller.getSystemOverview);
+router.get("/analytics/department-complaints", authMiddleware, mainAdminOnlyMiddleware, requirePermission("reports:view"), controller.getDepartmentComplaintAnalytics);
+router.get("/operational-categories", authMiddleware, managementOnlyMiddleware, controller.getOperationalCategories);
+router.get("/operational-categories/:key", authMiddleware, managementOnlyMiddleware, controller.getOperationalCategoryDetail);
 router.get("/operational-dashboard", authMiddleware, managementOnlyMiddleware, require("../controllers/inchargeDashboardController").getOperationalDashboard);
 
-// ─── ESCALATIONS & AUDIT LOGS ────────────────────────────────────────────────
-router.post("/escalations/trigger", authMiddleware, controller.triggerEscalationCheck);
-router.get("/audit-logs", authMiddleware, managementOnlyMiddleware, controller.getAuditLogs);
+// ─── ESCALATIONS, ANNOUNCEMENTS & AUDIT LOGS ─────────────────────────────────
+router.post("/escalations/trigger", authMiddleware, managementOnlyMiddleware, requirePermission("escalations:trigger"), controller.triggerEscalationCheck);
+router.get("/audit-logs", authMiddleware, managementOnlyMiddleware, requirePermission("audit:view"), controller.getAuditLogs);
+router.get("/announcements", authMiddleware, managementOnlyMiddleware, controller.getAnnouncementsAdmin);
+router.post("/announcements", authMiddleware, mainAdminOnlyMiddleware, controller.createAnnouncementAdmin);
+router.patch("/announcements/:id", authMiddleware, mainAdminOnlyMiddleware, controller.updateAnnouncementAdmin);
+
+// ─── ACTING DELEGATIONS, INSTITUTIONAL SETTINGS & RETENTION ──────────────────
+router.get("/delegations", authMiddleware, managementOnlyMiddleware, controller.getDelegationsAdmin);
+router.post("/delegations", authMiddleware, mainAdminOnlyMiddleware, controller.createDelegationAdmin);
+router.post("/delegations/:id/revoke", authMiddleware, mainAdminOnlyMiddleware, controller.revokeDelegationAdmin);
+
+router.get("/settings", authMiddleware, managementOnlyMiddleware, controller.getInstitutionalSettingsAdmin);
+router.patch("/settings", authMiddleware, mainAdminOnlyMiddleware, controller.updateInstitutionalSettingsAdmin);
+
+router.get("/notifications/failed", authMiddleware, managementOnlyMiddleware, controller.getFailedNotificationsAdmin);
+router.post("/notifications/critical-alert", authMiddleware, mainAdminOnlyMiddleware, controller.dispatchCriticalAlertAdmin);
+
+router.get("/retention/summary", authMiddleware, managementOnlyMiddleware, controller.getRetentionSummaryAdmin);
+router.post("/retention/archive-complaints", authMiddleware, mainAdminOnlyMiddleware, controller.archiveOldComplaintsAdmin);
+
+// ─── EXCEPTION INTERVENTIONS, SCORECARDS, JOBS, APPROVALS & MIGRATIONS ────────
+router.post("/exceptions/:key/acknowledge", authMiddleware, mainAdminOnlyMiddleware, controller.acknowledgeExceptionAdmin);
+router.post("/exceptions/:key/snooze", authMiddleware, mainAdminOnlyMiddleware, controller.snoozeExceptionAdmin);
+
+router.get("/scorecards", authMiddleware, managementOnlyMiddleware, requirePermission("reports:view"), controller.getDepartmentScorecardsAdmin);
+router.get("/system/health-jobs", authMiddleware, managementOnlyMiddleware, requirePermission("system:view_health"), controller.getSystemHealthJobsAdmin);
+
+router.get("/approvals", authMiddleware, managementOnlyMiddleware, controller.getApprovalsAdmin);
+router.post("/approvals", authMiddleware, mainAdminOnlyMiddleware, controller.createApprovalAdmin);
+router.post("/approvals/:id/decide", authMiddleware, mainAdminOnlyMiddleware, controller.decideApprovalAdmin);
+
+router.get("/announcements/:id/acknowledgements", authMiddleware, managementOnlyMiddleware, controller.getAnnouncementAcknowledgementsAdmin);
+router.get("/migrations/occupancy-preview", authMiddleware, managementOnlyMiddleware, controller.getOccupancyMigrationPreviewAdmin);
+router.post("/migrations/occupancy-preview/rollback", authMiddleware, mainAdminOnlyMiddleware, controller.rollbackOccupancyMigrationAdmin);
 
 // ─── SOCKET OUTBOX RECOVERY & EVICTION ────────────────────────────────────────
 router.post("/system/drain-outbox", authMiddleware, managementOnlyMiddleware, async (req, res) => {

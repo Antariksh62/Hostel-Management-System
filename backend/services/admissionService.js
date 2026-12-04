@@ -1,4 +1,4 @@
-const xlsx = require("xlsx");
+const { getWorksheetNames: parseSheetNames, parseSpreadsheetToMatrix, buildXlsxBuffer } = require("../utils/spreadsheetParser");
 const { v4: uuidv4 } = require("uuid");
 const StudentRoster = require("../models/StudentRoster");
 const AdmissionImportBatch = require("../models/AdmissionImportBatch");
@@ -72,32 +72,19 @@ function autoDetectColumns(headers) {
 /**
  * Read workbook worksheets and return sheet names
  */
-function getWorksheetNames(buffer) {
-    const workbook = xlsx.read(buffer, { type: "buffer" });
-    return workbook.SheetNames;
+async function getWorksheetNames(buffer, originalname = "") {
+    return parseSheetNames(buffer, originalname);
 }
 
 /**
  * Parses a selected worksheet from workbook buffer and detects header row
  */
-function parseWorksheetData(buffer, sheetName = null) {
-    // Disable cell formula evaluation to mitigate Excel formula injection attacks
-    const workbook = xlsx.read(buffer, { type: "buffer", cellFormula: false, cellHTML: false });
-    const targetSheet = sheetName && workbook.SheetNames.includes(sheetName)
-        ? sheetName
-        : workbook.SheetNames[0];
-
-    const worksheet = workbook.Sheets[targetSheet];
-    const rawRows = xlsx.utils.sheet_to_json(worksheet, { header: 1, defval: "", raw: false });
-
-    if (!rawRows || rawRows.length === 0) {
-        throw new Error("The selected worksheet is empty");
-    }
-
-    const MAX_ROSTER_IMPORT_ROWS = 1500;
-    if (rawRows.length > MAX_ROSTER_IMPORT_ROWS) {
-        throw new Error(`Workbook contains ${rawRows.length} rows, which exceeds the maximum security limit of ${MAX_ROSTER_IMPORT_ROWS} rows.`);
-    }
+async function parseWorksheetData(buffer, sheetName = null, originalname = "") {
+    const { sheetName: targetSheet, rows: rawRows } = await parseSpreadsheetToMatrix(buffer, {
+        sheetName,
+        originalname,
+        maxRows: 1500
+    });
 
     // Detect header row by scanning first 10 rows
     let headerRowIndex = 0;
@@ -171,8 +158,8 @@ async function getCurrentRoomOccupancyMap() {
  * Generate dry-run preview for an uploaded Excel roster
  * ZERO database writes!
  */
-async function generateImportPreview({ buffer, sheetName = null, customMappings = null, mode = "ADD_UPDATE" }) {
-    const { sheetName: targetSheet, headers, dataRows } = parseWorksheetData(buffer, sheetName);
+async function generateImportPreview({ buffer, originalname = "", sheetName = null, customMappings = null, mode = "ADD_UPDATE" }) {
+    const { sheetName: targetSheet, headers, dataRows } = await parseWorksheetData(buffer, sheetName, originalname);
     const auto = autoDetectColumns(headers);
     const mappings = customMappings || auto.mappings;
 
@@ -1294,10 +1281,12 @@ function generateTemplateWorkbook() {
         ]
     ];
 
-    const ws = xlsx.utils.aoa_to_sheet([headers, ...sampleRows]);
-    const wb = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(wb, ws, "Student_Roster_Template");
-    return xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
+    return buildXlsxBuffer([
+        {
+            name: "Student_Roster_Template",
+            rows: [headers, ...sampleRows]
+        }
+    ]);
 }
 
 module.exports = {

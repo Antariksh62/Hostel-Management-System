@@ -86,9 +86,16 @@ export const AuthProvider = ({ children }) => {
     };
 
     // 🔥 LOGOUT
-    const logout = useCallback(() => {
+    const logout = useCallback(async () => {
+        try {
+            await api.post('/auth/logout');
+        } catch (_) {
+            // Best-effort server revocation even if network/token already expired
+        }
         sessionStorage.removeItem('token');
         sessionStorage.removeItem('user');
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
         delete api.defaults.headers.Authorization;
         setUser(null);
     }, []);

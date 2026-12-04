@@ -84,7 +84,7 @@ const healthHandler = async (_req, res) => {
         } catch (_) { }
     }
 
-    const isDegraded = !isDbConnected || !socketDiag.initialized || (isDbConnected && !inventoryVerified);
+    const isDegraded = !isDbConnected || !socketDiag.initialized;
     const status = isDegraded ? 503 : 200;
 
     res.status(status).json({
@@ -93,25 +93,13 @@ const healthHandler = async (_req, res) => {
         timestamp: new Date().toISOString(),
         database: {
             connected: isDbConnected,
-            state: ["disconnected", "connected", "connecting", "disconnecting"][mongoose.connection.readyState] || "unknown",
-            host: mongoose.connection.host || "127.0.0.1",
-            poolSize: mongoose.connection.client?.s?.options?.maxPoolSize || 50
+            state: ["disconnected", "connected", "connecting", "disconnecting"][mongoose.connection.readyState] || "unknown"
         },
-        socket: socketDiag,
-        inventory: {
-            totalRooms: roomCount,
-            verified77Rooms: inventoryVerified
+        socket: {
+            initialized: Boolean(socketDiag.initialized),
+            connectedClients: socketDiag.connectedClients || 0
         },
-        memory: {
-            rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
-            heapUsedMb: Math.round(process.memoryUsage().heapUsed / (1024 * 1024)),
-            heapTotalMb: Math.round(process.memoryUsage().heapTotal / (1024 * 1024))
-        },
-        system: {
-            nodeVersion: process.version,
-            pid: process.pid,
-            environment: process.env.NODE_ENV || "development"
-        }
+        environment: process.env.NODE_ENV || "development"
     });
 };
 app.get("/health", healthHandler);
@@ -174,7 +162,7 @@ app.use((err, req, res, _next) => {
         logger.error(`[StorageDiagnostics] Storage write permission error (${err.code}) (reqId=${reqId})`);
         return res.status(500).json({ message: "Storage write permission error. Unable to save media." });
     }
-    if (err.message?.includes("File type not allowed")) {
+    if (err.message?.includes("File type not allowed") || err.message?.includes("Legacy binary .xls")) {
         logger.warn(`[UploadDiagnostics] File type not allowed: ${err.message} (reqId=${reqId})`);
         return res.status(400).json({ message: err.message });
     }
@@ -216,11 +204,24 @@ mongoose.connect(MONGO_URI, {
     socketTimeoutMS: 45000,
     family: 4
 })
-    .then(() => {
-        logger.info("✅ MongoDB Connected: " + MONGO_URI);
-        // Run 6-month complaint retention cleanup on startup and every 24 hours
-        cleanupOldComplaints();
-        setInterval(cleanupOldComplaints, 24 * 60 * 60 * 1000);
+    .then(async () => {
+        logger.info(`✅ MongoDB Connected (host=${mongoose.connection.host || "localhost"}, db=${mongoose.connection.name || "hostelDB"})`);
+        const { getMongoTopologyStatus } = require("./utils/mongoTopology");
+        const topo = await getMongoTopologyStatus();
+        if (topo.supportsTransactions) {
+            logger.info(`[Database] Topology: ${topo.topologyType}${topo.setName ? ` (${topo.setName})` : ""} | Multi-document ACID transactions: SUPPORTED`);
+        } else {
+            logger.warn(`[Database] Topology: ${topo.topologyType} | Multi-document ACID transactions: NOT SUPPORTED (standalone fallback active; deploy a replica set for ACID multi-document writes)`);
+        }
+        const { runScheduledJob } = require("./utils/jobScheduler");
+        const { evaluateEscalations, generateDailyOperationalReport } = require("./services/escalationService");
+        const { checkOverdueAcknowledgements, checkSLABreaches } = require("./services/workloadRoutingService");
+        const { expireStaleDelegations } = require("./services/delegationService");
+        const { processScheduledLeaves } = require("./services/staffLifecycleService");
+        const { retryFailedNotifications } = require("./services/notificationService");
+        const { recoverPendingOutbox } = require("./socket");
+        const { cleanupOrphanedMedia } = require("./services/mediaRetentionService");
+
         // Synchronize 77-room occupancy status and track over-capacity rooms
         syncRoomOccupancy().catch(err => logger.error("syncRoomOccupancy startup error:", err));
         // Backfill existing registered student accounts into authorized roster (zero lockouts)
@@ -228,17 +229,36 @@ mongoose.connect(MONGO_URI, {
         // Bootstrap 7 departments, categories, templates and initial MAIN_ADMIN
         const { bootstrapDepartmentsAndTemplates } = require("./services/bootstrapService");
         bootstrapDepartmentsAndTemplates().catch(err => logger.error("bootstrapDepartments startup error:", err));
-        // Autonomous Escalation Engine (Runs every 5 mins)
-        const { evaluateEscalations } = require("./services/escalationService");
-        evaluateEscalations().catch(err => logger.error("initial escalation check error:", err));
-        setInterval(() => evaluateEscalations().catch(() => { }), 5 * 60 * 1000);
-        // Persistent Socket.IO Outbox Recovery
-        const { recoverPendingOutbox } = require("./socket");
-        recoverPendingOutbox().catch(err => logger.error("recoverPendingOutbox error:", err));
+
+        // ─── Distributed-Lock Scheduled Jobs ──────────────────────────────────
+        const run5MinCycle = () => {
+            runScheduledJob("SLA_ESCALATION_SCAN", evaluateEscalations, { leaseMs: 4 * 60 * 1000 });
+            runScheduledJob("OVERDUE_ACK_SCAN", async () => ({ newlyFlagged: await checkOverdueAcknowledgements() }), { leaseMs: 4 * 60 * 1000 });
+            runScheduledJob("SLA_BREACH_SCAN", async () => ({ newlyBreached: await checkSLABreaches() }), { leaseMs: 4 * 60 * 1000 });
+            runScheduledJob("DELEGATION_EXPIRY_SCAN", expireStaleDelegations, { leaseMs: 4 * 60 * 1000 });
+            runScheduledJob("STAFF_LEAVE_SCAN", processScheduledLeaves, { leaseMs: 4 * 60 * 1000 });
+            runScheduledJob("NOTIFICATION_RETRY_SCAN", () => retryFailedNotifications({ maxAttempts: 5, limit: 50 }), { leaseMs: 4 * 60 * 1000 });
+            runScheduledJob("OUTBOX_RECOVERY", recoverPendingOutbox, { leaseMs: 4 * 60 * 1000 });
+        };
+
+        run5MinCycle();
+        setInterval(run5MinCycle, 5 * 60 * 1000);
+
+        // Daily IST (Asia/Kolkata) Operational Report — idempotent once per IST calendar day
+        const runDailyIstReport = () => runScheduledJob("DAILY_OPERATIONAL_REPORT", generateDailyOperationalReport, {
+            leaseMs: 10 * 60 * 1000,
+            onlyOncePerISTDay: true
+        });
+        runDailyIstReport();
+        setInterval(runDailyIstReport, 15 * 60 * 1000);
+
         // Periodic Orphaned Media Cleanup (Every 6 hours)
-        const { cleanupOrphanedMedia } = require("./services/mediaRetentionService");
-        cleanupOrphanedMedia(60).catch(err => logger.error("cleanupOrphanedMedia error:", err));
-        setInterval(() => cleanupOrphanedMedia(60).catch(() => { }), 6 * 60 * 60 * 1000);
+        runScheduledJob("MEDIA_CLEANUP", () => cleanupOrphanedMedia(60), { leaseMs: 30 * 60 * 1000 });
+        setInterval(() => runScheduledJob("MEDIA_CLEANUP", () => cleanupOrphanedMedia(60), { leaseMs: 30 * 60 * 1000 }), 6 * 60 * 60 * 1000);
+
+        // 6-month Complaint Retention Cleanup (Every 24 hours)
+        runScheduledJob("COMPLAINT_RETENTION_CLEANUP", cleanupOldComplaints, { leaseMs: 60 * 60 * 1000 });
+        setInterval(() => runScheduledJob("COMPLAINT_RETENTION_CLEANUP", cleanupOldComplaints, { leaseMs: 60 * 60 * 1000 }), 24 * 60 * 60 * 1000);
     })
     .catch((err) => logger.error("❌ DB Error:", err));
 

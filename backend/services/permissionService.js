@@ -802,6 +802,26 @@ async function getEffectivePermissions(user) {
         }
     }
 
+    // 3b. Active temporary acting delegations (auto-expired if past endsAt)
+    const uid = user._id || user.id;
+    if (uid) {
+        try {
+            const ActingDelegation = require("../models/ActingDelegation");
+            const now = new Date();
+            const activeDelegations = await ActingDelegation.find({
+                delegatee: uid,
+                status: "ACTIVE",
+                startsAt: { $lte: now },
+                endsAt: { $gt: now }
+            }).select("delegatedPermissions").lean();
+            for (const del of activeDelegations) {
+                for (const p of (del.delegatedPermissions || [])) {
+                    effectiveSet.add(String(p).toUpperCase().trim());
+                }
+            }
+        } catch (_) {}
+    }
+
     // 4. User-specific explicit restrictions (revocations take precedence over role and grants)
     if (Array.isArray(user.revokedPermissions)) {
         for (const p of user.revokedPermissions) {
@@ -1145,6 +1165,11 @@ async function setUserPermissionOverride(adminUser, targetUserId, permissionId, 
     targetUser.revokedPermissions = Array.from(new Set(newRevoked));
     targetUser.refreshTokenHash = null; // Invalidate refresh token to force clean re-auth propagation
     await targetUser.save();
+
+    try {
+        const { disconnectUserSockets } = require("../socket");
+        disconnectUserSockets(targetUser._id);
+    } catch (_) {}
 
     const newState = cleanAction === "revoke" ? "RESTRICTED" : (cleanAction === "grant" ? "GRANTED" : "INHERITED");
 

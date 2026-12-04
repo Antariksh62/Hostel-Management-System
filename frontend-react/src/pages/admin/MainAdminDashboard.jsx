@@ -137,6 +137,7 @@ export default function MainAdminDashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
   const paramTab = searchParams.get("tab") || "overview";
   const [activeTab, setActiveTab] = useState(paramTab);
+  const [residentsSubTab, setResidentsSubTab] = useState("directory");
   const [selectedCategoryKey, setSelectedCategoryKey] = useState(null);
   const [showSpatialHeatmap, setShowSpatialHeatmap] = useState(false);
 
@@ -156,6 +157,9 @@ export default function MainAdminDashboard() {
   // Filter states
   const [deptFilter, setDeptFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [priorityFilter, setPriorityFilter] = useState("all");
+  const [dateRangeFilter, setDateRangeFilter] = useState("all");
+  const [feedPage, setFeedPage] = useState(1);
   const [searchQuery, setSearchQuery] = useState("");
 
   // Modal states
@@ -178,6 +182,25 @@ export default function MainAdminDashboard() {
   const [showCreateCategory, setShowCreateCategory] = useState(false);
   const [showCreateInstance, setShowCreateInstance] = useState(false);
   const [showTransferWork, setShowTransferWork] = useState(false);
+  const [transferWorkForm, setTransferWorkForm] = useState({ fromStaffId: "", fromStaffName: "", toStaffId: "", reason: "" });
+  const [announcementForm, setAnnouncementForm] = useState({
+    title: "",
+    body: "",
+    targetRole: "ALL",
+    priority: "NORMAL",
+    isEmergency: false,
+  });
+  const [delegationForm, setDelegationForm] = useState({
+    delegateeId: "",
+    responsibility: "ACTING_SUPERVISOR",
+    departmentId: "",
+    startsAt: "",
+    endsAt: "",
+    reason: "",
+  });
+  const [settingsReason, setSettingsReason] = useState("");
+  const [settingsDraft, setSettingsDraft] = useState(null);
+  const [archiveReason, setArchiveReason] = useState("");
   const [showTimelineModal, setShowTimelineModal] = useState(false);
   const [timelineEvents, setTimelineEvents] = useState([]);
   const [selectedComplaintTitle, setSelectedComplaintTitle] = useState("");
@@ -253,14 +276,180 @@ export default function MainAdminDashboard() {
   });
 
   const { data: monitoringData, isLoading: feedLoading } = useQuery({
-    queryKey: ["admin-feed", deptFilter, statusFilter, searchQuery],
+    queryKey: ["admin-feed", deptFilter, statusFilter, priorityFilter, dateRangeFilter, searchQuery, feedPage],
     queryFn: () => {
-      let url = `/admin/monitoring/feed?page=1&limit=50`;
+      let url = `/admin/monitoring/feed?page=${feedPage}&limit=25`;
       if (deptFilter !== "all") url += `&department=${deptFilter}`;
       if (statusFilter !== "all") url += `&status=${statusFilter}`;
+      if (priorityFilter !== "all") url += `&priority=${priorityFilter}`;
+      if (dateRangeFilter !== "all") url += `&range=${dateRangeFilter}`;
       if (searchQuery) url += `&search=${encodeURIComponent(searchQuery)}`;
       return api.get(url).then((r) => r.data);
     },
+  });
+
+  const { data: exceptionsData } = useQuery({
+    queryKey: ["admin-exceptions"],
+    queryFn: () => api.get("/admin/exceptions").then((r) => r.data),
+  });
+
+  const { data: overviewData } = useQuery({
+    queryKey: ["admin-overview-stats"],
+    queryFn: () => api.get("/admin/overview/stats").then((r) => r.data),
+  });
+  const overview = overviewData?.overview || overviewData?.summary || {};
+
+  const { data: adminAnnouncements = [] } = useQuery({
+    queryKey: ["admin-announcements"],
+    queryFn: () => api.get("/admin/announcements").then((r) => r.data?.announcements || []),
+  });
+
+  const createAnnouncementMutation = useMutation({
+    mutationFn: (payload) => api.post("/admin/announcements", payload),
+    onSuccess: (_res, vars) => {
+      toast.success(vars.isEmergency ? "Emergency broadcast sent" : "Announcement published");
+      setAnnouncementForm({ title: "", body: "", targetRole: "ALL", priority: "NORMAL", isEmergency: false });
+      queryClient.invalidateQueries({ queryKey: ["admin-announcements"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const toggleAnnouncementPublishMutation = useMutation({
+    mutationFn: ({ id, isPublished }) => api.patch(`/admin/announcements/${id}`, { isPublished }),
+    onSuccess: () => {
+      toast.success("Announcement status updated");
+      queryClient.invalidateQueries({ queryKey: ["admin-announcements"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const { data: delegationsList = [] } = useQuery({
+    queryKey: ["admin-delegations"],
+    queryFn: () => api.get("/admin/delegations").then((r) => r.data?.delegations || []),
+  });
+
+  const createDelegationMutation = useMutation({
+    mutationFn: (payload) => api.post("/admin/delegations", payload),
+    onSuccess: () => {
+      toast.success("Acting delegation created");
+      setDelegationForm({ delegateeId: "", responsibility: "ACTING_SUPERVISOR", departmentId: "", startsAt: "", endsAt: "", reason: "" });
+      queryClient.invalidateQueries({ queryKey: ["admin-delegations"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const revokeDelegationMutation = useMutation({
+    mutationFn: ({ id, reason }) => api.post(`/admin/delegations/${id}/revoke`, { reason }),
+    onSuccess: () => {
+      toast.success("Delegation revoked");
+      queryClient.invalidateQueries({ queryKey: ["admin-delegations"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const updateStaffAvailabilityMutation = useMutation({
+    mutationFn: ({ id, availabilityStatus }) => api.patch(`/admin/staff/${id}/availability`, { availabilityStatus }),
+    onSuccess: () => {
+      toast.success("Staff availability updated");
+      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const { data: institutionalSettings } = useQuery({
+    queryKey: ["admin-institutional-settings"],
+    queryFn: () => api.get("/admin/settings").then((r) => r.data?.settings || null),
+  });
+
+  const updateInstitutionalSettingsMutation = useMutation({
+    mutationFn: (payload) => api.patch("/admin/settings", payload),
+    onSuccess: () => {
+      toast.success("Institutional settings saved");
+      setSettingsReason("");
+      setSettingsDraft(null);
+      queryClient.invalidateQueries({ queryKey: ["admin-institutional-settings"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const { data: failedNotifications = [] } = useQuery({
+    queryKey: ["admin-failed-notifications"],
+    queryFn: () => api.get("/admin/notifications/failed").then((r) => r.data?.notifications || []),
+  });
+
+  const retryFailedNotificationMutation = useMutation({
+    mutationFn: (id) => api.post(`/notifications/${id}/retry`),
+    onSuccess: () => {
+      toast.success("Notification retry triggered");
+      queryClient.invalidateQueries({ queryKey: ["admin-failed-notifications"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const { data: retentionSummary } = useQuery({
+    queryKey: ["admin-retention-summary"],
+    queryFn: () => api.get("/admin/retention/summary").then((r) => r.data || null),
+  });
+
+  const archiveOldComplaintsMutation = useMutation({
+    mutationFn: (payload) => api.post("/admin/retention/archive-complaints", payload),
+    onSuccess: (res) => {
+      toast.success(`Archived ${res.data?.archivedCount ?? 0} eligible closed complaints`);
+      setArchiveReason("");
+      queryClient.invalidateQueries({ queryKey: ["admin-retention-summary"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const ackExceptionMutation = useMutation({
+    mutationFn: ({ key, category }) => api.post(`/admin/exceptions/${key}/acknowledge`, { category }),
+    onSuccess: () => {
+      toast.success("Exception acknowledged");
+      queryClient.invalidateQueries({ queryKey: ["admin-exceptions"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const snoozeExceptionMutation = useMutation({
+    mutationFn: ({ key, category, reason, snoozeHours = 4 }) => api.post(`/admin/exceptions/${key}/snooze`, { category, reason, snoozeHours }),
+    onSuccess: () => {
+      toast.success("Exception snoozed");
+      queryClient.invalidateQueries({ queryKey: ["admin-exceptions"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const { data: scorecardsData } = useQuery({
+    queryKey: ["admin-scorecards"],
+    queryFn: () => api.get("/admin/scorecards").then((r) => r.data),
+  });
+
+  const { data: healthJobsData } = useQuery({
+    queryKey: ["admin-health-jobs"],
+    queryFn: () => api.get("/admin/system/health-jobs").then((r) => r.data),
+  });
+
+  const drainOutboxMutation = useMutation({
+    mutationFn: () => api.post("/admin/system/drain-outbox"),
+    onSuccess: (res) => {
+      toast.success(`Outbox drained: ${res.data?.count ?? 0} event(s) recovered`);
+      queryClient.invalidateQueries({ queryKey: ["admin-health-jobs"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
+  });
+
+  const { data: approvalsList = [] } = useQuery({
+    queryKey: ["admin-approvals"],
+    queryFn: () => api.get("/admin/approvals").then((r) => r.data?.approvals || []),
+  });
+
+  const decideApprovalMutation = useMutation({
+    mutationFn: ({ id, decision, reason }) => api.post(`/admin/approvals/${id}/decide`, { decision, reason }),
+    onSuccess: (_res, vars) => {
+      toast.success(`Approval request ${vars.decision.toLowerCase()}`);
+      queryClient.invalidateQueries({ queryKey: ["admin-approvals"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message),
   });
 
   const { data: securityIncidents = [] } = useQuery({
@@ -355,14 +544,93 @@ export default function MainAdminDashboard() {
   });
 
   const updateStaffMutation = useMutation({
-    mutationFn: ({ id, ...data }) => api.patch(`/admin/staff/${id}`, data),
+    mutationFn: async ({ id, originalDepartmentId, ...data }) => {
+      if (originalDepartmentId && data.departmentId && String(originalDepartmentId) !== String(data.departmentId)) {
+        await api.post(`/admin/staff/${id}/transfer-department`, {
+          targetDepartmentId: data.departmentId,
+          reassignOutstandingWork: true,
+          newDesignation: data.designation,
+          reason: "Department transfer via Main Admin Staff Governance"
+        });
+      }
+      const { departmentId: _dept, ...profileData } = data;
+      return api.patch(`/admin/staff/${id}`, {
+        ...profileData,
+        ...(!originalDepartmentId && data.departmentId ? { departmentId: data.departmentId } : {})
+      });
+    },
     onSuccess: () => {
       toast.success("Staff account updated successfully");
       setShowEditStaff(false);
       queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
+
+  const transferWorkMutation = useMutation({
+    mutationFn: ({ fromStaffId, toStaffId, reason }) =>
+      api.post("/admin/staff/transfer-work", { fromStaffId, toStaffId, reason }),
+    onSuccess: (res) => {
+      toast.success(`Transferred ${res.data?.transferredCount ?? 0} active job(s) successfully.`);
+      setShowTransferWork(false);
+      setTransferWorkForm({ fromStaffId: "", fromStaffName: "", toStaffId: "", reason: "" });
+      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-feed"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message)
+  });
+
+  const toggleStaffStatusMutation = useMutation({
+    mutationFn: ({ id, activate, reason, handoverMode, reassignToStaffId }) =>
+      activate
+        ? api.post(`/admin/staff/${id}/restore`)
+        : api.post(`/admin/staff/${id}/deactivate`, {
+            reason: reason || "Deactivated by Main Admin",
+            handoverMode: handoverMode || "QUEUE",
+            reassignToStaffId: reassignToStaffId || null,
+            reallocateWork: true
+          }),
+    onSuccess: (_res, vars) => {
+      toast.success(vars.activate ? "Staff account reactivated" : "Staff account deactivated & handover completed");
+      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-exceptions"] });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || err.message)
+  });
+
+  const handleDeactivateStaffWithPreview = async (staffMember) => {
+    try {
+      const { data } = await api.get(`/admin/staff/${staffMember._id}/dependencies`);
+      const openCount = data?.openComplaintsCount ?? 0;
+      const supCount = (data?.supervisedDepartments || []).length;
+      const reason = window.prompt(
+        `Deactivate ${staffMember.name}?\nOpen complaints: ${openCount} (Awaiting Ack: ${data?.awaitingAckCount ?? 0}, In Progress: ${data?.inProgressCount ?? 0})\nSupervised depts: ${supCount}\n\nEnter deactivation reason (required):`
+      );
+      if (!reason || !reason.trim()) return;
+      let handoverMode = "QUEUE";
+      let reassignToStaffId = null;
+      if (openCount > 0 && (data?.eligibleReplacements || []).length > 0) {
+        const rep = data.eligibleReplacements[0];
+        const useReassign = window.confirm(
+          `Reassign ${openCount} open complaint(s) to ${rep.name}?\nOK = Reassign to ${rep.name}\nCancel = Return to Department Queue`
+        );
+        if (useReassign) {
+          handoverMode = "REASSIGN";
+          reassignToStaffId = rep._id;
+        }
+      }
+      toggleStaffStatusMutation.mutate({
+        id: staffMember._id,
+        activate: false,
+        reason: reason.trim(),
+        handoverMode,
+        reassignToStaffId
+      });
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to load staff dependencies");
+    }
+  };
 
   const resetPasswordMutation = useMutation({
     mutationFn: ({ id, newPassword }) => api.post(`/admin/staff/${id}/reset-password`, { newPassword }),
@@ -535,6 +803,211 @@ export default function MainAdminDashboard() {
                   />
                 ) : (
                   <>
+                    {/* 4-Area Operational Control Summary: Exceptions, Health, Pending Decisions, Recent Changes */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      {/* A. Today's Exceptions */}
+                      <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                            <AlertTriangle className="size-4 text-amber-500" />
+                            Today&apos;s Exceptions ({exceptionsData?.counts?.total ?? 0})
+                          </h3>
+                          <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                            <Badge variant="outline">Unassigned: {exceptionsData?.counts?.unassigned ?? 0}</Badge>
+                            <Badge variant="outline">Overdue Ack: {exceptionsData?.counts?.overdueAck ?? 0}</Badge>
+                            <Badge variant="critical">SLA Breach: {exceptionsData?.counts?.slaBreach ?? 0}</Badge>
+                            <Badge variant="outline">Reopened: {exceptionsData?.counts?.reopened ?? 0}</Badge>
+                          </div>
+                        </div>
+                        {(exceptionsData?.exceptions || []).length === 0 ? (
+                          <p className="text-xs text-muted-foreground py-3">No active operational exceptions detected.</p>
+                        ) : (
+                          <div className="divide-y divide-border max-h-60 overflow-y-auto">
+                            {(exceptionsData?.exceptions || []).slice(0, 8).map((ex) => (
+                              <div key={ex.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-foreground truncate">
+                                    <span className="font-mono text-[11px] text-muted-foreground mr-1.5">{ex.complaintRef}</span>
+                                    {ex.title}
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground">
+                                    {ex.department} · {ex.reason} ({Math.round(ex.elapsedMinutes / 60)}h {ex.elapsedMinutes % 60}m)
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {(ex.complaintId || ex.targetTab) && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                                      onClick={() => {
+                                        if (ex.complaintId) {
+                                          setSelectedComplaintId(ex.complaintId);
+                                          setShowComplaintDetailModal(true);
+                                        } else if (ex.targetTab) {
+                                          handleSelectTab(ex.targetTab);
+                                        }
+                                      }}
+                                    >
+                                      {ex.availableAction}
+                                    </Button>
+                                  )}
+                                  {ex.exceptionStatus !== "ACKNOWLEDGED" && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                                      onClick={() => ackExceptionMutation.mutate({ key: ex.id, category: ex.category })}
+                                    >
+                                      Ack
+                                    </Button>
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                                    onClick={() => {
+                                      const reason = window.prompt("Snooze reason (required):");
+                                      if (reason && reason.trim()) {
+                                        snoozeExceptionMutation.mutate({ key: ex.id, category: ex.category, reason: reason.trim(), snoozeHours: 4 });
+                                      }
+                                    }}
+                                  >
+                                    Snooze
+                                  </Button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* B. Operational Health, C. Pending Decisions & D. Recent Changes */}
+                      <div className="space-y-4">
+                        <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
+                          <h3 className="text-sm font-bold text-foreground">Operational Health (Live DB Counts)</h3>
+                          <div className="grid grid-cols-3 gap-3 text-center">
+                            <div className="p-2.5 rounded-xl bg-muted/40">
+                              <div className="text-lg font-bold font-mono text-foreground">{overview.activeComplaints ?? 0}</div>
+                              <div className="text-[11px] text-muted-foreground">Active Complaints</div>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-muted/40">
+                              <div className="text-lg font-bold font-mono text-foreground">{overview.unassignedComplaints ?? 0}</div>
+                              <div className="text-[11px] text-muted-foreground">Unassigned</div>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-muted/40">
+                              <div className="text-lg font-bold font-mono text-red-600">{overview.overdueComplaints ?? 0}</div>
+                              <div className="text-[11px] text-muted-foreground">Overdue</div>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-muted/40">
+                              <div className="text-lg font-bold font-mono text-foreground">{overview.activeAssignments ?? 0}</div>
+                              <div className="text-[11px] text-muted-foreground">Active Assignments</div>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-muted/40">
+                              <div className="text-lg font-bold font-mono text-foreground">{overview.activeStaffCount ?? 0}</div>
+                              <div className="text-[11px] text-muted-foreground">Active Staff</div>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-muted/40">
+                              <div className="text-lg font-bold font-mono text-foreground">
+                                {overview.totalOccupiedBeds ?? 0}/{overview.totalCapacity || 154}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">Bed Occupancy</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div className="rounded-2xl border border-border bg-card p-4 shadow-soft space-y-2">
+                            <h4 className="text-xs font-bold text-foreground uppercase tracking-wider">Pending Decisions</h4>
+                            <div className="text-xs text-muted-foreground space-y-1">
+                              <div>Depts missing supervisor: <strong className="text-foreground">{exceptionsData?.pendingDecisions?.departmentsWithoutSupervisor?.length ?? 0}</strong></div>
+                              <div>Unrouted complaints: <strong className="text-foreground">{exceptionsData?.pendingDecisions?.unroutedCount ?? 0}</strong></div>
+                              <div>Unassigned queue: <strong className="text-foreground">{exceptionsData?.pendingDecisions?.unassignedCount ?? 0}</strong></div>
+                            </div>
+                          </div>
+                          <div className="rounded-2xl border border-border bg-card p-4 shadow-soft space-y-2">
+                            <h4 className="text-xs font-bold text-foreground uppercase tracking-wider">Recent Audit Changes</h4>
+                            <div className="text-[11px] text-muted-foreground space-y-1 max-h-20 overflow-y-auto">
+                              {(overviewData?.recentAuditLogs || []).slice(0, 4).map((a) => (
+                                <div key={a._id} className="truncate">
+                                  <span className="font-semibold text-foreground">{a.action}</span> · {a.performedBy?.name || "System"}
+                                </div>
+                              ))}
+                              {(!overviewData?.recentAuditLogs || overviewData.recentAuditLogs.length === 0) && (
+                                <div>No recent audit changes.</div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Background Jobs & Department Performance Scorecards */}
+                    <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                      <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-foreground">Background Jobs &amp; Queue Health</h3>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                            disabled={drainOutboxMutation.isPending}
+                            onClick={() => drainOutboxMutation.mutate()}
+                          >
+                            Drain Outbox
+                          </Button>
+                        </div>
+                        <div className="text-xs text-muted-foreground space-y-1">
+                          {(healthJobsData?.jobs || []).map((j) => (
+                            <div key={j.jobName} className="flex items-center justify-between gap-2">
+                              <span className="truncate font-mono text-[11px]">{j.jobName}</span>
+                              <Badge variant={j.lastStatus === "SUCCESS" ? "success" : j.lastStatus === "FAILED" ? "critical" : "outline"} className="text-[10px]">
+                                {j.lastStatus}
+                              </Badge>
+                            </div>
+                          ))}
+                          <div className="pt-1 border-t border-border flex flex-wrap gap-2 text-[11px]">
+                            <span>Pending Outbox: <strong>{healthJobsData?.queues?.pendingOutbox ?? 0}</strong></span>
+                            <span>Failed Notifs: <strong>{healthJobsData?.queues?.failedNotifications ?? 0}</strong></span>
+                          </div>
+                          {(healthJobsData?.dataQualityWarnings || []).map((w, idx) => (
+                            <div key={idx} className="text-[11px] text-amber-600">{w}</div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="xl:col-span-2 rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3 overflow-x-auto">
+                        <div>
+                          <h3 className="text-sm font-bold text-foreground">Department Performance Scorecards (Derived Metrics)</h3>
+                          <p className="text-[11px] text-muted-foreground">Calculated directly from department SLAs and complaint lifecycle records (excludes Anti-Ragging).</p>
+                        </div>
+                        <table className="w-full text-xs text-left">
+                          <thead>
+                            <tr className="border-b border-border text-muted-foreground">
+                              <th className="py-1.5 pr-2">Department</th>
+                              <th className="py-1.5 pr-2">SLA %</th>
+                              <th className="py-1.5 pr-2">Med Ack</th>
+                              <th className="py-1.5 pr-2">Med Res</th>
+                              <th className="py-1.5 pr-2">Reopen %</th>
+                              <th className="py-1.5">Cap Util %</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border">
+                            {(scorecardsData?.scorecards || []).map((sc) => (
+                              <tr key={sc.departmentId}>
+                                <td className="py-1.5 pr-2 font-medium text-foreground">{sc.departmentName}</td>
+                                <td className="py-1.5 pr-2">{sc.slaCompliancePct !== null ? `${sc.slaCompliancePct}%` : "—"}</td>
+                                <td className="py-1.5 pr-2">{sc.medianAckMinutes !== null ? `${sc.medianAckMinutes}m` : "—"}</td>
+                                <td className="py-1.5 pr-2">{sc.medianResolutionMinutes !== null ? `${sc.medianResolutionMinutes}m` : "—"}</td>
+                                <td className="py-1.5 pr-2">{sc.reopeningRatePct}%</td>
+                                <td className="py-1.5">{sc.capacityUtilizationPct !== null ? `${sc.capacityUtilizationPct}%` : "—"}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
                     {/* Live Department-Wise Date-Filtered Complaint Analytics */}
                     <DepartmentComplaintAnalyticsChart
                       onComplaintClick={(complaintId) => {
@@ -806,14 +1279,25 @@ export default function MainAdminDashboard() {
                                 Real-time safety patrols, checkpoint unauthorized access, and perimeter incident logging.
                               </p>
                             </div>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setSelectedCategoryKey("security")}
-                              className="w-full text-xs font-medium cursor-pointer rounded-xl"
-                            >
-                              View Security Desk
-                            </Button>
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setSelectedCategoryKey("security")}
+                                className="flex-1 text-xs font-medium cursor-pointer rounded-xl"
+                              >
+                                View Security Desk
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => navigate("/wifi-dashboard")}
+                                className="flex-1 text-xs font-medium cursor-pointer rounded-xl"
+                              >
+                                <Wifi className="size-3.5 mr-1.5" />
+                                Wi-Fi Queue
+                              </Button>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -888,7 +1372,7 @@ export default function MainAdminDashboard() {
                       </select>
                       <select
                         value={statusFilter}
-                        onChange={(e) => setStatusFilter(e.target.value)}
+                        onChange={(e) => { setStatusFilter(e.target.value); setFeedPage(1); }}
                         className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                       >
                         <option value="all">All Statuses</option>
@@ -896,6 +1380,29 @@ export default function MainAdminDashboard() {
                         <option value="In Progress">In Progress</option>
                         <option value="Resolved">Resolved</option>
                         <option value="Reopened">Reopened</option>
+                        <option value="Overdue">Overdue</option>
+                      </select>
+                      <select
+                        value={priorityFilter}
+                        onChange={(e) => { setPriorityFilter(e.target.value); setFeedPage(1); }}
+                        className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
+                      >
+                        <option value="all">All Priorities</option>
+                        <option value="Emergency">Emergency</option>
+                        <option value="High">High</option>
+                        <option value="Normal">Normal</option>
+                        <option value="Low">Low</option>
+                      </select>
+                      <select
+                        value={dateRangeFilter}
+                        onChange={(e) => { setDateRangeFilter(e.target.value); setFeedPage(1); }}
+                        className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
+                      >
+                        <option value="all">All Dates</option>
+                        <option value="7d">Last 7 days</option>
+                        <option value="14d">Last 14 days</option>
+                        <option value="30d">Last 30 days</option>
+                        <option value="90d">Last 90 days</option>
                       </select>
                     </div>
                     <Button
@@ -1008,6 +1515,32 @@ export default function MainAdminDashboard() {
                           )}
                         </tbody>
                       </table>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+                    <span>
+                      Showing page <strong className="text-foreground">{monitoringData?.page || 1}</strong> of{" "}
+                      <strong className="text-foreground">{monitoringData?.pages || 1}</strong> ({monitoringData?.total ?? 0} total records)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={(monitoringData?.page || 1) <= 1}
+                        onClick={() => setFeedPage((p) => Math.max(1, p - 1))}
+                        className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={(monitoringData?.page || 1) >= (monitoringData?.pages || 1)}
+                        onClick={() => setFeedPage((p) => p + 1)}
+                        className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+                      >
+                        Next
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -1250,13 +1783,22 @@ export default function MainAdminDashboard() {
                     <Users className="size-5 text-primary" />
                     <span className="text-sm font-semibold">User & Administrative Access Management</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab("overview")}
-                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                  >
-                    ← Return to Overview
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/security-dashboard")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      Open Full Security Desk →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
                 </div>
                 <UserManagementView
                   onUserClick={(id) => {
@@ -1274,21 +1816,43 @@ export default function MainAdminDashboard() {
                ═══════════════════════════════════════════════════════════════ */}
             {activeTab === "residents" && (
               <div className="space-y-6">
-                <div className="flex items-center justify-between pb-3 border-b border-border">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
                   <div className="flex items-center gap-2">
                     <UserCheck className="size-5 text-primary" />
-                    <span className="text-sm font-semibold">Residents Directory & 77-Room Occupancy (Capacity: Max 2/Room)</span>
+                    <span className="text-sm font-semibold">Residents Directory, Admissions &amp; 77-Room Occupancy (Max 2/Room)</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab("overview")}
-                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                  >
-                    ← Return to Overview
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <div className="inline-flex rounded-xl border border-border bg-muted/40 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setResidentsSubTab("directory")}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                          residentsSubTab === "directory" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Residents &amp; Rooms
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setResidentsSubTab("admissions")}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                          residentsSubTab === "admissions" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Admissions &amp; Import
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer ml-2"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
                 </div>
-                <Suspense fallback={<LoadingFallback message="Loading Resident & Room Management..." />}>
-                  <ResidentManagement />
+                <Suspense fallback={<LoadingFallback message={residentsSubTab === "admissions" ? "Loading Student Admissions..." : "Loading Resident & Room Management..."} />}>
+                  {residentsSubTab === "admissions" ? <StudentAdmissionModule /> : <ResidentManagement />}
                 </Suspense>
               </div>
             )}
@@ -1301,19 +1865,241 @@ export default function MainAdminDashboard() {
                 <div className="flex items-center justify-between pb-3 border-b border-border">
                   <div className="flex items-center gap-2">
                     <Wrench className="size-5 text-primary" />
-                    <span className="text-sm font-semibold">Staff Workload Oversight & Verified Resolution Attribution</span>
+                    <span className="text-sm font-semibold">Staff Governance, Work Handover &amp; Resolution Attribution</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab("overview")}
-                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                  >
-                    ← Return to Overview
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <Button size="sm" onClick={() => setShowCreateStaff(true)} className="h-8 text-xs rounded-xl cursor-pointer gap-1.5">
+                      <Plus className="size-3.5" />
+                      Add Staff
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
                 </div>
+
+                {/* Staff Governance Directory */}
+                <div className="rounded-2xl border border-border bg-card overflow-hidden shadow-soft">
+                  <div className="px-4 py-3 border-b border-border flex items-center justify-between bg-muted/30">
+                    <div>
+                      <h4 className="text-sm font-bold text-foreground">Operational Staff Directory ({staffList.length})</h4>
+                      <p className="text-xs text-muted-foreground">Edit profiles, transfer departments, reset passwords, hand over active work, or deactivate/reactivate staff.</p>
+                    </div>
+                  </div>
+                  {staffLoading ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground">Loading staff directory...</div>
+                  ) : staffList.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground">No staff accounts found.</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-muted/40 text-muted-foreground uppercase tracking-wider font-semibold border-b border-border">
+                          <tr>
+                            <th className="p-3">Staff Member</th>
+                            <th className="p-3">Department</th>
+                            <th className="p-3">Role / Designation</th>
+                            <th className="p-3">Status</th>
+                            <th className="p-3 text-right">Governance Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {staffList.map((s) => (
+                            <tr key={s._id} className="hover:bg-muted/30">
+                              <td className="p-3">
+                                <div className="font-semibold text-foreground">{s.name}</div>
+                                <div className="text-[11px] text-muted-foreground">{s.email}</div>
+                              </td>
+                              <td className="p-3 font-medium text-foreground">
+                                {s.departmentId?.name || "Unassigned"}
+                                {s.isSupervisor && (
+                                  <Badge variant="outline" className="ml-1.5 text-[10px] border-primary/40 text-primary">Supervisor</Badge>
+                                )}
+                              </td>
+                              <td className="p-3 text-muted-foreground">{s.designation || s.staffRole || s.role}</td>
+                              <td className="p-3">
+                                <Badge variant={s.isActive !== false ? "success" : "secondary"}>
+                                  {s.isActive !== false ? "Active" : "Inactive"}
+                                </Badge>
+                                <select
+                                  aria-label={`Availability for ${s.name}`}
+                                  value={s.availabilityStatus || (s.isAvailable === false ? "OFF_DUTY" : "AVAILABLE")}
+                                  onChange={(e) => updateStaffAvailabilityMutation.mutate({ id: s._id, availabilityStatus: e.target.value })}
+                                  className="ml-1.5 h-6 rounded border border-border bg-background px-1.5 text-[11px]"
+                                >
+                                  <option value="AVAILABLE">Available</option>
+                                  <option value="BUSY">Busy</option>
+                                  <option value="OFF_DUTY">Off Duty</option>
+                                  <option value="ON_LEAVE">On Leave</option>
+                                  <option value="TEMPORARILY_UNAVAILABLE">Temp Unavailable</option>
+                                </select>
+                              </td>
+                              <td className="p-3 text-right">
+                                <div className="inline-flex flex-wrap justify-end gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                                    onClick={() => {
+                                      setEditStaffForm({
+                                        id: s._id,
+                                        name: s.name || "",
+                                        employeeId: s.employeeId || "",
+                                        phoneNumber: s.phoneNumber || "",
+                                        designation: s.designation || s.staffRole || "Technician",
+                                        departmentId: s.departmentId?._id || s.departmentId || "",
+                                        originalDepartmentId: s.departmentId?._id || s.departmentId || "",
+                                        isSupervisor: Boolean(s.isSupervisor)
+                                      });
+                                      setShowEditStaff(true);
+                                    }}
+                                  >
+                                    <Edit className="size-3 mr-1" /> Edit / Transfer
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                                    onClick={() => {
+                                      setResetPasswordForm({ id: s._id, name: s.name, newPassword: "" });
+                                      setShowResetPassword(true);
+                                    }}
+                                  >
+                                    <KeyRound className="size-3 mr-1" /> Reset Password
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                                    onClick={() => {
+                                      setTransferWorkForm({ fromStaffId: s._id, fromStaffName: s.name, toStaffId: "", reason: "" });
+                                      setShowTransferWork(true);
+                                    }}
+                                  >
+                                    Transfer Work
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className={`h-7 px-2 text-[11px] rounded-lg cursor-pointer ${s.isActive !== false ? "text-amber-600" : "text-emerald-600"}`}
+                                    onClick={() => (s.isActive !== false ? handleDeactivateStaffWithPreview(s) : toggleStaffStatusMutation.mutate({ id: s._id, activate: true }))}
+                                    disabled={toggleStaffStatusMutation.isPending}
+                                  >
+                                    {s.isActive !== false ? "Deactivate" : "Reactivate"}
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
                 <Suspense fallback={<LoadingFallback message="Loading Staff Oversight..." />}>
                   <StaffPerformanceAnalytics />
                 </Suspense>
+
+                {/* Temporary Acting Responsibility Delegations */}
+                <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-4">
+                  <div>
+                    <h4 className="text-sm font-bold text-foreground">Temporary Acting Delegations</h4>
+                    <p className="text-xs text-muted-foreground">Appoint time-bound acting supervisors or wardens with automatic expiry and audit logging.</p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <select
+                      value={delegationForm.delegateeId}
+                      onChange={(e) => setDelegationForm({ ...delegationForm, delegateeId: e.target.value })}
+                      className="h-9 rounded-xl border border-border bg-background px-3 text-xs"
+                    >
+                      <option value="">Select staff/warden...</option>
+                      {staffList.filter((s) => s.isActive !== false).map((s) => (
+                        <option key={s._id} value={s._id}>{s.name} ({s.role})</option>
+                      ))}
+                    </select>
+                    <select
+                      value={delegationForm.responsibility}
+                      onChange={(e) => setDelegationForm({ ...delegationForm, responsibility: e.target.value })}
+                      className="h-9 rounded-xl border border-border bg-background px-3 text-xs"
+                    >
+                      <option value="ACTING_SUPERVISOR">Acting Department Supervisor</option>
+                      <option value="ACTING_WARDEN">Acting Warden</option>
+                      <option value="OPERATIONAL_COVERAGE">Operational Coverage</option>
+                    </select>
+                    <select
+                      value={delegationForm.departmentId}
+                      onChange={(e) => setDelegationForm({ ...delegationForm, departmentId: e.target.value })}
+                      className="h-9 rounded-xl border border-border bg-background px-3 text-xs"
+                    >
+                      <option value="">Department (if supervisor)...</option>
+                      {departments.map((d) => (
+                        <option key={d._id} value={d._id}>{d.name}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="datetime-local"
+                      value={delegationForm.startsAt}
+                      onChange={(e) => setDelegationForm({ ...delegationForm, startsAt: e.target.value })}
+                      className="h-9 rounded-xl border border-border bg-background px-3 text-xs"
+                    />
+                    <input
+                      type="datetime-local"
+                      value={delegationForm.endsAt}
+                      onChange={(e) => setDelegationForm({ ...delegationForm, endsAt: e.target.value })}
+                      className="h-9 rounded-xl border border-border bg-background px-3 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Delegation reason (required)"
+                      value={delegationForm.reason}
+                      onChange={(e) => setDelegationForm({ ...delegationForm, reason: e.target.value })}
+                      className="h-9 rounded-xl border border-border bg-background px-3 text-xs"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      disabled={createDelegationMutation.isPending || !delegationForm.delegateeId || !delegationForm.endsAt || !delegationForm.reason.trim()}
+                      onClick={() => createDelegationMutation.mutate({
+                        ...delegationForm,
+                        startsAt: delegationForm.startsAt || new Date().toISOString(),
+                      })}
+                      className="h-8 text-xs rounded-xl cursor-pointer"
+                    >
+                      Appoint Acting Delegation
+                    </Button>
+                  </div>
+                  {delegationsList.length > 0 && (
+                    <div className="divide-y divide-border border-t border-border pt-2 max-h-48 overflow-y-auto">
+                      {delegationsList.slice(0, 8).map((d) => (
+                        <div key={d._id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-foreground truncate">
+                              {d.delegatee?.name || "Staff"} · {d.responsibility} {d.departmentId?.name ? `(${d.departmentId.name})` : ""}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              Status: {d.status} · Ends: {new Date(d.endsAt).toLocaleString()} · Reason: {d.reason}
+                            </div>
+                          </div>
+                          {d.status === "ACTIVE" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[11px] rounded-lg shrink-0 cursor-pointer"
+                              onClick={() => revokeDelegationMutation.mutate({ id: d._id, reason: "Revoked by Main Admin" })}
+                            >
+                              Revoke
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1327,13 +2113,22 @@ export default function MainAdminDashboard() {
                     <Shield className="size-5 text-primary" />
                     <span className="text-sm font-semibold">Campus Security Incident Desk & Perimeter Safety Alerts</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab("overview")}
-                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                  >
-                    ← Return to Overview
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/security-dashboard")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      Open Full Security Desk →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1377,13 +2172,22 @@ export default function MainAdminDashboard() {
                       Protected under Central Statutory Regulations. Only Main Admin and designated committee members can view these records.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab("overview")}
-                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                  >
-                    ← Return to Overview
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/security-dashboard")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      Open Full Security Desk →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3">
@@ -1447,14 +2251,304 @@ export default function MainAdminDashboard() {
                     <FileText className="size-5 text-primary" />
                     <span className="text-sm font-semibold">Administrative & Security Audit Trail</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab("overview")}
-                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                  >
-                    ← Return to Overview
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/security-dashboard")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      Open Full Security Desk →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("overview")}
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                      ← Return to Overview
+                    </button>
+                  </div>
                 </div>
+                <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-bold text-foreground">Announcements &amp; In-App Emergency Broadcasts</h4>
+                      <p className="text-xs text-muted-foreground">Publish targeted hostel announcements or urgent in-app emergency broadcasts with audit tracking.</p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                    <Input
+                      placeholder="Announcement title"
+                      value={announcementForm.title}
+                      onChange={(e) => setAnnouncementForm({ ...announcementForm, title: e.target.value })}
+                      className="h-9 text-xs"
+                    />
+                    <Input
+                      placeholder="Message body"
+                      value={announcementForm.body}
+                      onChange={(e) => setAnnouncementForm({ ...announcementForm, body: e.target.value })}
+                      className="h-9 text-xs md:col-span-2"
+                    />
+                    <select
+                      value={announcementForm.targetRole}
+                      onChange={(e) => setAnnouncementForm({ ...announcementForm, targetRole: e.target.value })}
+                      className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
+                    >
+                      <option value="ALL">All Hostel Users</option>
+                      <option value="STUDENT">Students Only</option>
+                      <option value="STAFF">Staff Only</option>
+                      <option value="WARDEN">Wardens Only</option>
+                      <option value="HEADWARDEN">Head Warden</option>
+                      <option value="INCHARGE">Hostel Incharge</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={announcementForm.isEmergency}
+                        onChange={(e) => setAnnouncementForm({ ...announcementForm, isEmergency: e.target.checked })}
+                      />
+                      Mark as Urgent In-App Emergency Broadcast
+                    </label>
+                    <Button
+                      size="sm"
+                      disabled={createAnnouncementMutation.isPending || !announcementForm.title.trim() || !announcementForm.body.trim()}
+                      onClick={() => createAnnouncementMutation.mutate(announcementForm)}
+                      className="h-8 text-xs rounded-xl cursor-pointer"
+                    >
+                      {announcementForm.isEmergency ? "Send Emergency Broadcast" : "Publish Announcement"}
+                    </Button>
+                  </div>
+                  {adminAnnouncements.length > 0 && (
+                    <div className="divide-y divide-border border-t border-border pt-2 max-h-48 overflow-y-auto">
+                      {adminAnnouncements.slice(0, 6).map((a) => (
+                        <div key={a._id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-foreground truncate">
+                              {a.isEmergency && <Badge variant="critical" className="mr-1.5 text-[10px]">EMERGENCY</Badge>}
+                              {a.title}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              Target: {a.targetRole} · Acknowledged: {a.acknowledgedCount ?? 0}
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px] rounded-lg shrink-0 cursor-pointer"
+                            onClick={() => toggleAnnouncementPublishMutation.mutate({ id: a._id, isPublished: a.isPublished === false })}
+                          >
+                            {a.isPublished === false ? "Publish" : "Unpublish"}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Institutional Settings, Failed Notifications & Data Retention */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
+                    <div>
+                      <h4 className="text-sm font-bold text-foreground">Institutional Rules &amp; Settings</h4>
+                      <p className="text-xs text-muted-foreground">Authoritative OTP, SLA, outage detection, and archive thresholds (audited).</p>
+                    </div>
+                    {institutionalSettings && (() => {
+                      const s = settingsDraft || institutionalSettings;
+                      return (
+                        <div className="space-y-2 text-xs">
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1">
+                              <span className="text-muted-foreground">Student Domains (comma)</span>
+                              <input
+                                type="text"
+                                value={Array.isArray(s.allowedStudentDomains) ? s.allowedStudentDomains.join(",") : ""}
+                                onChange={(e) => setSettingsDraft({ ...s, allowedStudentDomains: e.target.value.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean) })}
+                                className="w-full h-8 rounded-lg border border-border bg-background px-2"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-muted-foreground">OTP Expiry (mins)</span>
+                              <input
+                                type="number"
+                                value={s.otpExpiryMinutes ?? 10}
+                                onChange={(e) => setSettingsDraft({ ...s, otpExpiryMinutes: Number(e.target.value) })}
+                                className="w-full h-8 rounded-lg border border-border bg-background px-2"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-muted-foreground">Overdue Ack (mins)</span>
+                              <input
+                                type="number"
+                                value={s.overdueAckMinutes ?? 120}
+                                onChange={(e) => setSettingsDraft({ ...s, overdueAckMinutes: Number(e.target.value) })}
+                                className="w-full h-8 rounded-lg border border-border bg-background px-2"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-muted-foreground">Overdue Resolution (hrs)</span>
+                              <input
+                                type="number"
+                                value={s.overdueResolutionHours ?? 48}
+                                onChange={(e) => setSettingsDraft({ ...s, overdueResolutionHours: Number(e.target.value) })}
+                                className="w-full h-8 rounded-lg border border-border bg-background px-2"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-muted-foreground">Outage Window (mins)</span>
+                              <input
+                                type="number"
+                                value={s.outageWindowMinutes ?? 10}
+                                onChange={(e) => setSettingsDraft({ ...s, outageWindowMinutes: Number(e.target.value) })}
+                                className="w-full h-8 rounded-lg border border-border bg-background px-2"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-muted-foreground">Outage Rooms Threshold</span>
+                              <input
+                                type="number"
+                                value={s.outageDistinctRoomsThreshold ?? 5}
+                                onChange={(e) => setSettingsDraft({ ...s, outageDistinctRoomsThreshold: Number(e.target.value) })}
+                                className="w-full h-8 rounded-lg border border-border bg-background px-2"
+                              />
+                            </label>
+                          </div>
+                          <div className="flex items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              placeholder="Reason for settings change (required)"
+                              value={settingsReason}
+                              onChange={(e) => setSettingsReason(e.target.value)}
+                              className="flex-1 h-8 rounded-lg border border-border bg-background px-2"
+                            />
+                            <Button
+                              size="sm"
+                              disabled={updateInstitutionalSettingsMutation.isPending || !settingsReason.trim()}
+                              onClick={() => updateInstitutionalSettingsMutation.mutate({
+                                allowedStudentDomains: s.allowedStudentDomains,
+                                otpExpiryMinutes: s.otpExpiryMinutes,
+                                overdueAckMinutes: s.overdueAckMinutes,
+                                overdueResolutionHours: s.overdueResolutionHours,
+                                outageWindowMinutes: s.outageWindowMinutes,
+                                outageDistinctRoomsThreshold: s.outageDistinctRoomsThreshold,
+                                reason: settingsReason.trim(),
+                              })}
+                              className="h-8 text-xs rounded-lg cursor-pointer"
+                            >
+                              Save Settings
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-4">
+                    <div>
+                      <h4 className="text-sm font-bold text-foreground">Failed Notifications ({failedNotifications.length})</h4>
+                      <p className="text-xs text-muted-foreground">Retry failed socket notifications safely with audit trail.</p>
+                    </div>
+                    {failedNotifications.length === 0 ? (
+                      <div className="text-xs text-muted-foreground">No failed notifications pending retry.</div>
+                    ) : (
+                      <div className="divide-y divide-border max-h-36 overflow-y-auto">
+                        {failedNotifications.slice(0, 5).map((n) => (
+                          <div key={n._id} className="py-1.5 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0 truncate">{n.title}</div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[11px] rounded-lg shrink-0 cursor-pointer"
+                              onClick={() => retryFailedNotificationMutation.mutate(n._id)}
+                            >
+                              Retry
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="border-t border-border pt-3 space-y-2">
+                      <h4 className="text-sm font-bold text-foreground">Data Protection &amp; Controlled Archival</h4>
+                      <div className="text-xs text-muted-foreground">
+                        Residents: <strong className="text-foreground">{retentionSummary?.counts?.totalResidents ?? 0}</strong> ·
+                        Checked-Out: <strong className="text-foreground">{retentionSummary?.counts?.checkedOutResidents ?? 0}</strong> ·
+                        Archivable Closed Complaints: <strong className="text-foreground">{retentionSummary?.counts?.archivableComplaints ?? 0}</strong> ·
+                        Auto-Delete: <strong className="text-foreground">Disabled</strong>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          placeholder="Archival reason (required)"
+                          value={archiveReason}
+                          onChange={(e) => setArchiveReason(e.target.value)}
+                          className="flex-1 h-8 rounded-lg border border-border bg-background px-2 text-xs"
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={archiveOldComplaintsMutation.isPending || !archiveReason.trim()}
+                          onClick={() => archiveOldComplaintsMutation.mutate({ reason: archiveReason.trim() })}
+                          className="h-8 text-xs rounded-lg cursor-pointer"
+                        >
+                          Archive Old Closed
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* High-Impact Approvals Queue */}
+                <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-foreground">High-Impact Approvals ({approvalsList.filter((a) => a.status === "PENDING").length} Pending)</h4>
+                    <p className="text-xs text-muted-foreground">Dual-control approvals for sensitive actions with separation of duties enforced.</p>
+                  </div>
+                  {approvalsList.length === 0 ? (
+                    <div className="text-xs text-muted-foreground">No high-impact approval requests recorded.</div>
+                  ) : (
+                    <div className="divide-y divide-border max-h-48 overflow-y-auto">
+                      {approvalsList.slice(0, 8).map((ap) => (
+                        <div key={ap._id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-foreground truncate">
+                              {ap.actionType} · {ap.targetIdentifier || ap.targetModel} ({ap.status})
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              By: {ap.requestedBy?.name || "Admin"} · Reason: {ap.reason}
+                            </div>
+                          </div>
+                          {ap.status === "PENDING" && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                                onClick={() => {
+                                  const reason = window.prompt("Approval reason:");
+                                  if (reason && reason.trim()) decideApprovalMutation.mutate({ id: ap._id, decision: "APPROVED", reason: reason.trim() });
+                                }}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-[11px] text-red-600 rounded-lg cursor-pointer"
+                                onClick={() => {
+                                  const reason = window.prompt("Rejection reason:");
+                                  if (reason && reason.trim()) decideApprovalMutation.mutate({ id: ap._id, decision: "REJECTED", reason: reason.trim() });
+                                }}
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <AuditLogsView
                   onTargetClick={(model, id) => {
                     if (model === "Complaint") {
@@ -1828,18 +2922,9 @@ export default function MainAdminDashboard() {
                 />
                 <span className="text-[10px] text-muted-foreground">Separate multiple categories with commas.</span>
               </div>
-              <div className="flex items-center gap-2 pt-2">
-                <input
-                  type="checkbox"
-                  id="activeDeptCheck"
-                  checked={editDeptForm.isActive}
-                  onChange={(e) => setEditDeptForm({ ...editDeptForm, isActive: e.target.checked })}
-                  className="rounded border-border"
-                />
-                <label htmlFor="activeDeptCheck" className="text-xs text-foreground font-medium">
-                  Department Active (Inactive departments retain historical complaints safely)
-                </label>
-              </div>
+              <p className="text-[11px] text-muted-foreground pt-1">
+                To activate or deactivate this department, use the Activate/Deactivate button on the department card so dependency checks run first.
+              </p>
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowEditDept(false)}>Cancel</Button>
@@ -1853,8 +2938,7 @@ export default function MainAdminDashboard() {
                     name: editDeptForm.name,
                     description: editDeptForm.description,
                     supervisor: editDeptForm.supervisor || null,
-                    complaintCategories: categoriesArray,
-                    isActive: editDeptForm.isActive
+                    complaintCategories: categoriesArray
                   });
                 }}
                 disabled={updateDeptMutation.isPending}
@@ -1931,7 +3015,13 @@ export default function MainAdminDashboard() {
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowEditStaff(false)}>Cancel</Button>
               <Button
-                onClick={() => updateStaffMutation.mutate(editStaffForm)}
+                onClick={() => {
+                  if (!editStaffForm.name.trim()) {
+                    toast.error("Staff full name is required.");
+                    return;
+                  }
+                  updateStaffMutation.mutate(editStaffForm);
+                }}
                 disabled={updateStaffMutation.isPending}
               >
                 Save Changes
@@ -1947,22 +3037,80 @@ export default function MainAdminDashboard() {
               <DialogTitle>Reset Employee Password</DialogTitle>
               <DialogDescription>Assign a new password for {resetPasswordForm.name}.</DialogDescription>
             </DialogHeader>
-            <div className="py-2">
+            <div className="py-2 space-y-1.5">
               <label className="text-xs font-semibold">New Password</label>
               <Input
                 type="password"
-                placeholder="Enter new password"
+                placeholder="Enter new password (min 6 chars)"
                 value={resetPasswordForm.newPassword}
                 onChange={(e) => setResetPasswordForm({ ...resetPasswordForm, newPassword: e.target.value })}
               />
+              <p className="text-[11px] text-muted-foreground">
+                Minimum 6 characters. Active sessions for this employee will be revoked.
+              </p>
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowResetPassword(false)}>Cancel</Button>
               <Button
-                onClick={() => resetPasswordMutation.mutate(resetPasswordForm)}
-                disabled={resetPasswordMutation.isPending || !resetPasswordForm.newPassword}
+                onClick={() => {
+                  if (!resetPasswordForm.newPassword || resetPasswordForm.newPassword.length < 6) {
+                    toast.error("New password must be at least 6 characters long.");
+                    return;
+                  }
+                  resetPasswordMutation.mutate(resetPasswordForm);
+                }}
+                disabled={resetPasswordMutation.isPending || resetPasswordForm.newPassword.length < 6}
               >
                 Reset Password
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* TRANSFER ACTIVE WORK MODAL */}
+        <Dialog open={showTransferWork} onOpenChange={setShowTransferWork}>
+          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Transfer Active Work</DialogTitle>
+              <DialogDescription>
+                Hand over all open complaints assigned to {transferWorkForm.fromStaffName} to another active staff member.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 py-2">
+              <div>
+                <label className="text-xs font-semibold">Recipient Staff Member</label>
+                <select
+                  value={transferWorkForm.toStaffId}
+                  onChange={(e) => setTransferWorkForm({ ...transferWorkForm, toStaffId: e.target.value })}
+                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground mt-1"
+                >
+                  <option value="">Select active staff member...</option>
+                  {staffList
+                    .filter((s) => s.isActive !== false && String(s._id) !== String(transferWorkForm.fromStaffId))
+                    .map((s) => (
+                      <option key={s._id} value={s._id}>
+                        {s.name} ({s.departmentId?.name || s.role})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold">Mandatory Handover Reason</label>
+                <Input
+                  placeholder="e.g. Employee on leave / workload balancing"
+                  value={transferWorkForm.reason}
+                  onChange={(e) => setTransferWorkForm({ ...transferWorkForm, reason: e.target.value })}
+                  className="mt-1"
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowTransferWork(false)}>Cancel</Button>
+              <Button
+                onClick={() => transferWorkMutation.mutate(transferWorkForm)}
+                disabled={transferWorkMutation.isPending || !transferWorkForm.toStaffId || !transferWorkForm.reason.trim()}
+              >
+                Transfer Work
               </Button>
             </DialogFooter>
           </DialogContent>

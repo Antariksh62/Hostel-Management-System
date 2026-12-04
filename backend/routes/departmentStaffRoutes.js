@@ -1,9 +1,10 @@
 const express = require("express");
 const router = express.Router();
-const { authMiddleware } = require("../middleware/auth");
+const { authMiddleware, wifiInchargeOrWardenMiddleware } = require("../middleware/auth");
 const controller = require("../controllers/departmentStaffController");
 
 router.use(authMiddleware);
+router.use(wifiInchargeOrWardenMiddleware);
 
 router.get("/department-info", controller.getMyDepartmentInfo);
 router.get("/department-complaints", controller.getDepartmentComplaints);

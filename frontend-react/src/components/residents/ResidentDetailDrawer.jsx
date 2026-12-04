@@ -76,6 +76,46 @@ export default function ResidentDetailDrawer({
     reason: "",
   });
 
+  // Check-out dialog state
+  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [checkoutForm, setCheckoutForm] = useState({
+    departureDate: new Date().toISOString().slice(0, 10),
+    reason: "",
+  });
+  const [checkoutPreview, setCheckoutPreview] = useState(null);
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+
+  const handleOpenCheckout = async () => {
+    setIsCheckoutOpen(true);
+    setCheckoutPreview(null);
+    try {
+      const res = await api.post(`/residents/${residentId}/checkout`, { previewOnly: true });
+      setCheckoutPreview(res.data);
+    } catch (_) {}
+  };
+
+  const handleConfirmCheckout = async (e) => {
+    e.preventDefault();
+    if (!checkoutForm.reason.trim()) return;
+    setCheckoutBusy(true);
+    try {
+      await api.post(`/residents/${residentId}/checkout`, {
+        departureDate: checkoutForm.departureDate,
+        reason: checkoutForm.reason.trim(),
+      });
+      setIsCheckoutOpen(false);
+      setCheckoutForm({ departureDate: new Date().toISOString().slice(0, 10), reason: "" });
+      queryClient.invalidateQueries({ queryKey: ["resident-detail", residentId] });
+      queryClient.invalidateQueries({ queryKey: ["residents"] });
+      queryClient.invalidateQueries({ queryKey: ["room-occupancy"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+    } catch (err) {
+      alert(err.response?.data?.message || "Failed to check out resident");
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
+
   // Fetch student details
   const { data: resident, isLoading } = useQuery({
     queryKey: ["resident-detail", residentId],
@@ -278,11 +318,21 @@ export default function ResidentDetailDrawer({
                     </div>
 
                     <div>
-                      <dt className="text-xs text-muted-foreground">Account Status</dt>
-                      <dd className="font-medium text-foreground mt-0.5">
+                      <dt className="text-xs text-muted-foreground">Account &amp; Residency Status</dt>
+                      <dd className="font-medium text-foreground mt-0.5 flex items-center gap-2 flex-wrap">
                         <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          {resident?.accountStatus || "ACTIVE"}
+                          {resident?.hostelAdmissionStatus || resident?.accountStatus || "ACTIVE"}
                         </span>
+                        {resident?.hostelAdmissionStatus !== "CHECKED_OUT" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={handleOpenCheckout}
+                            className="h-7 px-2.5 text-xs text-amber-600 border-amber-500/30 hover:bg-amber-500/10 cursor-pointer"
+                          >
+                            Check Out Resident
+                          </Button>
+                        )}
                       </dd>
                     </div>
                   </dl>
@@ -725,6 +775,57 @@ export default function ResidentDetailDrawer({
                 Cancel
               </Button>
               <Button type="submit" size="sm">Confirm Reassignment</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Check Out Resident Dialog */}
+      <Dialog open={isCheckoutOpen} onOpenChange={setIsCheckoutOpen}>
+        <DialogContent className="sm:max-w-md">
+          <form onSubmit={handleConfirmCheckout}>
+            <DialogHeader>
+              <DialogTitle className="text-base">Check Out Resident</DialogTitle>
+              <DialogDescription className="text-xs text-muted-foreground">
+                Record departure for {resident?.fullName}. This vacates Room {resident?.doorNumber || "N/A"}, revokes resident-only access, and preserves all historical records.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="py-4 space-y-3">
+              {checkoutPreview?.openComplaintsCount > 0 && (
+                <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
+                  Note: This resident has <strong>{checkoutPreview.openComplaintsCount}</strong> open complaint(s). Check-out will still preserve all complaint records.
+                </div>
+              )}
+              <div className="space-y-1">
+                <Label htmlFor="checkoutDate" className="text-xs font-semibold">Departure Date</Label>
+                <Input
+                  id="checkoutDate"
+                  type="date"
+                  value={checkoutForm.departureDate}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, departureDate: e.target.value })}
+                  required
+                  className="h-9 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="checkoutReason" className="text-xs font-semibold">Check-Out Reason / Category</Label>
+                <Input
+                  id="checkoutReason"
+                  placeholder="e.g. Academic term completed, voluntary withdrawal"
+                  value={checkoutForm.reason}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, reason: e.target.value })}
+                  required
+                  className="h-9 text-xs"
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => setIsCheckoutOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={checkoutBusy || !checkoutForm.reason.trim()}>
+                {checkoutBusy ? "Checking Out..." : "Confirm Check-Out"}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>

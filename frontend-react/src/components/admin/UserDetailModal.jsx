@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useContext } from "react";
+import { AuthContext } from "@/context/AuthContext";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from "@/components/ui/dialog";
@@ -25,6 +26,7 @@ const VALID_77_ROOMS = new Set([
 ]);
 
 export default function UserDetailModal({ open, onOpenChange, userId, onUserUpdated, departments = [] }) {
+  const { user: currentUser } = useContext(AuthContext);
   const [activeTab, setActiveTab] = useState("profile");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -258,7 +260,11 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
                 size="sm"
                 variant="outline"
                 onClick={() => setShowResetPw(true)}
-                className="h-8 text-xs cursor-pointer text-amber-600 hover:text-amber-700"
+                disabled={u?.role === "MAIN_ADMIN" && String(u?._id) !== String(currentUser?.id || currentUser?._id)}
+                title={u?.role === "MAIN_ADMIN" && String(u?._id) !== String(currentUser?.id || currentUser?._id)
+                  ? "Security Protection: Other Main Administrators must use self-service OTP reset."
+                  : "Reset account password"}
+                className="h-8 text-xs cursor-pointer text-amber-600 hover:text-amber-700 disabled:opacity-50"
               >
                 <KeyRound className="w-3.5 h-3.5 mr-1" />
                 Reset Password

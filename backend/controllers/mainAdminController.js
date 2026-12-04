@@ -390,7 +390,7 @@ exports.getDepartmentHistory = async (req, res) => {
 
 exports.createDepartment = async (req, res) => {
     try {
-        const { name, code, description, template, modules, complaintCategories, supervisor, notificationRecipients, notificationConfig, workloadPolicy, escalationPolicy, isActive } = req.body;
+        const { name, code, description, template, modules, complaintCategories, supervisor, notificationRecipients, notificationConfig, workloadPolicy, escalationPolicy, isActive, isDraft, lifecycleStatus } = req.body;
         if (!name || !code) {
             return res.status(400).json({ message: "Department name and uppercase code are required." });
         }
@@ -400,6 +400,10 @@ exports.createDepartment = async (req, res) => {
         if (existing) {
             return res.status(400).json({ message: `Department with name '${name}' or code '${cleanCode}' already exists.` });
         }
+
+        const draftMode = Boolean(isDraft) || String(lifecycleStatus || "").toUpperCase() === "DRAFT";
+        const effectiveActive = draftMode ? false : (isActive !== undefined ? Boolean(isActive) : true);
+        const effectiveLifecycle = draftMode ? "DRAFT" : (effectiveActive ? "ACTIVE" : "DRAFT");
 
         const department = await Department.create({
             name: name.trim(),
@@ -413,7 +417,8 @@ exports.createDepartment = async (req, res) => {
             notificationConfig: notificationConfig || {},
             workloadPolicy: workloadPolicy || {},
             escalationPolicy: escalationPolicy || {},
-            isActive: isActive !== undefined ? Boolean(isActive) : true,
+            isActive: effectiveActive,
+            lifecycleStatus: effectiveLifecycle,
             createdBy: req.user.id
         });
 
@@ -436,13 +441,29 @@ exports.createDepartment = async (req, res) => {
             { upsert: true, new: true }
         );
 
-        // Create complaint categories
-        if (Array.isArray(complaintCategories)) {
+        // Create complaint categories (never steal ownership from another department)
+        if (Array.isArray(complaintCategories) && complaintCategories.length > 0) {
+            const catCodes = complaintCategories
+                .map(cat => String(cat || "").toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, ""))
+                .filter(Boolean);
+            const conflicting = await ComplaintCategory.find({
+                code: { $in: catCodes },
+                departmentId: { $ne: department._id }
+            }).populate("departmentId", "name").lean();
+            if (conflicting.length > 0) {
+                await Department.deleteOne({ _id: department._id });
+                const list = conflicting.map(c => `${c.name} (owned by ${c.departmentId?.name || "another department"})`).join(", ");
+                return res.status(409).json({
+                    message: `Category ownership conflict: ${list}. Categories cannot be silently reassigned during department creation.`,
+                    code: "CATEGORY_OWNERSHIP_CONFLICT"
+                });
+            }
             for (const cat of complaintCategories) {
-                const catCode = cat.toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+                const catCode = String(cat || "").toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+                if (!catCode) continue;
                 await ComplaintCategory.findOneAndUpdate(
                     { code: catCode },
-                    { name: cat, code: catCode, departmentId: department._id, description: `${cat} category`, isActive: true },
+                    { $setOnInsert: { name: cat, code: catCode, departmentId: department._id, description: `${cat} category`, isActive: effectiveActive } },
                     { upsert: true }
                 );
             }
@@ -464,19 +485,78 @@ exports.createDepartment = async (req, res) => {
 exports.updateDepartment = async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, description, supervisor, notificationRecipients, notificationConfig, modules, complaintCategories, workloadPolicy, escalationPolicy, isActive } = req.body;
+        const { name, description, supervisor, notificationRecipients, notificationConfig, modules, complaintCategories, workloadPolicy, escalationPolicy, isActive, confirmStatusChange, reason } = req.body;
 
         const dept = await Department.findById(id);
         if (!dept) return res.status(404).json({ message: "Department not found" });
 
-        if (name && name.trim()) dept.name = name.trim();
-        if (description !== undefined) dept.description = description;
-        if (supervisor !== undefined) {
-            dept.supervisor = supervisor || null;
-            if (supervisor) {
-                await User.findByIdAndUpdate(supervisor, { isSupervisor: true, departmentId: dept._id });
+        // Enforce dependency-preview confirmation on deactivation via PATCH as well as toggle-status
+        if (isActive !== undefined && Boolean(isActive) === false && dept.isActive !== false && confirmStatusChange !== true) {
+            return res.status(400).json({
+                message: "Deactivating a department requires dependency review and explicit confirmation (confirmStatusChange: true).",
+                requiresConfirmation: true
+            });
+        }
+
+        const previousSnapshot = {
+            name: dept.name,
+            isActive: dept.isActive,
+            supervisor: dept.supervisor ? String(dept.supervisor) : null,
+            workloadPolicy: dept.workloadPolicy?.toObject?.() || dept.workloadPolicy,
+            escalationPolicy: dept.escalationPolicy?.toObject?.() || dept.escalationPolicy,
+            complaintCategories: [...(dept.complaintCategories || [])]
+        };
+
+        // Pre-validate category ownership before mutating anything
+        if (Array.isArray(complaintCategories)) {
+            for (const cat of complaintCategories) {
+                const catCode = String(cat).toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+                if (!catCode) continue;
+                const existingCat = await ComplaintCategory.findOne({ code: catCode }).lean();
+                if (existingCat && existingCat.departmentId && String(existingCat.departmentId) !== String(dept._id)) {
+                    return res.status(409).json({
+                        message: `Category '${cat}' (code: ${catCode}) is already owned by another department. Transfer category ownership explicitly instead.`,
+                        code: "CATEGORY_OWNERSHIP_CONFLICT"
+                    });
+                }
             }
         }
+
+        if (name && name.trim()) dept.name = name.trim();
+        if (description !== undefined) dept.description = description;
+
+        if (supervisor !== undefined) {
+            const nextSupId = supervisor ? String(supervisor) : null;
+            const prevSupId = dept.supervisor ? String(dept.supervisor) : null;
+
+            if (prevSupId && prevSupId !== nextSupId) {
+                const otherSupervised = await Department.countDocuments({ _id: { $ne: dept._id }, supervisor: prevSupId });
+                if (otherSupervised === 0) {
+                    const prevUser = await User.findById(prevSupId);
+                    if (prevUser) {
+                        prevUser.isSupervisor = false;
+                        await prevUser.save();
+                    }
+                }
+            }
+
+            dept.supervisor = nextSupId || null;
+            if (nextSupId) {
+                const nextUser = await User.findById(nextSupId);
+                if (nextUser) {
+                    nextUser.isSupervisor = true;
+                    nextUser.departmentId = dept._id;
+                    if (!nextUser.authorizedDepartments?.some(d => String(d) === String(dept._id))) {
+                        nextUser.authorizedDepartments = [...(nextUser.authorizedDepartments || []), dept._id];
+                    }
+                    if (dept.code && !nextUser.dashboardPermissions?.includes(dept.code)) {
+                        nextUser.dashboardPermissions = [...(nextUser.dashboardPermissions || []), dept.code];
+                    }
+                    await nextUser.save();
+                }
+            }
+        }
+
         if (notificationRecipients !== undefined) {
             dept.notificationRecipients = Array.isArray(notificationRecipients) ? notificationRecipients : [];
         }
@@ -486,31 +566,87 @@ exports.updateDepartment = async (req, res) => {
                 : notificationConfig;
         }
         if (modules !== undefined) dept.modules = modules;
+
         if (complaintCategories !== undefined) {
             dept.complaintCategories = complaintCategories;
-            // Also sync/create ComplaintCategory documents if provided
             if (Array.isArray(complaintCategories)) {
+                const incomingCodes = [];
                 for (const cat of complaintCategories) {
-                    const catCode = cat.toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
-                    await ComplaintCategory.findOneAndUpdate(
-                        { code: catCode },
-                        { name: cat, code: catCode, departmentId: dept._id, description: `${cat} category`, isActive: true },
-                        { upsert: true }
-                    );
+                    const catCode = String(cat).toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+                    if (!catCode) continue;
+                    incomingCodes.push(catCode);
+                    const existingOwn = await ComplaintCategory.findOne({ code: catCode, departmentId: dept._id });
+                    if (!existingOwn) {
+                        await ComplaintCategory.create({
+                            name: String(cat).trim(),
+                            code: catCode,
+                            departmentId: dept._id,
+                            description: `${cat} category`,
+                            isActive: dept.isActive !== false
+                        });
+                    } else if (!existingOwn.isActive && dept.isActive !== false) {
+                        existingOwn.isActive = true;
+                        await existingOwn.save();
+                    }
                 }
+                // Deactivate categories removed from this department's list (preserving historical records)
+                await ComplaintCategory.updateMany(
+                    { departmentId: dept._id, code: { $nin: incomingCodes } },
+                    { $set: { isActive: false } }
+                );
             }
         }
-        if (workloadPolicy !== undefined) {
-            dept.workloadPolicy = typeof workloadPolicy === "object" ? { ...dept.workloadPolicy?.toObject?.() || {}, ...workloadPolicy } : workloadPolicy;
+
+        if (workloadPolicy !== undefined && typeof workloadPolicy === "object") {
+            if (workloadPolicy.maxActiveJobsPerEmployee !== undefined && Number(workloadPolicy.maxActiveJobsPerEmployee) < 1) {
+                return res.status(400).json({ message: "maxActiveJobsPerEmployee must be at least 1.", code: "INVALID_POLICY_CONFIGURATION" });
+            }
+            if (workloadPolicy.ackDeadlineMinutes !== undefined && Number(workloadPolicy.ackDeadlineMinutes) < 5) {
+                return res.status(400).json({ message: "ackDeadlineMinutes must be at least 5 minutes.", code: "INVALID_POLICY_CONFIGURATION" });
+            }
+            dept.workloadPolicy = { ...dept.workloadPolicy?.toObject?.() || {}, ...workloadPolicy };
         }
-        if (escalationPolicy !== undefined) {
-            dept.escalationPolicy = typeof escalationPolicy === "object" ? { ...dept.escalationPolicy?.toObject?.() || {}, ...escalationPolicy } : escalationPolicy;
+
+        if (escalationPolicy !== undefined && typeof escalationPolicy === "object") {
+            if (escalationPolicy.unresolvedThresholdHours !== undefined && Number(escalationPolicy.unresolvedThresholdHours) < 1) {
+                return res.status(400).json({ message: "unresolvedThresholdHours must be at least 1 hour.", code: "INVALID_POLICY_CONFIGURATION" });
+            }
+            if (escalationPolicy.ackDeadlineMinutes !== undefined && Number(escalationPolicy.ackDeadlineMinutes) < 5) {
+                return res.status(400).json({ message: "ackDeadlineMinutes must be at least 5 minutes.", code: "INVALID_POLICY_CONFIGURATION" });
+            }
+            const currentEsc = dept.escalationPolicy?.toObject?.() || {};
+            const mergedEsc = { ...currentEsc, ...escalationPolicy };
+
+            // Keep single authoritative SLA clocks synchronized
+            if (escalationPolicy.unresolvedThresholdHours !== undefined) {
+                const hrs = Number(escalationPolicy.unresolvedThresholdHours);
+                if (!isNaN(hrs) && hrs > 0) {
+                    mergedEsc.priorityThresholdsHours = {
+                        ...(mergedEsc.priorityThresholdsHours || {}),
+                        ...(escalationPolicy.priorityThresholdsHours || {}),
+                        ...(escalationPolicy.priorityThresholdsHours?.normal === undefined ? { normal: hrs } : {})
+                    };
+                    const currentWl = dept.workloadPolicy?.toObject?.() || dept.workloadPolicy || {};
+                    dept.workloadPolicy = {
+                        ...currentWl,
+                        slaMinutes: { ...(currentWl.slaMinutes || {}), normal: hrs * 60 }
+                    };
+                }
+            }
+            if (escalationPolicy.ackDeadlineMinutes !== undefined) {
+                const ackMins = Number(escalationPolicy.ackDeadlineMinutes);
+                if (!isNaN(ackMins) && ackMins > 0) {
+                    const currentWl = dept.workloadPolicy?.toObject?.() || dept.workloadPolicy || {};
+                    dept.workloadPolicy = { ...currentWl, ackDeadlineMinutes: ackMins };
+                }
+            }
+            dept.escalationPolicy = mergedEsc;
         }
+
         if (isActive !== undefined) {
             const nextActive = Boolean(isActive);
             const prevActive = dept.isActive !== false;
             dept.isActive = nextActive;
-            // Synchronize associated complaint categories (prevents new routing while preserving existing records)
             await ComplaintCategory.updateMany({ departmentId: dept._id }, { isActive: dept.isActive });
 
             if (prevActive !== nextActive) {
@@ -518,7 +654,7 @@ exports.updateDepartment = async (req, res) => {
                     action: nextActive ? "DEPARTMENT_ACTIVATED" : "DEPARTMENT_DEACTIVATED",
                     performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
                     target: { id: dept._id, model: "Department", identifier: dept.name },
-                    details: { previousStatus: prevActive, newStatus: nextActive }
+                    details: { previousStatus: prevActive, newStatus: nextActive, reason: reason || "Admin update" }
                 });
             }
         }
@@ -528,7 +664,19 @@ exports.updateDepartment = async (req, res) => {
         await AuditLog.create({
             action: "DEPARTMENT_UPDATED",
             performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
-            target: { id: dept._id, model: "Department", identifier: dept.name }
+            target: { id: dept._id, model: "Department", identifier: dept.name },
+            details: {
+                reason: reason || "Department configuration updated",
+                previousValue: previousSnapshot,
+                newValue: {
+                    name: dept.name,
+                    isActive: dept.isActive,
+                    supervisor: dept.supervisor ? String(dept.supervisor) : null,
+                    workloadPolicy: dept.workloadPolicy?.toObject?.() || dept.workloadPolicy,
+                    escalationPolicy: dept.escalationPolicy?.toObject?.() || dept.escalationPolicy,
+                    complaintCategories: [...(dept.complaintCategories || [])]
+                }
+            }
         });
 
         res.json({ success: true, department: dept });
@@ -613,10 +761,77 @@ exports.getDepartmentDependencies = async (req, res) => {
     }
 };
 
+async function evaluateDepartmentReadiness(dept, options = {}) {
+    const {
+        allowEmptyStaffException = false,
+        requireSupervisor = true,
+        handlesComplaints = true
+    } = options;
+
+    const [activeStaffCount, totalCategoriesCount, supervisorDoc, validRecipientsCount] = await Promise.all([
+        User.countDocuments({
+            role: { $in: ["STAFF", "WIFI_INCHARGE", "SECURITY", "ANTI_RAGGING"] },
+            $or: [{ departmentId: dept._id }, { authorizedDepartments: dept._id }, { dashboardPermissions: dept.code }],
+            isActive: true
+        }),
+        ComplaintCategory.countDocuments({ departmentId: dept._id }),
+        dept.supervisor ? User.findById(dept.supervisor).select("isActive name").lean() : Promise.resolve(null),
+        Array.isArray(dept.notificationRecipients) && dept.notificationRecipients.length > 0
+            ? User.countDocuments({ _id: { $in: dept.notificationRecipients }, isActive: true })
+            : Promise.resolve(0)
+    ]);
+
+    const missingItems = [];
+    if (!dept.name || !dept.code) missingItems.push("Department name and unique code are required.");
+    if (!allowEmptyStaffException && activeStaffCount === 0) missingItems.push("At least one active staff member is required (or explicit management exception).");
+    if (requireSupervisor && (!dept.supervisor || !supervisorDoc || supervisorDoc.isActive === false)) {
+        missingItems.push("An active department supervisor must be assigned.");
+    }
+    if (handlesComplaints && totalCategoriesCount === 0) {
+        missingItems.push("At least one valid complaint category mapped to this department is required.");
+    }
+    const ackMins = dept.escalationPolicy?.ackDeadlineMinutes ?? 0;
+    const resHours = dept.escalationPolicy?.unresolvedThresholdHours ?? 0;
+    if (ackMins <= 0 || resHours <= 0) {
+        missingItems.push("Valid SLA acknowledgement and resolution escalation deadlines are required.");
+    }
+    if (Array.isArray(dept.notificationRecipients) && dept.notificationRecipients.length > 0 && validRecipientsCount < dept.notificationRecipients.length) {
+        missingItems.push("One or more configured notification recipients are inactive or invalid.");
+    }
+
+    return {
+        ready: missingItems.length === 0,
+        missingItems,
+        checks: {
+            hasNameAndCode: Boolean(dept.name && dept.code),
+            activeStaffCount,
+            hasActiveSupervisor: Boolean(supervisorDoc && supervisorDoc.isActive !== false),
+            categoriesCount: totalCategoriesCount,
+            hasValidSlaConfig: ackMins > 0 && resHours > 0,
+            validNotificationRecipientsCount: validRecipientsCount
+        }
+    };
+}
+
+exports.getDepartmentReadinessAdmin = async (req, res) => {
+    try {
+        const dept = await Department.findById(req.params.id).lean();
+        if (!dept) return res.status(404).json({ message: "Department not found" });
+        const readiness = await evaluateDepartmentReadiness(dept, {
+            allowEmptyStaffException: req.query.allowEmptyStaffException === "true",
+            requireSupervisor: req.query.requireSupervisor !== "false",
+            handlesComplaints: req.query.handlesComplaints !== "false"
+        });
+        res.json({ success: true, departmentId: dept._id, lifecycleStatus: dept.lifecycleStatus || (dept.isActive ? "ACTIVE" : "DRAFT"), ...readiness });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to evaluate department readiness", error: err.message });
+    }
+};
+
 exports.toggleDepartmentStatus = async (req, res) => {
     try {
         const { id } = req.params;
-        const { isActive, confirmStatusChange } = req.body;
+        const { isActive, confirmStatusChange, allowEmptyStaffException, requireSupervisor, handlesComplaints } = req.body;
 
         if (confirmStatusChange !== true) {
             return res.status(400).json({
@@ -632,8 +847,26 @@ exports.toggleDepartmentStatus = async (req, res) => {
         const dept = await Department.findById(id);
         if (!dept) return res.status(404).json({ message: "Department not found" });
 
+        // Readiness gate when activating a DRAFT or RETIRED department
+        if (isActive === true && (dept.lifecycleStatus === "DRAFT" || dept.lifecycleStatus === "RETIRED" || !dept.isActive)) {
+            const readiness = await evaluateDepartmentReadiness(dept, {
+                allowEmptyStaffException: Boolean(allowEmptyStaffException),
+                requireSupervisor: requireSupervisor !== false,
+                handlesComplaints: handlesComplaints !== false
+            });
+            if (!readiness.ready) {
+                return res.status(400).json({
+                    message: `Department '${dept.name}' is not ready for activation: ${readiness.missingItems.join(" ")}`,
+                    code: "DEPARTMENT_NOT_READY",
+                    missingItems: readiness.missingItems,
+                    checks: readiness.checks
+                });
+            }
+        }
+
         const previousStatus = dept.isActive !== false;
         dept.isActive = isActive;
+        if (isActive) dept.lifecycleStatus = "ACTIVE";
         await dept.save();
 
         // Synchronize complaint categories for new submissions; preserve all staff & historical complaints intact
@@ -789,7 +1022,15 @@ exports.setDepartmentSupervisor = async (req, res) => {
         // If removing supervisor
         if (!supervisorId) {
             if (dept.supervisor) {
-                await User.findByIdAndUpdate(dept.supervisor, { isSupervisor: false });
+                const prevSupId = String(dept.supervisor);
+                const otherSupervised = await Department.countDocuments({ _id: { $ne: dept._id }, supervisor: prevSupId });
+                if (otherSupervised === 0) {
+                    const prevUser = await User.findById(prevSupId);
+                    if (prevUser) {
+                        prevUser.isSupervisor = false;
+                        await prevUser.save();
+                    }
+                }
             }
             dept.supervisor = null;
             await dept.save();
@@ -799,9 +1040,17 @@ exports.setDepartmentSupervisor = async (req, res) => {
         const supervisor = await User.findById(supervisorId);
         if (!supervisor) return res.status(404).json({ message: "Supervisor staff member not found" });
 
-        // Remove old supervisor's supervisor flag if changed
+        // Remove old supervisor's supervisor flag if changed (and not supervising another dept)
         if (dept.supervisor && String(dept.supervisor) !== String(supervisorId)) {
-            await User.findByIdAndUpdate(dept.supervisor, { isSupervisor: false });
+            const prevSupId = String(dept.supervisor);
+            const otherSupervised = await Department.countDocuments({ _id: { $ne: dept._id }, supervisor: prevSupId });
+            if (otherSupervised === 0) {
+                const prevUser = await User.findById(prevSupId);
+                if (prevUser) {
+                    prevUser.isSupervisor = false;
+                    await prevUser.save();
+                }
+            }
         }
 
         dept.supervisor = supervisor._id;
@@ -809,8 +1058,11 @@ exports.setDepartmentSupervisor = async (req, res) => {
         if (!supervisor.departmentId) {
             supervisor.departmentId = dept._id;
         }
-        if (!supervisor.authorizedDepartments?.includes(dept._id)) {
+        if (!supervisor.authorizedDepartments?.some(d => String(d) === String(dept._id))) {
             supervisor.authorizedDepartments = [...(supervisor.authorizedDepartments || []), dept._id];
+        }
+        if (dept.code && !supervisor.dashboardPermissions?.includes(dept.code)) {
+            supervisor.dashboardPermissions = [...(supervisor.dashboardPermissions || []), dept.code];
         }
 
         await dept.save();
@@ -1043,7 +1295,7 @@ exports.downloadStaffImportTemplate = async (req, res) => {
     try {
         const rawDepts = await Department.find({ isActive: { $ne: false } }).sort({ isSystem: -1, name: 1 }).lean();
         const canonicalDepts = rawDepts.filter(d => !isSyntheticDeptRecord(d));
-        const buffer = staffImportService.generateStaffTemplateBuffer(canonicalDepts);
+        const buffer = await staffImportService.generateStaffTemplateBuffer(canonicalDepts);
 
         res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         res.setHeader("Content-Disposition", "attachment; filename=hostel_hub_staff_import_template.xlsx");
@@ -1056,7 +1308,7 @@ exports.downloadStaffImportTemplate = async (req, res) => {
 exports.previewStaffImport = async (req, res) => {
     try {
         if (!req.file || !req.file.buffer) {
-            return res.status(400).json({ message: "Please upload an Excel (.xlsx, .xls) or CSV file." });
+            return res.status(400).json({ message: "Please upload an Excel (.xlsx) or CSV (.csv) file." });
         }
 
         let customMappings = null;
@@ -1072,6 +1324,7 @@ exports.previewStaffImport = async (req, res) => {
         const actor = { id: req.user.id, name: req.user.name || "Administrator", role: req.user.role, email: req.user.email };
         const preview = await staffImportService.previewStaffImport({
             buffer: req.file.buffer,
+            originalname: req.file.originalname,
             sheetName: req.body.sheetName || null,
             customMappings,
             defaultDepartmentId: req.body.defaultDepartmentId || null,
@@ -1151,7 +1404,7 @@ exports.resetStaffPassword = async (req, res) => {
 exports.updateStaffAvailability = async (req, res) => {
     try {
         const { id } = req.params;
-        const { isAvailable, availabilityStatus, status, shift, maxConcurrentJobs, availabilityReason, reason } = req.body;
+        const { isAvailable, availabilityStatus, status, shift, maxConcurrentJobs, scheduledLeave, availabilityReason, reason } = req.body;
         const actor = { id: req.user.id, name: req.user.name || "Administrator", role: req.user.role, email: req.user.email };
 
         const result = await staffLifecycleService.updateEmployeeAvailability({
@@ -1161,6 +1414,7 @@ exports.updateStaffAvailability = async (req, res) => {
             status,
             shift,
             maxConcurrentJobs,
+            scheduledLeave,
             availabilityReason: availabilityReason || reason,
             reason,
             actor
@@ -1172,16 +1426,26 @@ exports.updateStaffAvailability = async (req, res) => {
     }
 };
 
+exports.getStaffDependenciesAdmin = async (req, res) => {
+    try {
+        const preview = await staffLifecycleService.getStaffDependenciesPreview(req.params.id);
+        res.json({ success: true, ...preview });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ success: false, message: err.message });
+    }
+};
+
 exports.deactivateStaff = async (req, res) => {
     try {
         const { id } = req.params;
-        const { reason, reallocateWork, reassignToStaffId } = req.body;
+        const { reason, reallocateWork, handoverMode, reassignToStaffId } = req.body;
         const actor = { id: req.user.id, name: req.user.name || "Administrator", role: req.user.role, email: req.user.email };
 
         const result = await staffLifecycleService.deactivateStaffAccount({
             staffId: id,
             reason,
             reallocateWork: Boolean(reallocateWork),
+            handoverMode: handoverMode || null,
             reassignToStaffId,
             actor
         });
@@ -1191,7 +1455,7 @@ exports.deactivateStaff = async (req, res) => {
 
         res.json({ success: true, ...result });
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.statusCode || 400).json({ message: err.message });
     }
 };
 
@@ -1302,17 +1566,25 @@ exports.updateStaffPermissions = async (req, res) => {
 
 exports.getGlobalMonitoringFeed = async (req, res) => {
     try {
-        const { department, status, priority, escalated, search, page = 1, limit = 50 } = req.query;
+        const { department, status, priority, escalated, search, range, startDate, endDate, page = 1, limit = 50 } = req.query;
         const filter = {};
+        const andClauses = [];
 
         // Anti-Ragging Strict Confidentiality Barrier:
-        // If the requester is not MAIN_ADMIN or INCHARGE, exclude Anti-Ragging complaints entirely!
-        if (req.user.role !== "MAIN_ADMIN" && req.user.role !== "INCHARGE") {
+        // Confidential Anti-Ragging complaints must NEVER leak into the global operational feed
+        // unless the requester has explicit Anti-Ragging clearance.
+        const isRevokedAR = Array.isArray(req.user.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+        const hasARClearance = !isRevokedAR && (
+            req.user.role === "ANTI_RAGGING" ||
+            (req.user.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+            (req.user.grantedPermissions || []).includes("ANTIRAGGING:VIEW")
+        );
+        if (!hasARClearance) {
             filter.isAntiRagging = { $ne: true };
             filter.isConfidential = { $ne: true };
         }
 
-        if (department) {
+        if (department && department !== "all") {
             const isMongoId = /^[0-9a-fA-F]{24}$/.test(department);
             if (isMongoId) {
                 filter.departmentId = department;
@@ -1322,17 +1594,32 @@ exports.getGlobalMonitoringFeed = async (req, res) => {
             }
         }
 
+        if (priority && priority !== "all") {
+            const escapedPrio = String(priority).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            filter.priority = new RegExp(`^${escapedPrio}$`, "i");
+        }
+
+        if (range && range !== "all") {
+            const resolvedRange = resolveIstDateRange(range, startDate, endDate);
+            if (resolvedRange.startDate) {
+                filter.createdAt = { $gte: resolvedRange.startDate, $lte: resolvedRange.endDate };
+            }
+        }
+
         if (status && status !== "all") {
             if (status === "Overdue") {
                 filter.status = { $ne: "Resolved" };
-                filter.lifecycleState = { $nin: ["RESOLVED", "CONFIRMED", "CLOSED"] };
-                filter.$or = [
-                    { escalationLevel: { $gt: 0 } },
-                    { createdAt: { $lt: new Date(Date.now() - 48 * 60 * 60 * 1000) } }
-                ];
+                filter.lifecycleState = { $nin: ["RESOLVED", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] };
+                andClauses.push({
+                    $or: [
+                        { escalationLevel: { $gt: 0 } },
+                        { slaDueAt: { $lt: new Date() } },
+                        { createdAt: { $lt: new Date(Date.now() - 48 * 60 * 60 * 1000) } }
+                    ]
+                });
             } else if (status === "Pending") {
                 filter.status = { $nin: ["Resolved", "In Progress", "Reopened"] };
-                filter.lifecycleState = { $nin: ["RESOLVED", "CONFIRMED", "CLOSED", "IN_PROGRESS", "REOPENED"] };
+                filter.lifecycleState = { $nin: ["RESOLVED", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED", "IN_PROGRESS", "REOPENED"] };
             } else {
                 filter.status = status;
             }
@@ -1342,30 +1629,42 @@ exports.getGlobalMonitoringFeed = async (req, res) => {
             filter.escalationLevel = { $gt: 0 };
         }
 
-        if (search) {
-            filter.$or = [
-                { title: new RegExp(search, "i") },
-                { doorNumber: new RegExp(search, "i") }
-            ];
+        if (search && search.trim()) {
+            const escapedSearch = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            andClauses.push({
+                $or: [
+                    { title: new RegExp(escapedSearch, "i") },
+                    { doorNumber: new RegExp(escapedSearch, "i") },
+                    { category: new RegExp(escapedSearch, "i") }
+                ]
+            });
         }
 
-        const skip = (Number(page) - 1) * Number(limit);
-        const complaints = await Complaint.find(filter)
-            .populate("studentId", "name email prn doorNumber mobileNumber")
-            .populate("assignedTo", "name email staffRole")
-            .populate("departmentId", "name code")
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(Number(limit))
-            .lean();
+        if (andClauses.length > 0) {
+            filter.$and = andClauses;
+        }
 
-        const total = await Complaint.countDocuments(filter);
+        const pageNum = Math.max(1, Number(page) || 1);
+        const limitNum = Math.min(100, Math.max(1, Number(limit) || 50));
+        const skip = (pageNum - 1) * limitNum;
+
+        const [complaints, total] = await Promise.all([
+            Complaint.find(filter)
+                .populate("studentId", "name email prn doorNumber mobileNumber")
+                .populate("assignedTo", "name email staffRole")
+                .populate("departmentId", "name code")
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limitNum)
+                .lean(),
+            Complaint.countDocuments(filter)
+        ]);
 
         res.json({
             success: true,
             total,
-            page: Number(page),
-            pages: Math.ceil(total / Number(limit)),
+            page: pageNum,
+            pages: Math.max(1, Math.ceil(total / limitNum)),
             complaints
         });
     } catch (err) {
@@ -1443,16 +1742,28 @@ exports.createCategory = async (req, res) => {
 exports.updateCategory = async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, departmentId, description, defaultPriority, isConfidential, isActive, routingKeywords } = req.body;
+        const { name, departmentId, description, defaultPriority, isConfidential, isActive, routingKeywords, reason } = req.body;
 
         const category = await ComplaintCategory.findById(id);
         if (!category) return res.status(404).json({ message: "Category not found" });
 
+        const previousDepartmentId = category.departmentId ? String(category.departmentId) : null;
+        const previousActive = category.isActive;
+
         if (name) {
+            const nextCode = name.toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+            const conflict = await ComplaintCategory.findOne({ _id: { $ne: category._id }, code: nextCode }).lean();
+            if (conflict) {
+                return res.status(409).json({ message: `Category code '${nextCode}' is already used by another category.` });
+            }
             category.name = name.trim();
-            category.code = name.toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+            category.code = nextCode;
         }
-        if (departmentId) category.departmentId = departmentId;
+        if (departmentId) {
+            const targetDept = await Department.findById(departmentId).lean();
+            if (!targetDept) return res.status(404).json({ message: "Target department not found" });
+            category.departmentId = departmentId;
+        }
         if (description !== undefined) category.description = description;
         if (defaultPriority) category.defaultPriority = defaultPriority;
         if (isConfidential !== undefined) category.isConfidential = Boolean(isConfidential);
@@ -1461,10 +1772,18 @@ exports.updateCategory = async (req, res) => {
 
         await category.save();
 
+        const deptChanged = departmentId && previousDepartmentId !== String(category.departmentId);
         await AuditLog.create({
-            action: "CATEGORY_UPDATED",
+            action: deptChanged ? "CATEGORY_OWNERSHIP_TRANSFERRED" : "CATEGORY_UPDATED",
             performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
-            target: { id: category._id, model: "ComplaintCategory", identifier: category.name }
+            target: { id: category._id, model: "ComplaintCategory", identifier: category.name },
+            details: {
+                reason: reason || (deptChanged ? "Explicit category ownership transfer" : "Category updated"),
+                previousDepartmentId,
+                newDepartmentId: String(category.departmentId),
+                previousActive,
+                newActive: category.isActive
+            }
         });
 
         res.json({ success: true, category });
@@ -1546,6 +1865,22 @@ exports.getAuditLogs = async (req, res) => {
             filter.$or = orConditions;
         }
 
+        const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+        const hasARClearance = !isRevokedAR && (
+            req.user?.role === "ANTI_RAGGING" ||
+            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+            (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW")
+        );
+        if (!hasARClearance) {
+            filter.$and = [
+                ...(filter.$and || []),
+                {
+                    "target.model": { $ne: "AntiRaggingCase" },
+                    action: { $nin: ["CONFIDENTIAL_COMPLAINT_ACCESSED", "ANTI_RAGGING_CASE_ACCESSED", "ANTI_RAGGING_CASE_CREATED_FROM_REPORT"] }
+                }
+            ];
+        }
+
         const skip = (Number(page) - 1) * Number(limit);
         const logs = await AuditLog.find(filter)
             .sort({ timestamp: -1 })
@@ -1576,14 +1911,24 @@ exports.getSystemOverview = async (req, res) => {
         const rawDepartments = await Department.find().sort({ name: 1 }).lean();
         const departments = rawDepartments.filter(d => !isSyntheticDeptRecord(d));
 
-        // 1. Complaint counts
-        const allComplaints = await Complaint.find().select("departmentId status createdAt escalationLevel assignedTo lifecycleState").lean();
+        // 1. Complaint counts (exclude confidential Anti-Ragging unless explicitly cleared)
+        const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+        const hasARClearance = !isRevokedAR && (
+            req.user?.role === "ANTI_RAGGING" ||
+            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+            (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW")
+        );
+        const overviewFilter = hasARClearance ? {} : { isAntiRagging: { $ne: true }, isConfidential: { $ne: true } };
+
+        const allComplaints = await Complaint.find(overviewFilter).select("departmentId status createdAt slaDueAt escalationLevel assignedTo lifecycleState").lean();
         const totalComplaints = allComplaints.length;
         let pendingComplaints = 0;
         let inProgressComplaints = 0;
         let resolvedComplaints = 0;
         let reopenedComplaints = 0;
         let overdueComplaints = 0;
+        let unassignedComplaints = 0;
+        let activeAssignments = 0;
 
         const deptMap = {};
         for (const d of departments) {
@@ -1616,7 +1961,7 @@ exports.getSystemOverview = async (req, res) => {
         };
 
         for (const c of allComplaints) {
-            const isResolved = c.status === "Resolved" || ["RESOLVED", "CONFIRMED", "CLOSED"].includes(c.lifecycleState);
+            const isResolved = c.status === "Resolved" || ["RESOLVED", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"].includes(c.lifecycleState);
             const isInProg = c.status === "In Progress" || c.lifecycleState === "IN_PROGRESS";
             const isReopened = c.status === "Reopened" || c.lifecycleState === "REOPENED";
             const isPending = !isResolved && !isInProg && !isReopened;
@@ -1626,9 +1971,15 @@ exports.getSystemOverview = async (req, res) => {
             else if (isReopened) reopenedComplaints++;
             else pendingComplaints++;
 
-            // Overdue check (> 48h or escalated)
+            if (!isResolved) {
+                if (c.assignedTo) activeAssignments++;
+                else unassignedComplaints++;
+            }
+
+            // Overdue check (SLA due date, > 48h, or escalated)
             const ageHours = (now - new Date(c.createdAt)) / (1000 * 60 * 60);
-            const isOverdue = !isResolved && (ageHours > 48 || (c.escalationLevel || 0) > 0);
+            const slaBreached = c.slaDueAt && now > new Date(c.slaDueAt);
+            const isOverdue = !isResolved && (slaBreached || ageHours > 48 || (c.escalationLevel || 0) > 0);
             if (isOverdue) overdueComplaints++;
 
             const dKey = c.departmentId ? String(c.departmentId) : "unassigned";
@@ -1666,13 +2017,31 @@ exports.getSystemOverview = async (req, res) => {
                 };
             }));
 
+        // 3. Real room occupancy & recent administrative changes
+        const RoomOccupancy = require("../models/RoomOccupancy");
+        const [roomDocs, recentAuditLogs] = await Promise.all([
+            RoomOccupancy.find().select("currentOccupancy maxCapacity").lean(),
+            AuditLog.find().sort({ createdAt: -1 }).limit(8).lean()
+        ]);
+        const occupiedRoomsCount = roomDocs.filter(r => (r.currentOccupancy || 0) > 0).length;
+        const totalOccupiedBeds = roomDocs.reduce((acc, r) => acc + (r.currentOccupancy || 0), 0);
+        const totalCapacity = roomDocs.reduce((acc, r) => acc + (r.maxCapacity || 2), 0);
+
         const summary = {
             totalComplaints,
+            activeComplaints: pendingComplaints + inProgressComplaints + reopenedComplaints,
             pendingComplaints,
             reopenedComplaints,
             inProgressComplaints,
             resolvedComplaints,
-            overdueComplaints
+            overdueComplaints,
+            unassignedComplaints,
+            activeAssignments,
+            activeStaffCount: staffWorkloads.length,
+            occupiedRoomsCount,
+            totalRoomsCount: roomDocs.length,
+            totalOccupiedBeds,
+            totalCapacity
         };
         const departmentBreakdown = Object.values(deptMap);
 
@@ -1681,13 +2050,9 @@ exports.getSystemOverview = async (req, res) => {
             summary,
             departmentBreakdown,
             staffWorkloads: staffWorkloads.sort((a, b) => b.workloadScore - a.workloadScore),
+            recentAuditLogs,
             overview: {
-                totalComplaints,
-                pendingComplaints,
-                reopenedComplaints,
-                inProgressComplaints,
-                resolvedComplaints,
-                overdueComplaints,
+                ...summary,
                 complaintsByDepartment: departmentBreakdown,
                 departmentWorkloads: departmentBreakdown.map(d => ({
                     name: d.name,
@@ -2492,6 +2857,17 @@ exports.createUser = async (req, res) => {
             return res.status(400).json({ message: "Invalid email format." });
         }
 
+        // Step-up MFA required when creating a MAIN_ADMIN account
+        if (userType === "MAIN_ADMIN") {
+            const verifiedAt = req.user?.stepUpVerifiedAt ? new Date(req.user.stepUpVerifiedAt).getTime() : 0;
+            if (!verifiedAt || (Date.now() - verifiedAt) > 10 * 60 * 1000) {
+                return res.status(403).json({
+                    message: "Recent second-factor (step-up MFA) verification is required to create a Main Administrator account.",
+                    code: "STEPUP_MFA_REQUIRED"
+                });
+            }
+        }
+
         // Check if user already exists
         const existing = await User.findOne({ email: cleanEmail });
         if (existing) {
@@ -2821,6 +3197,20 @@ exports.updateUser = async (req, res) => {
             }
         }
 
+        // Step-up MFA required when promoting to or demoting from MAIN_ADMIN
+        if ((user.role === "MAIN_ADMIN" && role && role !== "MAIN_ADMIN") || (user.role !== "MAIN_ADMIN" && role === "MAIN_ADMIN")) {
+            const verifiedAt = req.user?.stepUpVerifiedAt ? new Date(req.user.stepUpVerifiedAt).getTime() : 0;
+            if (!verifiedAt || (Date.now() - verifiedAt) > 10 * 60 * 1000) {
+                return res.status(403).json({
+                    message: "Recent second-factor (step-up MFA) verification is required to promote or demote a Main Administrator.",
+                    code: "STEPUP_MFA_REQUIRED"
+                });
+            }
+            user.tokenInvalidBefore = new Date();
+            user.refreshTokenHash = null;
+            disconnectUserSockets(user._id);
+        }
+
         const changes = {};
 
         if (name && name.trim()) {
@@ -2950,10 +3340,34 @@ exports.updateUserStatus = async (req, res) => {
             }
         }
 
+        // Step-up MFA required when suspending/deactivating a MAIN_ADMIN
+        if (user.role === "MAIN_ADMIN" && isActive === false) {
+            const verifiedAt = req.user?.stepUpVerifiedAt ? new Date(req.user.stepUpVerifiedAt).getTime() : 0;
+            if (!verifiedAt || (Date.now() - verifiedAt) > 10 * 60 * 1000) {
+                return res.status(403).json({
+                    message: "Recent second-factor (step-up MFA) verification is required to deactivate a Main Administrator.",
+                    code: "STEPUP_MFA_REQUIRED"
+                });
+            }
+        }
+
         user.isActive = Boolean(isActive);
         if (!user.isActive) {
             user.refreshTokenHash = null; // Revoke JWT sessions
+            user.tokenInvalidBefore = new Date(); // Immediately reject existing access JWTs
             disconnectUserSockets(user._id); // Disconnect active sockets
+            if (user.role === "MAIN_ADMIN") {
+                const { broadcastNotification } = require("../services/notificationService");
+                broadcastNotification({
+                    roles: ["MAIN_ADMIN"],
+                    title: "Main Administrator Account Suspended",
+                    message: `Main Admin account ${user.name} (${user.email}) was deactivated by ${req.user.name || "Main Admin"}.`,
+                    category: "SYSTEM",
+                    priority: "URGENT",
+                    entityType: "user",
+                    entityId: String(user._id)
+                }).catch(() => {});
+            }
 
             // If a student is deactivated, vacate their room bed to prevent ghost occupancy
             if (user.role === "STUDENT") {
@@ -2966,39 +3380,17 @@ exports.updateUserStatus = async (req, res) => {
                 });
             }
 
-            // If a staff member is deactivated, return unresolved tickets to pending unassigned queue
-            if (user.role === "STAFF") {
-                const activeComplaints = await Complaint.find({
-                    assignedTo: user._id,
-                    status: { $in: ["Pending", "In Progress", "Reopened"] },
-                    isArchived: { $ne: true }
+            // Consolidate operational staff deactivation through staffLifecycleService
+            if (["STAFF", "WIFI_INCHARGE", "SECURITY", "ANTI_RAGGING"].includes(user.role)) {
+                const actor = { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email };
+                const result = await staffLifecycleService.deactivateStaffAccount({
+                    staffId: user._id,
+                    reason: reason || "Deactivated via User Management",
+                    handoverMode: req.body.handoverMode || (req.body.reassignToStaffId ? "REASSIGN" : "QUEUE"),
+                    reassignToStaffId: req.body.reassignToStaffId || null,
+                    actor
                 });
-
-                for (const c of activeComplaints) {
-                    c.assignedTo = null;
-                    c.status = "Pending";
-                    c.lifecycleState = "SUBMITTED";
-                    c.statusHistory.push({
-                        status: "Pending",
-                        timestamp: new Date(),
-                        note: `Assigned technician '${user.name}' deactivated by Main Admin; returned to unassigned queue.`
-                    });
-                    await c.save();
-
-                    await ComplaintEvent.create({
-                        complaintId: c._id,
-                        eventType: "STATUS_CHANGE",
-                        previousStatus: c.status,
-                        newStatus: "Pending",
-                        actor: {
-                            id: req.user.id,
-                            name: req.user.name || "Main Admin",
-                            role: req.user.role,
-                            email: req.user.email
-                        },
-                        notes: "Assigned technician deactivated; ticket returned to unassigned pool"
-                    }).catch(() => { });
-                }
+                return res.json({ success: true, message: `Account '${user.name}' deactivated safely.`, user: { id: user._id, isActive: false }, ...result });
             }
         }
         await user.save();
@@ -3032,9 +3424,18 @@ exports.adminResetUserPassword = async (req, res) => {
         const user = await User.findById(id);
         if (!user) return res.status(404).json({ message: "User not found" });
 
+        // Administrators must not directly set another Main Admin's password
+        if (user.role === "MAIN_ADMIN" && String(user._id) !== String(req.user.id)) {
+            return res.status(403).json({
+                message: "Security Protection: You cannot directly set another Main Administrator's password. They must use the secure OTP/self-service reset flow.",
+                code: "MAIN_ADMIN_PASSWORD_RESET_RESTRICTED"
+            });
+        }
+
         const salt = await bcrypt.genSalt(10);
         user.password = await bcrypt.hash(newPassword, salt);
         user.refreshTokenHash = null; // Force re-login
+        user.tokenInvalidBefore = new Date();
         await user.save();
 
         // Disconnect active sockets
@@ -3303,5 +3704,1427 @@ exports.getDepartmentComplaintAnalytics = async (req, res) => {
         });
     } catch (err) {
         res.status(500).json({ success: false, message: "Failed to generate department complaint analytics", error: err.message });
+    }
+};
+
+// ─── UNIFIED OPERATIONAL EXCEPTION INBOX ─────────────────────────────────────
+exports.getExceptionInbox = async (req, res) => {
+    try {
+        const now = new Date();
+        const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+        const hasARClearance = !isRevokedAR && (
+            req.user?.role === "ANTI_RAGGING" ||
+            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+            (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW")
+        );
+
+        const openFilter = {
+            status: { $in: ["Pending", "In Progress", "Reopened"] },
+            lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] },
+            ...(hasARClearance ? {} : { isAntiRagging: { $ne: true }, isConfidential: { $ne: true } })
+        };
+
+        const Notification = require("../models/Notification");
+        const ExceptionState = require("../models/ExceptionState");
+        const RoomOccupancy = require("../models/RoomOccupancy");
+        const ActingDelegation = require("../models/ActingDelegation");
+        const Incident = require("../models/Incident");
+        const { calculateEmployeeWorkload } = require("../services/workloadRoutingService");
+
+        const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        const next24h = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+
+        const [
+            openComplaints,
+            awaitingConfirmComplaints,
+            activeDepartments,
+            allDepartments,
+            activeCategories,
+            activeStaff,
+            unavailableStaffWithWork,
+            highPrivUsers,
+            expiringDelegations,
+            openIncidents,
+            repeatRoomClusters,
+            failedNotifications,
+            overCapacityRooms,
+            arConfidentialCount,
+            exceptionStates
+        ] = await Promise.all([
+            Complaint.find(openFilter)
+                .populate("departmentId", "name code supervisor workloadPolicy")
+                .populate("assignedTo", "name email isActive")
+                .sort({ createdAt: -1 })
+                .lean(),
+            Complaint.find({
+                lifecycleState: "AWAITING_STUDENT_CONFIRMATION",
+                updatedAt: { $lte: new Date(now.getTime() - 48 * 60 * 60 * 1000) },
+                ...(hasARClearance ? {} : { isAntiRagging: { $ne: true }, isConfidential: { $ne: true } })
+            }).populate("departmentId", "name code").populate("assignedTo", "name").lean(),
+            Department.find({ isActive: true }).select("name code supervisor workloadPolicy").lean(),
+            Department.find().select("_id name isActive").lean(),
+            ComplaintCategory.find({ isActive: true }).select("name code departmentId").lean(),
+            User.find({ role: { $in: ["STAFF", "WIFI_INCHARGE"] }, isActive: true, isAvailable: { $ne: false }, availabilityStatus: { $in: ["AVAILABLE", null, undefined] } })
+                .select("_id departmentId authorizedDepartments maxConcurrentJobs").lean(),
+            Complaint.aggregate([
+                { $match: { assignedTo: { $ne: null }, status: { $in: ["Pending", "In Progress", "Reopened"] }, isAntiRagging: { $ne: true } } },
+                { $group: { _id: "$assignedTo", openCount: { $sum: 1 } } },
+                { $lookup: { from: "users", localField: "_id", foreignField: "_id", as: "staff" } },
+                { $unwind: "$staff" },
+                { $match: { "staff.isActive": true, $or: [{ "staff.isAvailable": false }, { "staff.availabilityStatus": { $in: ["BUSY", "OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE"] } }] } },
+                { $project: { _id: 1, openCount: 1, name: "$staff.name", availabilityStatus: "$staff.availabilityStatus", departmentId: "$staff.departmentId" } }
+            ]),
+            User.find({
+                role: { $ne: "MAIN_ADMIN" },
+                isActive: true,
+                $or: [
+                    { grantedPermissions: { $in: ["ANTIRAGGING:VIEW", "ANTIRAGGING:INVESTIGATE", "ROLES:MANAGE"] } },
+                    { dashboardPermissions: "ANTI_RAGGING" }
+                ]
+            }).select("name role grantedPermissions dashboardPermissions").limit(20).lean(),
+            ActingDelegation.find({ status: "ACTIVE", endsAt: { $gt: now, $lte: next24h } })
+                .populate("delegatee", "name").populate("departmentId", "name").lean(),
+            Incident.find({ status: { $in: ["PROPOSED", "CONFIRMED", "IN_PROGRESS", "RESTORATION_REPORTED"] } })
+                .select("incidentNumber serviceType title status createdAt affectedRooms").lean(),
+            Complaint.aggregate([
+                { $match: { createdAt: { $gte: sevenDaysAgo }, doorNumber: { $nin: [null, "", "N/A"] }, isAntiRagging: { $ne: true } } },
+                { $group: { _id: { doorNumber: "$doorNumber", category: "$category" }, count: { $sum: 1 }, latestAt: { $max: "$createdAt" } } },
+                { $match: { count: { $gte: 3 } } },
+                { $limit: 20 }
+            ]),
+            Notification.find({
+                "metadata.deliveryStatus": "FAILED",
+                createdAt: { $gte: sevenDaysAgo }
+            }).sort({ createdAt: -1 }).limit(20).lean(),
+            RoomOccupancy.find({ $expr: { $gt: [{ $size: { $ifNull: ["$occupants", []] } }, "$capacity"] } })
+                .select("roomNumber capacity occupants").lean(),
+            Complaint.countDocuments({
+                $or: [{ isAntiRagging: true }, { isConfidential: true }],
+                status: { $in: ["Pending", "In Progress", "Reopened"] },
+                $and: [{ $or: [{ slaDueAt: { $lt: now } }, { ackDeadline: { $lt: now }, acceptedAt: null }] }]
+            }),
+            ExceptionState.find({ status: { $in: ["ACKNOWLEDGED", "SNOOZED"] } }).lean()
+        ]);
+
+        const deptAvailStaffMap = {};
+        for (const dept of activeDepartments) {
+            const dStr = String(dept._id);
+            const eligible = activeStaff.filter(s =>
+                String(s.departmentId || "") === dStr ||
+                (s.authorizedDepartments || []).map(String).includes(dStr)
+            );
+            let withCapacity = 0;
+            const limit = dept.workloadPolicy?.maxActiveJobsPerEmployee || 10;
+            for (const s of eligible) {
+                const st = await calculateEmployeeWorkload(s._id, dept.workloadPolicy);
+                if (st.activeCount < (s.maxConcurrentJobs || limit)) withCapacity++;
+            }
+            deptAvailStaffMap[dStr] = { eligibleCount: eligible.length, withCapacityCount: withCapacity };
+        }
+
+        const stateMap = new Map(exceptionStates.map(s => [s.exceptionKey, s]));
+        const includeSnoozed = req.query.includeSnoozed === "true";
+
+        const exceptions = [];
+        const pushEx = (item) => {
+            const st = stateMap.get(item.id);
+            if (st) {
+                if (st.status === "SNOOZED" && st.snoozedUntil && new Date(st.snoozedUntil) > now && !includeSnoozed) {
+                    return;
+                }
+                item.exceptionStatus = st.status;
+                item.snoozedUntil = st.snoozedUntil || null;
+                item.snoozeReason = st.snoozeReason || "";
+                item.acknowledgedAt = st.acknowledgedAt || null;
+            } else {
+                item.exceptionStatus = "OPEN";
+            }
+            exceptions.push(item);
+        };
+
+        for (const c of openComplaints) {
+            const deptName = c.departmentId?.name || "Unassigned Department";
+            const ref = `#${String(c._id).slice(-6).toUpperCase()}`;
+            const elapsedMinutes = Math.max(0, Math.round((now - new Date(c.createdAt)) / (1000 * 60)));
+            const assignee = c.assignedTo?.name || null;
+
+            if (!c.departmentId) {
+                pushEx({
+                    id: `nodept_${c._id}`,
+                    complaintId: c._id,
+                    category: "NO_VALID_DEPARTMENT",
+                    department: "Management Review",
+                    complaintRef: ref,
+                    title: c.title,
+                    status: c.status,
+                    assignee,
+                    elapsedMinutes,
+                    reason: "Complaint has no valid department mapping",
+                    availableAction: "Assign Department"
+                });
+                continue;
+            }
+
+            if (c.assignedTo && c.assignedTo.isActive === false) {
+                pushEx({
+                    id: `inactive_${c._id}`,
+                    complaintId: c._id,
+                    category: "ASSIGNED_INACTIVE_EMPLOYEE",
+                    department: deptName,
+                    complaintRef: ref,
+                    title: c.title,
+                    status: c.status,
+                    assignee,
+                    elapsedMinutes,
+                    reason: "Assigned employee account is inactive",
+                    availableAction: "Reassign Staff"
+                });
+            }
+
+            if (!c.assignedTo) {
+                const dInfo = deptAvailStaffMap[String(c.departmentId._id)] || { eligibleCount: 0, withCapacityCount: 0 };
+                if (dInfo.eligibleCount === 0) {
+                    pushEx({
+                        id: `noemp_${c._id}`,
+                        complaintId: c._id,
+                        category: "NO_ELIGIBLE_EMPLOYEE",
+                        department: deptName,
+                        complaintRef: ref,
+                        title: c.title,
+                        status: c.status,
+                        assignee: null,
+                        elapsedMinutes,
+                        reason: `No active available employee in ${deptName}`,
+                        availableAction: "Appoint Acting / Update Availability"
+                    });
+                } else if (dInfo.withCapacityCount === 0) {
+                    pushEx({
+                        id: `cap_${c._id}`,
+                        complaintId: c._id,
+                        category: "CAPACITY_BLOCKED",
+                        department: deptName,
+                        complaintRef: ref,
+                        title: c.title,
+                        status: c.status,
+                        assignee: null,
+                        elapsedMinutes,
+                        reason: `All eligible staff in ${deptName} are at maximum capacity`,
+                        availableAction: "Increase Capacity / Reassign"
+                    });
+                } else {
+                    pushEx({
+                        id: `unassigned_${c._id}`,
+                        complaintId: c._id,
+                        category: "UNASSIGNED",
+                        department: deptName,
+                        complaintRef: ref,
+                        title: c.title,
+                        status: c.status,
+                        assignee: null,
+                        elapsedMinutes,
+                        reason: "In department queue awaiting staff assignment",
+                        availableAction: "Assign Staff"
+                    });
+                }
+            }
+
+            if (c.assignedTo && !c.acceptedAt && c.ackDeadline && now > new Date(c.ackDeadline)) {
+                pushEx({
+                    id: `ack_${c._id}`,
+                    complaintId: c._id,
+                    category: "OVERDUE_ACK",
+                    department: deptName,
+                    complaintRef: ref,
+                    title: c.title,
+                    status: c.status,
+                    assignee,
+                    elapsedMinutes,
+                    reason: "Assigned employee has not acknowledged within deadline",
+                    availableAction: "Reassign / Escalate"
+                });
+            }
+
+            if ((c.slaDueAt && now > new Date(c.slaDueAt)) || (c.escalationLevel || 0) > 0) {
+                pushEx({
+                    id: `sla_${c._id}`,
+                    complaintId: c._id,
+                    category: "SLA_BREACH",
+                    department: deptName,
+                    complaintRef: ref,
+                    title: c.title,
+                    status: c.status,
+                    assignee,
+                    elapsedMinutes,
+                    reason: c.escalationLevel > 0
+                        ? `Escalated (Level ${c.escalationLevel})`
+                        : "Resolution SLA deadline exceeded",
+                    availableAction: "Intervene / Reassign"
+                });
+            }
+
+            if (c.status === "Reopened" || c.lifecycleState === "REOPENED") {
+                pushEx({
+                    id: `reopened_${c._id}`,
+                    complaintId: c._id,
+                    category: "REOPENED",
+                    department: deptName,
+                    complaintRef: ref,
+                    title: c.title,
+                    status: c.status,
+                    assignee,
+                    elapsedMinutes,
+                    reason: "Reopened by original complainant after resolution",
+                    availableAction: "Review & Reassign"
+                });
+            }
+        }
+
+        for (const c of awaitingConfirmComplaints) {
+            pushEx({
+                id: `confirm_${c._id}`,
+                complaintId: c._id,
+                category: "AWAITING_STUDENT_CONFIRMATION_OVERDUE",
+                department: c.departmentId?.name || "General",
+                complaintRef: `#${String(c._id).slice(-6).toUpperCase()}`,
+                title: c.title,
+                status: c.status,
+                assignee: c.assignedTo?.name || null,
+                elapsedMinutes: Math.max(0, Math.round((now - new Date(c.updatedAt)) / (1000 * 60))),
+                reason: "Resolved complaint awaiting student confirmation beyond 48 hours",
+                availableAction: "Follow Up / Review Closure"
+            });
+        }
+
+        for (const r of overCapacityRooms) {
+            pushEx({
+                id: `roomcap_${r.roomNumber}`,
+                complaintId: null,
+                category: "ROOM_OVER_CAPACITY",
+                department: "Admissions & Rooms",
+                complaintRef: `RM-${r.roomNumber}`,
+                title: `Room ${r.roomNumber} Over Capacity (${(r.occupants || []).length}/${r.capacity})`,
+                status: "OVER_CAPACITY",
+                assignee: null,
+                elapsedMinutes: 0,
+                reason: `Room occupancy ${(r.occupants || []).length} exceeds configured capacity ${r.capacity}`,
+                availableAction: "Review Room Allocation"
+            });
+        }
+
+        if (arConfidentialCount > 0) {
+            exceptions.unshift({
+                id: "ar_confidential_summary",
+                complaintId: null,
+                category: "CONFIDENTIAL_AR_EXCEPTION",
+                department: "Anti-Ragging Committee",
+                complaintRef: "AR-RESTRICTED",
+                title: "Confidential Anti-Ragging SLA Alert (Details Restricted)",
+                status: "RESTRICTED",
+                assignee: "Anti-Ragging Committee",
+                elapsedMinutes: 0,
+                reason: `${arConfidentialCount} confidential case(s) require Committee review (details withheld by confidentiality policy)`,
+                availableAction: "Notify Committee",
+                exceptionStatus: "OPEN"
+            });
+        }
+
+        const deptLookup = new Map(allDepartments.map(d => [String(d._id), d]));
+
+        for (const dept of activeDepartments) {
+            if (isSyntheticDeptRecord(dept)) continue;
+            if (!dept.supervisor) {
+                pushEx({
+                    id: `deptnosup_${dept._id}`,
+                    complaintId: null,
+                    category: "DEPT_NO_SUPERVISOR",
+                    department: dept.name,
+                    complaintRef: dept.code,
+                    title: `Department ${dept.name} has no active supervisor`,
+                    status: "OPEN",
+                    assignee: null,
+                    elapsedMinutes: 0,
+                    reason: "Active department has no assigned supervisor",
+                    availableAction: "Appoint Supervisor",
+                    targetTab: "departments"
+                });
+            }
+            const dInfo = deptAvailStaffMap[String(dept._id)] || { eligibleCount: 0 };
+            if (dInfo.eligibleCount === 0) {
+                pushEx({
+                    id: `deptnostaff_${dept._id}`,
+                    complaintId: null,
+                    category: "DEPT_NO_ELIGIBLE_STAFF",
+                    department: dept.name,
+                    complaintRef: dept.code,
+                    title: `Department ${dept.name} has no available staff`,
+                    status: "OPEN",
+                    assignee: null,
+                    elapsedMinutes: 0,
+                    reason: "No active available staff assigned to department",
+                    availableAction: "Manage Staff",
+                    targetTab: "staff"
+                });
+            }
+        }
+
+        for (const st of unavailableStaffWithWork) {
+            pushEx({
+                id: `unavailwork_${st._id}`,
+                complaintId: null,
+                category: "UNAVAILABLE_STAFF_WITH_OPEN_WORK",
+                department: deptLookup.get(String(st.departmentId))?.name || "Operations",
+                complaintRef: `STF-${String(st._id).slice(-5).toUpperCase()}`,
+                title: `${st.name} (${st.availabilityStatus}) holds ${st.openCount} open complaint(s)`,
+                status: st.availabilityStatus || "UNAVAILABLE",
+                assignee: st.name,
+                elapsedMinutes: 0,
+                reason: "Unavailable employee still has open assigned complaints",
+                availableAction: "Review Availability",
+                targetTab: "staff"
+            });
+        }
+
+        for (const cat of activeCategories) {
+            const d = cat.departmentId ? deptLookup.get(String(cat.departmentId)) : null;
+            if (!d || !d.isActive) {
+                pushEx({
+                    id: `catinv_${cat._id}`,
+                    complaintId: null,
+                    category: "CATEGORY_INVALID_DEPARTMENT",
+                    department: d?.name || "Unmapped",
+                    complaintRef: cat.code,
+                    title: `Category "${cat.name}" mapped to inactive/missing department`,
+                    status: "INVALID_MAPPING",
+                    assignee: null,
+                    elapsedMinutes: 0,
+                    reason: "Active complaint category points to an inactive or missing department",
+                    availableAction: "Fix Category Mapping",
+                    targetTab: "departments"
+                });
+            }
+        }
+
+        for (const u of highPrivUsers) {
+            pushEx({
+                id: `highpriv_${u._id}`,
+                complaintId: null,
+                category: "HIGH_PRIVILEGE_PERMISSION_GRANT",
+                department: "Access Governance",
+                complaintRef: u.role,
+                title: `High-privilege grant on ${u.name} (${u.role})`,
+                status: "ACTIVE_GRANT",
+                assignee: u.name,
+                elapsedMinutes: 0,
+                reason: "Non-Main-Admin holds sensitive Anti-Ragging or Role-Management grant",
+                availableAction: "Review Permissions",
+                targetTab: "users"
+            });
+        }
+
+        for (const del of expiringDelegations) {
+            pushEx({
+                id: `delexp_${del._id}`,
+                complaintId: null,
+                category: "ACTING_DELEGATION_EXPIRING_SOON",
+                department: del.departmentId?.name || "Governance",
+                complaintRef: del.responsibility,
+                title: `Acting delegation for ${del.delegatee?.name || "Staff"} expires soon`,
+                status: "EXPIRING",
+                assignee: del.delegatee?.name || null,
+                elapsedMinutes: 0,
+                reason: `Expires at ${new Date(del.endsAt).toISOString()}`,
+                availableAction: "Review Delegations",
+                targetTab: "staff"
+            });
+        }
+
+        for (const inc of openIncidents) {
+            pushEx({
+                id: `inc_${inc._id}`,
+                complaintId: null,
+                category: "OPEN_OPERATIONAL_INCIDENT",
+                department: inc.serviceType || "Operations",
+                complaintRef: inc.incidentNumber,
+                title: inc.title,
+                status: inc.status,
+                assignee: null,
+                elapsedMinutes: Math.max(0, Math.round((now - new Date(inc.createdAt)) / (1000 * 60))),
+                reason: `Shared outage incident (${(inc.affectedRooms || []).length} rooms)`,
+                availableAction: "Review Incidents",
+                targetTab: "monitoring"
+            });
+        }
+
+        for (const rep of repeatRoomClusters) {
+            pushEx({
+                id: `repeat_${rep._id.doorNumber}_${rep._id.category}`,
+                complaintId: null,
+                category: "REPEAT_ROOM_COMPLAINT",
+                department: rep._id.category || "Maintenance",
+                complaintRef: `RM-${rep._id.doorNumber}`,
+                title: `Repeat ${rep._id.category} complaints in Room ${rep._id.doorNumber} (${rep.count}x in 7d)`,
+                status: "REPEAT_PATTERN",
+                assignee: null,
+                elapsedMinutes: Math.max(0, Math.round((now - new Date(rep.latestAt)) / (1000 * 60))),
+                reason: `${rep.count} complaints for same room & category within 7 days`,
+                availableAction: "Inspect Room History",
+                targetTab: "monitoring"
+            });
+        }
+
+        for (const n of failedNotifications) {
+            const isConf = n.category === "ANTI_RAGGING" || n.metadata?.isConfidential;
+            pushEx({
+                id: `notif_${n._id}`,
+                complaintId: !isConf && n.entityType === "complaint" ? n.entityId : null,
+                category: "FAILED_NOTIFICATION",
+                department: n.category || "Notification",
+                complaintRef: `NTF-${String(n._id).slice(-5).toUpperCase()}`,
+                title: isConf ? "Confidential Notification Delivery Failed" : n.title,
+                status: "FAILED",
+                assignee: null,
+                elapsedMinutes: Math.max(0, Math.round((now - new Date(n.createdAt)) / (1000 * 60))),
+                reason: isConf ? "Delivery failed (details restricted)" : (n.metadata?.lastError || "Notification delivery failed"),
+                availableAction: "Retry Delivery"
+            });
+        }
+
+        const departmentsWithoutSupervisor = activeDepartments
+            .filter(d => !d.supervisor && !isSyntheticDeptRecord(d))
+            .map(d => ({
+                id: d._id,
+                name: d.name,
+                code: d.code,
+                reason: "Active department has no assigned supervisor"
+            }));
+
+        const counts = {
+            total: exceptions.length,
+            noValidDepartment: exceptions.filter(e => e.category === "NO_VALID_DEPARTMENT").length,
+            noEligibleEmployee: exceptions.filter(e => e.category === "NO_ELIGIBLE_EMPLOYEE").length,
+            capacityBlocked: exceptions.filter(e => e.category === "CAPACITY_BLOCKED").length,
+            assignedInactiveEmployee: exceptions.filter(e => e.category === "ASSIGNED_INACTIVE_EMPLOYEE").length,
+            unassigned: exceptions.filter(e => e.category === "UNASSIGNED").length,
+            overdueAck: exceptions.filter(e => e.category === "OVERDUE_ACK").length,
+            slaBreach: exceptions.filter(e => e.category === "SLA_BREACH").length,
+            reopened: exceptions.filter(e => e.category === "REOPENED").length,
+            awaitingConfirmationOverdue: exceptions.filter(e => e.category === "AWAITING_STUDENT_CONFIRMATION_OVERDUE").length,
+            failedNotification: exceptions.filter(e => e.category === "FAILED_NOTIFICATION").length,
+            roomOverCapacity: exceptions.filter(e => e.category === "ROOM_OVER_CAPACITY").length,
+            confidentialArSummary: exceptions.filter(e => e.category === "CONFIDENTIAL_AR_EXCEPTION").length
+        };
+
+        const priorityOrder = {
+            CONFIDENTIAL_AR_EXCEPTION: 0,
+            NO_VALID_DEPARTMENT: 1,
+            ASSIGNED_INACTIVE_EMPLOYEE: 2,
+            NO_ELIGIBLE_EMPLOYEE: 3,
+            CAPACITY_BLOCKED: 4,
+            UNAVAILABLE_STAFF_WITH_OPEN_WORK: 5,
+            DEPT_NO_SUPERVISOR: 6,
+            DEPT_NO_ELIGIBLE_STAFF: 7,
+            CATEGORY_INVALID_DEPARTMENT: 8,
+            HIGH_PRIVILEGE_PERMISSION_GRANT: 9,
+            ACTING_DELEGATION_EXPIRING_SOON: 10,
+            OPEN_OPERATIONAL_INCIDENT: 11,
+            REPEAT_ROOM_COMPLAINT: 12,
+            AWAITING_STUDENT_CONFIRMATION_OVERDUE: 13,
+            ROOM_OVER_CAPACITY: 14,
+            FAILED_NOTIFICATION: 15,
+            SLA_BREACH: 16,
+            OVERDUE_ACK: 17,
+            REOPENED: 18,
+            UNASSIGNED: 19
+        };
+        exceptions.sort((a, b) => (priorityOrder[a.category] ?? 99) - (priorityOrder[b.category] ?? 99));
+
+        res.json({
+            success: true,
+            counts,
+            exceptions: exceptions.slice(0, 100),
+            pendingDecisions: {
+                departmentsWithoutSupervisor,
+                unroutedCount: counts.noValidDepartment,
+                unassignedCount: counts.unassigned
+            }
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to load exception inbox", error: err.message });
+    }
+};
+
+// ─── ANNOUNCEMENTS & EMERGENCY BROADCASTS ────────────────────────────────────
+exports.getAnnouncementsAdmin = async (_req, res) => {
+    try {
+        const Announcement = require("../models/Announcement");
+        const list = await Announcement.find()
+            .populate("createdBy", "name role")
+            .sort({ isEmergency: -1, createdAt: -1 })
+            .limit(50)
+            .lean();
+        const announcements = list.map((a) => ({
+            ...a,
+            acknowledgedCount: (a.acknowledgedBy || []).length
+        }));
+        res.json({ success: true, announcements });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch announcements", error: err.message });
+    }
+};
+
+exports.createAnnouncementAdmin = async (req, res) => {
+    try {
+        const Announcement = require("../models/Announcement");
+        const {
+            title,
+            body,
+            targetRole = "ALL",
+            targetDepartmentIds = [],
+            targetFloors = [],
+            targetBlocks = [],
+            targetRoomRange = { from: "", to: "" },
+            priority = "NORMAL",
+            isEmergency = false,
+            isPublished = true,
+            startsAt = null,
+            expiresAt = null,
+            pinned = false
+        } = req.body;
+        if (!title?.trim() || !body?.trim()) {
+            return res.status(400).json({ message: "Title and body are required." });
+        }
+
+        const ann = await Announcement.create({
+            title: title.trim(),
+            body: body.trim(),
+            targetRole,
+            targetDepartmentIds: Array.isArray(targetDepartmentIds) ? targetDepartmentIds : [],
+            targetFloors: Array.isArray(targetFloors) ? targetFloors : [],
+            targetBlocks: Array.isArray(targetBlocks) ? targetBlocks : [],
+            targetRoomRange: targetRoomRange || { from: "", to: "" },
+            priority: isEmergency ? "URGENT" : priority,
+            isEmergency: Boolean(isEmergency),
+            isPublished: isPublished !== false,
+            startsAt: startsAt ? new Date(startsAt) : null,
+            expiresAt: expiresAt ? new Date(expiresAt) : null,
+            pinned: Boolean(pinned || isEmergency),
+            createdBy: req.user.id
+        });
+
+        await AuditLog.create({
+            action: isEmergency ? "EMERGENCY_BROADCAST_SENT" : "ANNOUNCEMENT_CREATED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { id: ann._id, model: "Announcement", identifier: ann.title },
+            details: { targetRole, priority: ann.priority, isEmergency: ann.isEmergency, isPublished: ann.isPublished }
+        });
+
+        if (ann.isPublished) {
+            try {
+                const { getIO } = require("../socket");
+                const io = getIO();
+                const payload = { announcement: ann, timestamp: new Date().toISOString() };
+                if (targetRole === "ALL") {
+                    io.emit("announcement:new", payload);
+                } else {
+                    io.to(`role:${targetRole}`).emit("announcement:new", payload);
+                }
+            } catch (_) {}
+        }
+
+        res.status(201).json({ success: true, announcement: ann });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to create announcement", error: err.message });
+    }
+};
+
+exports.updateAnnouncementAdmin = async (req, res) => {
+    try {
+        const Announcement = require("../models/Announcement");
+        const { id } = req.params;
+        const { title, body, targetRole, priority, isEmergency, isPublished, startsAt, expiresAt, pinned } = req.body;
+
+        const ann = await Announcement.findById(id);
+        if (!ann) return res.status(404).json({ message: "Announcement not found" });
+
+        const prevPublished = ann.isPublished;
+        if (title !== undefined) ann.title = String(title).trim();
+        if (body !== undefined) ann.body = String(body).trim();
+        if (targetRole !== undefined) ann.targetRole = targetRole;
+        if (priority !== undefined) ann.priority = priority;
+        if (isEmergency !== undefined) ann.isEmergency = Boolean(isEmergency);
+        if (isPublished !== undefined) ann.isPublished = Boolean(isPublished);
+        if (startsAt !== undefined) ann.startsAt = startsAt ? new Date(startsAt) : null;
+        if (expiresAt !== undefined) ann.expiresAt = expiresAt ? new Date(expiresAt) : null;
+        if (pinned !== undefined) ann.pinned = Boolean(pinned);
+        ann.updatedBy = req.user.id;
+        await ann.save();
+
+        await AuditLog.create({
+            action: "ANNOUNCEMENT_UPDATED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { id: ann._id, model: "Announcement", identifier: ann.title },
+            details: { previousPublished: prevPublished, newPublished: ann.isPublished, targetRole: ann.targetRole }
+        });
+
+        res.json({ success: true, announcement: ann });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to update announcement", error: err.message });
+    }
+};
+
+// ─── TEMPORARY ACTING DELEGATIONS ─────────────────────────────────────────────
+
+exports.getDelegationsAdmin = async (req, res) => {
+    try {
+        const ActingDelegation = require("../models/ActingDelegation");
+        const { expireStaleDelegations } = require("../services/delegationService");
+        await expireStaleDelegations();
+        const delegations = await ActingDelegation.find()
+            .populate("grantedBy", "name email role")
+            .populate("delegatee", "name email role departmentId")
+            .populate("departmentId", "name code")
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .lean();
+        res.json({ success: true, delegations });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch acting delegations", error: err.message });
+    }
+};
+
+exports.createDelegationAdmin = async (req, res) => {
+    try {
+        const { createDelegation } = require("../services/delegationService");
+        const delegation = await createDelegation({
+            grantorUser: req.user,
+            delegateeId: req.body.delegateeId,
+            responsibility: req.body.responsibility,
+            departmentId: req.body.departmentId || null,
+            floorScope: req.body.floorScope || [],
+            blockScope: req.body.blockScope || [],
+            delegatedPermissions: req.body.delegatedPermissions || [],
+            startsAt: req.body.startsAt,
+            endsAt: req.body.endsAt,
+            reason: req.body.reason
+        });
+        res.status(201).json({ success: true, delegation });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ success: false, message: err.message, code: err.code });
+    }
+};
+
+exports.revokeDelegationAdmin = async (req, res) => {
+    try {
+        const { revokeDelegation } = require("../services/delegationService");
+        const delegation = await revokeDelegation({
+            delegationId: req.params.id,
+            actorUser: req.user,
+            reason: req.body.reason
+        });
+        res.json({ success: true, delegation });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ success: false, message: err.message });
+    }
+};
+
+// ─── INSTITUTIONAL SETTINGS ───────────────────────────────────────────────────
+
+exports.getInstitutionalSettingsAdmin = async (req, res) => {
+    try {
+        const { getSettings } = require("../services/settingsService");
+        const settings = await getSettings();
+        res.json({ success: true, settings });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch institutional settings", error: err.message });
+    }
+};
+
+exports.updateInstitutionalSettingsAdmin = async (req, res) => {
+    try {
+        const { updateSettings } = require("../services/settingsService");
+        const settings = await updateSettings(req.body, req.user);
+        res.json({ success: true, settings });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ success: false, message: err.message, code: err.code });
+    }
+};
+
+// ─── FAILED NOTIFICATIONS & CRITICAL SAFETY ALERTS ────────────────────────────
+
+exports.getFailedNotificationsAdmin = async (req, res) => {
+    try {
+        const { getFailedNotifications } = require("../services/notificationService");
+        const notifications = await getFailedNotifications({ limit: req.query.limit });
+        res.json({ success: true, notifications });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch failed notifications", error: err.message });
+    }
+};
+
+exports.dispatchCriticalAlertAdmin = async (req, res) => {
+    try {
+        const { title, message, reason } = req.body;
+        if (!title?.trim() || !message?.trim() || !reason?.trim()) {
+            return res.status(400).json({ message: "Title, message, and reason are required for critical safety alerts." });
+        }
+        const { dispatchCriticalSafetyAlert } = require("../services/notificationService");
+        const result = await dispatchCriticalSafetyAlert({
+            title: title.trim(),
+            message: message.trim(),
+            entityType: "system",
+            isConfidential: false
+        });
+        await AuditLog.create({
+            action: "CRITICAL_SAFETY_ALERT_DISPATCHED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { model: "Notification", identifier: title.trim() },
+            details: { reason: reason.trim(), ...result }
+        });
+        res.status(201).json({ success: true, ...result });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to dispatch critical safety alert", error: err.message });
+    }
+};
+
+// ─── DATA PROTECTION & CONTROLLED RETENTION ───────────────────────────────────
+
+exports.getRetentionSummaryAdmin = async (req, res) => {
+    try {
+        const { getSettings } = require("../services/settingsService");
+        const StudentRoster = require("../models/StudentRoster");
+        const settings = await getSettings();
+        const archiveAgeDays = settings?.complaintArchiveAgeDays ?? 365;
+        const archiveCutoff = new Date(Date.now() - archiveAgeDays * 24 * 60 * 60 * 1000);
+
+        const [
+            totalResidents,
+            checkedOutResidents,
+            totalComplaints,
+            archivedComplaints,
+            archivableComplaints,
+            totalAuditLogs
+        ] = await Promise.all([
+            User.countDocuments({ role: "STUDENT" }),
+            User.countDocuments({ role: "STUDENT", hostelAdmissionStatus: "CHECKED_OUT" }),
+            Complaint.countDocuments(),
+            Complaint.countDocuments({ isArchived: true }),
+            Complaint.countDocuments({
+                isArchived: { $ne: true },
+                lifecycleState: { $in: ["CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] },
+                updatedAt: { $lte: archiveCutoff }
+            }),
+            AuditLog.countDocuments()
+        ]);
+
+        const rosterCount = await StudentRoster.countDocuments();
+
+        res.json({
+            success: true,
+            policy: settings?.dataRetentionPolicy || {},
+            complaintArchiveAgeDays: archiveAgeDays,
+            autoDeleteEnabled: false,
+            counts: {
+                totalResidents,
+                checkedOutResidents,
+                rosterCount,
+                totalComplaints,
+                archivedComplaints,
+                archivableComplaints,
+                totalAuditLogs
+            },
+            dataCategories: [
+                { category: "Resident PII & Guardian Contacts", sensitivity: "HIGH", retentionStatus: "HELD_PENDING_APPROVAL", autoDeleted: false },
+                { category: "Complaints & Evidence Attachments", sensitivity: "MEDIUM", retentionStatus: "CONTROLLED_ARCHIVE_ONLY", autoDeleted: false },
+                { category: "Anti-Ragging Confidential Dossiers", sensitivity: "STATUTORY_CONFIDENTIAL", retentionStatus: "PRESERVED_RESTRICTED", autoDeleted: false },
+                { category: "Administrative & Access Audit Logs", sensitivity: "COMPLIANCE", retentionStatus: "IMMUTABLE_PRESERVED", autoDeleted: false }
+            ]
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch retention summary", error: err.message });
+    }
+};
+
+exports.archiveOldComplaintsAdmin = async (req, res) => {
+    try {
+        const { reason, olderThanDays } = req.body;
+        if (!reason || !String(reason).trim()) {
+            return res.status(400).json({ message: "An administrative reason is required to archive complaints." });
+        }
+        const { getSettings } = require("../services/settingsService");
+        const settings = await getSettings();
+        const ageDays = Number(olderThanDays) || settings?.complaintArchiveAgeDays || 365;
+        if (ageDays < 30) {
+            return res.status(400).json({ message: "Archive age threshold cannot be less than 30 days." });
+        }
+
+        const cutoff = new Date(Date.now() - ageDays * 24 * 60 * 60 * 1000);
+        const result = await Complaint.updateMany(
+            {
+                isArchived: { $ne: true },
+                isAntiRagging: { $ne: true },
+                lifecycleState: { $in: ["CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] },
+                updatedAt: { $lte: cutoff }
+            },
+            { $set: { isArchived: true, archivedAt: new Date() } }
+        );
+
+        await AuditLog.create({
+            action: "COMPLAINTS_CONTROLLED_ARCHIVE",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { model: "Complaint", identifier: `olderThan_${ageDays}_days` },
+            details: { reason: String(reason).trim(), ageDays, archivedCount: result.modifiedCount || 0 }
+        });
+
+        res.json({ success: true, archivedCount: result.modifiedCount || 0, ageDays });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to archive complaints", error: err.message });
+    }
+};
+
+// ─── EXCEPTION INTERVENTIONS (ACKNOWLEDGE & SNOOZE) ───────────────────────────
+
+exports.acknowledgeExceptionAdmin = async (req, res) => {
+    try {
+        const ExceptionState = require("../models/ExceptionState");
+        const { key } = req.params;
+        const note = String(req.body?.note || "").trim();
+        const doc = await ExceptionState.findOneAndUpdate(
+            { exceptionKey: key },
+            {
+                $set: {
+                    exceptionKey: key,
+                    exceptionType: req.body?.category || key.split("_")[0].toUpperCase(),
+                    status: "ACKNOWLEDGED",
+                    acknowledgedBy: req.user.id,
+                    acknowledgedAt: new Date(),
+                    acknowledgeNote: note
+                }
+            },
+            { upsert: true, returnDocument: "after" }
+        ).lean();
+        await AuditLog.create({
+            action: "EXCEPTION_ACKNOWLEDGED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { model: "ExceptionState", identifier: key },
+            details: { note }
+        });
+        res.json({ success: true, exceptionState: doc });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to acknowledge exception", error: err.message });
+    }
+};
+
+exports.snoozeExceptionAdmin = async (req, res) => {
+    try {
+        const ExceptionState = require("../models/ExceptionState");
+        const { key } = req.params;
+        const reason = String(req.body?.reason || "").trim();
+        const snoozeHours = Number(req.body?.snoozeHours || 4);
+        if (!reason) {
+            return res.status(400).json({ message: "A mandatory reason is required to snooze an exception." });
+        }
+        if (snoozeHours <= 0 || snoozeHours > 168) {
+            return res.status(400).json({ message: "snoozeHours must be between 1 and 168 hours." });
+        }
+        const snoozedUntil = new Date(Date.now() + snoozeHours * 60 * 60 * 1000);
+        const doc = await ExceptionState.findOneAndUpdate(
+            { exceptionKey: key },
+            {
+                $set: {
+                    exceptionKey: key,
+                    exceptionType: req.body?.category || key.split("_")[0].toUpperCase(),
+                    status: "SNOOZED",
+                    snoozedBy: req.user.id,
+                    snoozedUntil,
+                    snoozeReason: reason
+                }
+            },
+            { upsert: true, returnDocument: "after" }
+        ).lean();
+        await AuditLog.create({
+            action: "EXCEPTION_SNOOZED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { model: "ExceptionState", identifier: key },
+            details: { reason, snoozeHours, snoozedUntil }
+        });
+        res.json({ success: true, exceptionState: doc });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to snooze exception", error: err.message });
+    }
+};
+
+// ─── TRANSPARENT DEPARTMENT PERFORMANCE SCORECARDS ────────────────────────────
+
+const median = (nums) => {
+    if (!nums.length) return null;
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 !== 0 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+};
+
+exports.getDepartmentScorecardsAdmin = async (req, res) => {
+    try {
+        const { from, to, departmentId } = req.query;
+        const now = new Date();
+        const dateFilter = {};
+        if (from) dateFilter.$gte = new Date(from);
+        if (to) dateFilter.$lte = new Date(to);
+
+        const deptQuery = { isActive: true, code: { $ne: "ANTI_RAGGING" }, ...(departmentId ? { _id: departmentId } : {}) };
+        const departments = await Department.find(deptQuery).lean();
+        const staffAll = await User.find({ role: { $in: ["STAFF", "WIFI_INCHARGE"] }, isActive: true }).select("_id departmentId maxConcurrentJobs").lean();
+
+        const compQuery = {
+            isAntiRagging: { $ne: true },
+            isConfidential: { $ne: true },
+            ...(Object.keys(dateFilter).length ? { createdAt: dateFilter } : {}),
+            ...(departmentId ? { departmentId } : {})
+        };
+        const complaints = await Complaint.find(compQuery)
+            .select("departmentId status lifecycleState createdAt assignedAt acceptedAt resolvedAt slaDueAt statusHistory feedback")
+            .lean();
+
+        const scorecards = departments.filter(d => !isSyntheticDeptRecord(d)).map((dept) => {
+            const deptComps = complaints.filter(c => String(c.departmentId) === String(dept._id));
+            const resolved = deptComps.filter(c => c.status === "Resolved" || ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"].includes(c.lifecycleState));
+            const open = deptComps.filter(c => !resolved.includes(c));
+
+            const slaEligible = resolved.filter(c => c.slaDueAt && (c.resolvedAt || c.updatedAt));
+            const slaCompliant = slaEligible.filter(c => new Date(c.resolvedAt || c.updatedAt) <= new Date(c.slaDueAt));
+            const slaCompliancePct = slaEligible.length ? Math.round((slaCompliant.length / slaEligible.length) * 100) : null;
+
+            const ackMinutes = deptComps
+                .filter(c => c.acceptedAt && (c.assignedAt || c.createdAt))
+                .map(c => Math.max(0, Math.round((new Date(c.acceptedAt) - new Date(c.assignedAt || c.createdAt)) / 60000)));
+            const resMinutes = resolved
+                .filter(c => c.resolvedAt && c.createdAt)
+                .map(c => Math.max(0, Math.round((new Date(c.resolvedAt) - new Date(c.createdAt)) / 60000)));
+            const unassignedMinutes = deptComps
+                .filter(c => c.assignedAt && c.createdAt)
+                .map(c => Math.max(0, Math.round((new Date(c.assignedAt) - new Date(c.createdAt)) / 60000)));
+
+            const reopenedCount = deptComps.filter(c => c.status === "Reopened" || (c.statusHistory || []).some(h => h.status === "Reopened")).length;
+            const rejectedCount = resolved.filter(c => c.feedback?.isSatisfied === false).length;
+            const openAgesHours = open.map(c => Math.max(0, Math.round((now - new Date(c.createdAt)) / 3600000)));
+
+            const deptStaff = staffAll.filter(s => String(s.departmentId) === String(dept._id));
+            const totalCap = deptStaff.reduce((acc, s) => acc + (s.maxConcurrentJobs || dept.workloadPolicy?.maxActiveJobsPerEmployee || 10), 0);
+            const capacityUtilizationPct = totalCap > 0 ? Math.round((open.length / totalCap) * 100) : null;
+
+            return {
+                departmentId: dept._id,
+                departmentName: dept.name,
+                departmentCode: dept.code,
+                configuredAckMinutes: dept.escalationPolicy?.ackDeadlineMinutes ?? 120,
+                configuredResolutionHours: dept.escalationPolicy?.unresolvedThresholdHours ?? 48,
+                totalComplaints: deptComps.length,
+                openCount: open.length,
+                resolvedCount: resolved.length,
+                slaCompliancePct,
+                medianAckMinutes: median(ackMinutes),
+                medianResolutionMinutes: median(resMinutes),
+                reopeningRatePct: deptComps.length ? Math.round((reopenedCount / deptComps.length) * 100) : 0,
+                studentRejectedRatePct: resolved.length ? Math.round((rejectedCount / resolved.length) * 100) : 0,
+                medianBacklogAgeHours: median(openAgesHours),
+                capacityUtilizationPct,
+                medianUnassignedMinutes: median(unassignedMinutes)
+            };
+        });
+
+        res.json({
+            success: true,
+            scorecards,
+            calculationDefinitions: {
+                slaCompliancePct: "Resolved complaints completed on or before department slaDueAt divided by SLA-tracked resolved complaints",
+                medianAckMinutes: "Median minutes from assignment (or creation) to acceptedAt",
+                medianResolutionMinutes: "Median minutes from createdAt to resolvedAt",
+                reopeningRatePct: "Complaints with any Reopened state divided by total complaints",
+                studentRejectedRatePct: "Resolved complaints with feedback.isSatisfied === false divided by resolved complaints",
+                medianBacklogAgeHours: "Median age in hours of currently open complaints",
+                capacityUtilizationPct: "Open complaints divided by sum of active department staff maxConcurrentJobs",
+                medianUnassignedMinutes: "Median minutes from createdAt to assignedAt"
+            }
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to compute department scorecards", error: err.message });
+    }
+};
+
+// ─── BACKGROUND JOB & OPERATIONAL HEALTH VISIBILITY ───────────────────────────
+
+exports.getSystemHealthJobsAdmin = async (req, res) => {
+    try {
+        const JobExecutionLog = require("../models/JobExecutionLog");
+        const SocketOutbox = require("../models/SocketOutbox");
+        const Notification = require("../models/Notification");
+        const RoomOccupancy = require("../models/RoomOccupancy");
+
+        const jobNames = ["SLA_ESCALATION_SCAN", "DELEGATION_EXPIRY_SCAN", "OUTBOX_RECOVERY", "MEDIA_CLEANUP"];
+        const latestJobs = await Promise.all(jobNames.map(async (name) => {
+            const lastRun = await JobExecutionLog.findOne({ jobName: name }).sort({ startedAt: -1 }).lean();
+            return {
+                jobName: name,
+                lastStatus: lastRun?.status || "NEVER_RUN",
+                lastRunAt: lastRun?.finishedAt || lastRun?.startedAt || null,
+                durationMs: lastRun?.durationMs ?? null,
+                summary: lastRun?.summary || null
+            };
+        }));
+
+        const [pendingOutbox, failedOutbox, failedNotifications, overCapacityRoomsCount] = await Promise.all([
+            SocketOutbox.countDocuments({ status: "PENDING" }),
+            SocketOutbox.countDocuments({ status: "FAILED" }),
+            Notification.countDocuments({ "metadata.deliveryStatus": "FAILED" }),
+            RoomOccupancy.countDocuments({ $expr: { $gt: [{ $size: { $ifNull: ["$occupants", []] } }, "$capacity"] } })
+        ]);
+
+        res.json({
+            success: true,
+            jobs: latestJobs,
+            queues: { pendingOutbox, failedOutbox, failedNotifications },
+            dataQualityWarnings: overCapacityRoomsCount > 0
+                ? [`${overCapacityRoomsCount} room(s) exceed configured occupancy capacity.`]
+                : []
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch job health", error: err.message });
+    }
+};
+
+// ─── SELECTIVE HIGH-IMPACT APPROVALS ──────────────────────────────────────────
+
+exports.getApprovalsAdmin = async (req, res) => {
+    try {
+        const ApprovalRequest = require("../models/ApprovalRequest");
+        const approvals = await ApprovalRequest.find()
+            .populate("requestedBy", "name email role")
+            .populate("approver", "name email role")
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .lean();
+        res.json({ success: true, approvals });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch approvals", error: err.message });
+    }
+};
+
+exports.createApprovalAdmin = async (req, res) => {
+    try {
+        const ApprovalRequest = require("../models/ApprovalRequest");
+        const { actionType, targetModel, targetId = null, targetIdentifier = "", payload = {}, reason, beforeState = null } = req.body;
+        if (!reason || !String(reason).trim()) {
+            return res.status(400).json({ message: "A mandatory reason is required for high-impact approval requests." });
+        }
+        const doc = await ApprovalRequest.create({
+            actionType,
+            requestedBy: req.user.id,
+            targetModel: targetModel || "System",
+            targetId,
+            targetIdentifier,
+            payload,
+            reason: String(reason).trim(),
+            beforeState
+        });
+        await AuditLog.create({
+            action: "HIGH_IMPACT_APPROVAL_REQUESTED",
+            performedBy: { id: req.user.id, name: req.user.name || "Admin", role: req.user.role, email: req.user.email || "" },
+            target: { id: doc._id, model: "ApprovalRequest", identifier: actionType },
+            details: { reason: doc.reason, targetModel: doc.targetModel, targetIdentifier }
+        });
+        res.status(201).json({ success: true, approval: doc });
+    } catch (err) {
+        res.status(400).json({ success: false, message: err.message });
+    }
+};
+
+exports.decideApprovalAdmin = async (req, res) => {
+    try {
+        const ApprovalRequest = require("../models/ApprovalRequest");
+        const { id } = req.params;
+        const { decision, reason, afterState = null } = req.body;
+        if (!["APPROVED", "REJECTED"].includes(decision)) {
+            return res.status(400).json({ message: "Decision must be APPROVED or REJECTED." });
+        }
+        if (!reason || !String(reason).trim()) {
+            return res.status(400).json({ message: "A mandatory decision reason is required." });
+        }
+        const doc = await ApprovalRequest.findById(id);
+        if (!doc) return res.status(404).json({ message: "Approval request not found." });
+        if (doc.status !== "PENDING") return res.status(400).json({ message: `Request already ${doc.status}.` });
+
+        // Separation of duties: requester cannot approve their own high-impact request
+        if (String(doc.requestedBy) === String(req.user.id)) {
+            return res.status(403).json({
+                message: "Separation of duties violation: You cannot approve or decide your own high-impact request.",
+                code: "SELF_APPROVAL_FORBIDDEN"
+            });
+        }
+
+        doc.status = decision;
+        doc.approver = req.user.id;
+        doc.decisionReason = String(reason).trim();
+        doc.decidedAt = new Date();
+        doc.afterState = afterState;
+        await doc.save();
+
+        await AuditLog.create({
+            action: `HIGH_IMPACT_APPROVAL_${decision}`,
+            performedBy: { id: req.user.id, name: req.user.name || "Admin", role: req.user.role, email: req.user.email || "" },
+            target: { id: doc._id, model: "ApprovalRequest", identifier: doc.actionType },
+            details: {
+                requestedBy: doc.requestedBy,
+                decision,
+                decisionReason: doc.decisionReason,
+                beforeState: doc.beforeState,
+                afterState: doc.afterState
+            }
+        });
+
+        res.json({ success: true, approval: doc });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to process approval decision", error: err.message });
+    }
+};
+
+// ─── ANNOUNCEMENT ACKNOWLEDGEMENTS TRACKING ───────────────────────────────────
+
+exports.getAnnouncementAcknowledgementsAdmin = async (req, res) => {
+    try {
+        const Announcement = require("../models/Announcement");
+        const ann = await Announcement.findById(req.params.id).lean();
+        if (!ann) return res.status(404).json({ message: "Announcement not found." });
+
+        const ackUserIds = new Set((ann.acknowledgedBy || []).map(a => String(a.userId)));
+        const userFilter = { isActive: true };
+        if (ann.targetRole && ann.targetRole !== "ALL") userFilter.role = ann.targetRole;
+        if (Array.isArray(ann.targetDepartmentIds) && ann.targetDepartmentIds.length > 0) {
+            userFilter.departmentId = { $in: ann.targetDepartmentIds };
+        }
+
+        const targetedUsers = await User.find(userFilter).select("name email role doorNumber").limit(200).lean();
+        const unacknowledged = targetedUsers.filter(u => !ackUserIds.has(String(u._id)));
+
+        res.json({
+            success: true,
+            announcementId: ann._id,
+            acknowledgedCount: ackUserIds.size,
+            targetedCount: targetedUsers.length,
+            unacknowledgedUsers: unacknowledged.map(u => ({ id: u._id, name: u.name, role: u.role, doorNumber: u.doorNumber || null }))
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to fetch announcement acknowledgements", error: err.message });
+    }
+};
+
+// ─── OCCUPANCY MIGRATION PREVIEW & ROLLBACK SAFEGUARD ─────────────────────────
+
+exports.getOccupancyMigrationPreviewAdmin = async (req, res) => {
+    try {
+        const RoomOccupancy = require("../models/RoomOccupancy");
+        const [rooms, activeResidents] = await Promise.all([
+            RoomOccupancy.find().lean(),
+            User.find({ role: "STUDENT", isHostelResident: true, hostelAdmissionStatus: "ACTIVE" }).select("_id name prn doorNumber").lean()
+        ]);
+
+        const roomMap = new Map(rooms.map(r => [String(r.roomNumber).toUpperCase(), r]));
+        const mismatches = [];
+        const overCapacity = [];
+
+        for (const r of rooms) {
+            if ((r.occupants || []).length > r.capacity) {
+                overCapacity.push({ roomNumber: r.roomNumber, occupantCount: r.occupants.length, capacity: r.capacity });
+            }
+        }
+
+        for (const st of activeResidents) {
+            if (!st.doorNumber) continue;
+            const r = roomMap.get(String(st.doorNumber).toUpperCase());
+            const inRoom = r && (r.occupants || []).some(o => String(o.studentId) === String(st._id));
+            if (!inRoom) {
+                mismatches.push({ studentId: st._id, prn: st.prn, doorNumber: st.doorNumber, issue: "ACTIVE_STUDENT_MISSING_FROM_ROOM_OCCUPANCY" });
+            }
+        }
+
+        res.json({
+            success: true,
+            dryRun: true,
+            totalRooms: rooms.length,
+            totalActiveResidents: activeResidents.length,
+            overCapacityCount: overCapacity.length,
+            mismatchCount: mismatches.length,
+            overCapacity: overCapacity.slice(0, 25),
+            mismatches: mismatches.slice(0, 25),
+            note: "Preview only — no records modified or deleted."
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Failed to generate migration preview", error: err.message });
+    }
+};
+
+exports.rollbackOccupancyMigrationAdmin = async (req, res) => {
+    try {
+        const { reason } = req.body;
+        if (!reason || !String(reason).trim()) {
+            return res.status(400).json({ message: "A mandatory reason is required for migration rollback verification." });
+        }
+        await AuditLog.create({
+            action: "OCCUPANCY_MIGRATION_ROLLBACK_VERIFIED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { model: "RoomOccupancy", identifier: "DRY_RUN_ROLLBACK" },
+            details: { reason: String(reason).trim(), preservedHistoricalRecords: true }
+        });
+        res.json({ success: true, rolledBack: true, preservedHistoricalRecords: true });
+    } catch (err) {
+        res.status(500).json({ success: false, message: "Rollback verification failed", error: err.message });
+    }
+};
+
+exports.revokeUserSessionsAdmin = async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id);
+        if (!user) return res.status(404).json({ message: "User not found" });
+
+        const now = new Date();
+        user.refreshTokenHash = null;
+        user.tokenInvalidBefore = now;
+        user.stepUpVerifiedAt = null;
+        await user.save();
+        disconnectUserSockets(user._id);
+
+        await AuditLog.create({
+            action: "USER_SESSIONS_REVOKED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { id: user._id, model: "User", identifier: `${user.name} (${user.email})` },
+            details: { reason: req.body?.reason || "Administrative session revocation", revokedAt: now }
+        });
+
+        res.json({ success: true, message: `All active sessions revoked for ${user.name}`, tokenInvalidBefore: now });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to revoke user sessions", error: err.message });
+    }
+};
+
+exports.retireDepartmentAdmin = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { reason, openWorkPlan, categoryPlan, targetDepartmentId } = req.body;
+        if (!reason || !String(reason).trim()) {
+            return res.status(400).json({ message: "A mandatory retirement reason is required." });
+        }
+
+        const dept = await Department.findById(id);
+        if (!dept) return res.status(404).json({ message: "Department not found." });
+
+        const [openComplaints, activeCategories] = await Promise.all([
+            Complaint.find({
+                departmentId: dept._id,
+                status: { $in: ["Pending", "In Progress", "Reopened"] },
+                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
+            }),
+            ComplaintCategory.find({ departmentId: dept._id, isActive: { $ne: false } })
+        ]);
+
+        let targetDept = null;
+        if (targetDepartmentId) {
+            targetDept = await Department.findOne({ $and: [{ _id: targetDepartmentId }, { _id: { $ne: dept._id } }], isActive: true });
+            if (!targetDept) {
+                return res.status(400).json({ message: "Selected destination department must exist and be active." });
+            }
+        }
+
+        if (openComplaints.length > 0) {
+            if (!["TRANSFER_TO_DEPARTMENT", "HOLD_UNASSIGNED"].includes(openWorkPlan)) {
+                return res.status(400).json({
+                    message: "An explicit openWorkPlan ('TRANSFER_TO_DEPARTMENT' or 'HOLD_UNASSIGNED') is required when retiring a department with open complaints.",
+                    openComplaintsCount: openComplaints.length
+                });
+            }
+            if (openWorkPlan === "TRANSFER_TO_DEPARTMENT" && !targetDept) {
+                return res.status(400).json({ message: "targetDepartmentId is required for TRANSFER_TO_DEPARTMENT openWorkPlan." });
+            }
+        }
+
+        if (activeCategories.length > 0) {
+            if (!["REASSIGN_TO_DEPARTMENT", "DEACTIVATE_CATEGORIES"].includes(categoryPlan)) {
+                return res.status(400).json({
+                    message: "An explicit categoryPlan ('REASSIGN_TO_DEPARTMENT' or 'DEACTIVATE_CATEGORIES') is required when retiring a department with active categories.",
+                    activeCategoriesCount: activeCategories.length
+                });
+            }
+            if (categoryPlan === "REASSIGN_TO_DEPARTMENT" && !targetDept) {
+                return res.status(400).json({ message: "targetDepartmentId is required for REASSIGN_TO_DEPARTMENT categoryPlan." });
+            }
+        }
+
+        // Execute open work resolution plan (historical resolved complaints remain untouched!)
+        let transferredComplaintsCount = 0;
+        if (openComplaints.length > 0 && openWorkPlan === "TRANSFER_TO_DEPARTMENT" && targetDept) {
+            const now = new Date();
+            for (const c of openComplaints) {
+                c.departmentId = targetDept._id;
+                c.assignedTo = null;
+                c.lifecycleState = "ROUTED";
+                c.statusHistory.push({
+                    status: c.status,
+                    note: `Transferred from retiring department '${dept.name}' to '${targetDept.name}' (${reason.trim()}).`,
+                    timestamp: now,
+                    actor: req.user.name || "Main Admin"
+                });
+                await c.save();
+                transferredComplaintsCount++;
+            }
+        }
+
+        // Execute category resolution plan
+        if (activeCategories.length > 0) {
+            if (categoryPlan === "REASSIGN_TO_DEPARTMENT" && targetDept) {
+                await ComplaintCategory.updateMany({ departmentId: dept._id }, { $set: { departmentId: targetDept._id } });
+            } else {
+                await ComplaintCategory.updateMany({ departmentId: dept._id }, { $set: { isActive: false } });
+            }
+        }
+
+        // Clear supervisor flag if this user supervises no other active department
+        if (dept.supervisor) {
+            const prevSupId = dept.supervisor;
+            const otherSup = await Department.countDocuments({ _id: { $ne: dept._id }, supervisor: prevSupId, isActive: true });
+            if (otherSup === 0) {
+                const prevSupDoc = await User.findById(prevSupId);
+                if (prevSupDoc) {
+                    prevSupDoc.isSupervisor = false;
+                    await prevSupDoc.save();
+                }
+            }
+        }
+
+        dept.isActive = false;
+        dept.lifecycleStatus = "RETIRED";
+        dept.retiredAt = new Date();
+        dept.retirementReason = String(reason).trim();
+        dept.retiredBy = req.user.id;
+        await dept.save();
+
+        await AuditLog.create({
+            action: "DEPARTMENT_RETIRED",
+            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email || "" },
+            target: { id: dept._id, model: "Department", identifier: dept.name },
+            details: {
+                reason: dept.retirementReason,
+                openWorkPlan: openWorkPlan || "NONE",
+                categoryPlan: categoryPlan || "NONE",
+                targetDepartmentId: targetDept?._id || null,
+                transferredComplaintsCount,
+                preservedHistoricalRecords: true
+            }
+        });
+
+        res.json({
+            success: true,
+            department: dept,
+            transferredComplaintsCount,
+            preservedHistoricalRecords: true
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to retire department", error: err.message });
     }
 };

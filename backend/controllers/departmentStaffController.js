@@ -233,6 +233,8 @@ exports.getDepartmentColleagues = async (req, res) => {
 /**
  * Claim an unassigned complaint in the staff member's department.
  */
+const claimInFlightCounts = new Map();
+
 exports.claimComplaint = async (req, res) => {
     try {
         const { id } = req.params;
@@ -243,13 +245,36 @@ exports.claimComplaint = async (req, res) => {
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
+        // Prevent manual claims by unavailable employees unless emergency or explicit override reason
+        const isUnavailable = staff.isAvailable === false || ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"].includes(staff.availabilityStatus);
+        if (isUnavailable) {
+            const isEmergency = complaint.priority === "Emergency" || Boolean(req.body?.emergencyOverride && String(req.body?.overrideReason || "").trim());
+            if (!isEmergency) {
+                return res.status(403).json({
+                    message: `Claim blocked: Your availability status is '${staff.availabilityStatus || "OFF_DUTY"}'. Update availability or provide an authorized emergency override reason.`,
+                    code: "EMPLOYEE_UNAVAILABLE"
+                });
+            }
+            const AuditLog = require("../models/AuditLog");
+            await AuditLog.create({
+                action: "UNAVAILABLE_CLAIM_OVERRIDE",
+                performedBy: { id: staff._id, name: staff.name, role: staff.role, email: staff.email || "" },
+                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+                details: {
+                    availabilityStatus: staff.availabilityStatus,
+                    priority: complaint.priority,
+                    overrideReason: String(req.body?.overrideReason || "Emergency priority response").trim()
+                }
+            }).catch(() => {});
+        }
+
         // Ensure complaint belongs to staff member's department
         const authorizedDeptIds = [String(staff.departmentId), ...(staff.authorizedDepartments || []).map(String)];
         if (complaint.departmentId && !authorizedDeptIds.includes(String(complaint.departmentId))) {
             return res.status(403).json({ message: "Access denied: This complaint does not belong to your department." });
         }
 
-        const expectedVersion = req.body.expectedVersion !== undefined ? req.body.expectedVersion : req.body.version;
+        const expectedVersion = req.body?.expectedVersion !== undefined ? req.body.expectedVersion : req.body?.version;
         if (expectedVersion !== undefined && complaint.__v !== Number(expectedVersion)) {
             return res.status(409).json({
                 message: "Conflict: This complaint was modified simultaneously by another session. Please refresh.",
@@ -274,38 +299,90 @@ exports.claimComplaint = async (req, res) => {
             });
         }
 
+        // Enforce employee active job capacity limit
+        let maxLimit = staff.maxConcurrentJobs || 10;
+        if (complaint.departmentId) {
+            const dept = await Department.findById(complaint.departmentId, "workloadPolicy.maxActiveJobsPerEmployee").lean();
+            if (dept?.workloadPolicy?.maxActiveJobsPerEmployee && !staff.maxConcurrentJobs) {
+                maxLimit = dept.workloadPolicy.maxActiveJobsPerEmployee;
+            }
+        }
+        const staffKey = String(staff._id);
+        const priorInFlight = claimInFlightCounts.get(staffKey) || 0;
+        claimInFlightCounts.set(staffKey, priorInFlight + 1);
+        let updatedComplaint = null;
         const now = new Date();
-        complaint.assignedTo = staff._id;
-        complaint.assignedAt = now;
-        complaint.lifecycleState = "ASSIGNED";
-        complaint.status = "In Progress";
-        complaint.statusHistory.push({
-            status: "In Progress",
-            note: `Claimed and assigned to ${staff.name}`,
-            timestamp: now,
-            actor: staff.name,
-            actorId: staff._id,
-            staffId: staff._id
-        });
-        await complaint.save();
+        try {
+            const activeJobsCount = await Complaint.countDocuments({
+                assignedTo: staff._id,
+                status: { $in: ["Pending", "In Progress", "Reopened"] },
+                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
+            });
+            if (activeJobsCount + priorInFlight >= maxLimit) {
+                return res.status(409).json({
+                    message: `Capacity limit reached: You already have ${activeJobsCount} active jobs (max: ${maxLimit}).`,
+                    code: "CAPACITY_LIMIT_REACHED"
+                });
+            }
+
+            const atomicFilter = {
+                _id: complaint._id,
+                ...(staff.isSupervisor ? {} : { assignedTo: null }),
+                ...(expectedVersion !== undefined ? { __v: Number(expectedVersion) } : {})
+            };
+            updatedComplaint = await Complaint.findOneAndUpdate(
+                atomicFilter,
+                {
+                    $set: {
+                        assignedTo: staff._id,
+                        assignedAt: now,
+                        lifecycleState: "ASSIGNED",
+                        status: "In Progress"
+                    },
+                    $push: {
+                        statusHistory: {
+                            status: "In Progress",
+                            note: `Claimed and assigned to ${staff.name}`,
+                            timestamp: now,
+                            actor: staff.name,
+                            actorId: staff._id,
+                            staffId: staff._id
+                        }
+                    },
+                    $inc: { __v: 1 }
+                },
+                { returnDocument: "after" }
+            );
+        } finally {
+            const cur = claimInFlightCounts.get(staffKey) || 1;
+            if (cur <= 1) claimInFlightCounts.delete(staffKey);
+            else claimInFlightCounts.set(staffKey, cur - 1);
+        }
+
+        if (!updatedComplaint) {
+            return res.status(409).json({
+                message: "Conflict: This complaint was claimed simultaneously by another staff member.",
+                code: "CONCURRENT_ASSIGNMENT_CONFLICT"
+            });
+        }
 
         await ComplaintEvent.create({
-            complaintId: complaint._id,
+            complaintId: updatedComplaint._id,
             eventType: "ASSIGNED",
             actor: { id: staff._id, name: staff.name, role: staff.role },
             newState: { assignedTo: staff._id, staffName: staff.name, status: "In Progress" },
             note: `Staff member ${staff.name} claimed complaint for resolution`
         });
 
-        const populatedComplaint = await Complaint.findById(complaint._id)
+        const populatedComplaint = await Complaint.findById(updatedComplaint._id)
             .populate("studentId", "name fullName email doorNumber mobileNumber")
             .populate("assignedTo", "name email staffRole designation")
             .populate("departmentId", "name code");
 
-        emitComplaintAssigned(populatedComplaint || complaint);
-        emitComplaintStatusUpdated(populatedComplaint || complaint);
+        emitComplaintAssigned(populatedComplaint || updatedComplaint);
+        emitComplaintStatusUpdated(populatedComplaint || updatedComplaint);
 
-        res.json({ success: true, message: "Job claimed successfully", complaint: populatedComplaint || complaint });
+        res.json({ success: true, message: "Job claimed successfully", complaint: populatedComplaint || updatedComplaint });
     } catch (err) {
         res.status(500).json({ message: "Failed to claim job", error: err.message });
     }
@@ -336,6 +413,29 @@ exports.assignDepartmentComplaint = async (req, res) => {
 
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+
+        // Prevent manual claims by unavailable employees unless emergency or explicit override reason
+        const isUnavailable = staff.isAvailable === false || ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"].includes(staff.availabilityStatus);
+        if (isUnavailable) {
+            const isEmergency = complaint.priority === "Emergency" || Boolean(req.body?.emergencyOverride && String(req.body?.overrideReason || "").trim());
+            if (!isEmergency) {
+                return res.status(403).json({
+                    message: `Claim blocked: Your availability status is '${staff.availabilityStatus || "OFF_DUTY"}'. Update availability or provide an authorized emergency override reason.`,
+                    code: "EMPLOYEE_UNAVAILABLE"
+                });
+            }
+            const AuditLog = require("../models/AuditLog");
+            await AuditLog.create({
+                action: "UNAVAILABLE_CLAIM_OVERRIDE",
+                performedBy: { id: staff._id, name: staff.name, role: staff.role, email: staff.email || "" },
+                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+                details: {
+                    availabilityStatus: staff.availabilityStatus,
+                    priority: complaint.priority,
+                    overrideReason: String(req.body?.overrideReason || "Emergency priority response").trim()
+                }
+            }).catch(() => {});
+        }
 
         const now = new Date();
         const prevStaffId = complaint.assignedTo;
@@ -525,7 +625,7 @@ exports.acceptJob = async (req, res) => {
 exports.startWork = async (req, res) => {
     try {
         const { id } = req.params;
-        const expectedVersion = req.body.expectedVersion !== undefined ? req.body.expectedVersion : req.body.version;
+        const expectedVersion = req.body?.expectedVersion !== undefined ? req.body.expectedVersion : req.body?.version;
 
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found." });
@@ -657,7 +757,7 @@ exports.completeWork = async (req, res) => {
         const { id } = req.params;
         const resolutionNote = (req.body.resolutionNote || req.body.resolutionNotes || "").trim();
         const afterPhotos = req.body.afterPhotos;
-        const expectedVersion = req.body.expectedVersion !== undefined ? req.body.expectedVersion : req.body.version;
+        const expectedVersion = req.body?.expectedVersion !== undefined ? req.body.expectedVersion : req.body?.version;
 
         if (!resolutionNote) {
             return res.status(400).json({ message: "A resolution note describing the completed work is required." });
@@ -838,6 +938,29 @@ exports.getComplaintTimeline = async (req, res) => {
         const { id } = req.params;
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+
+        // Prevent manual claims by unavailable employees unless emergency or explicit override reason
+        const isUnavailable = staff.isAvailable === false || ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"].includes(staff.availabilityStatus);
+        if (isUnavailable) {
+            const isEmergency = complaint.priority === "Emergency" || Boolean(req.body?.emergencyOverride && String(req.body?.overrideReason || "").trim());
+            if (!isEmergency) {
+                return res.status(403).json({
+                    message: `Claim blocked: Your availability status is '${staff.availabilityStatus || "OFF_DUTY"}'. Update availability or provide an authorized emergency override reason.`,
+                    code: "EMPLOYEE_UNAVAILABLE"
+                });
+            }
+            const AuditLog = require("../models/AuditLog");
+            await AuditLog.create({
+                action: "UNAVAILABLE_CLAIM_OVERRIDE",
+                performedBy: { id: staff._id, name: staff.name, role: staff.role, email: staff.email || "" },
+                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+                details: {
+                    availabilityStatus: staff.availabilityStatus,
+                    priority: complaint.priority,
+                    overrideReason: String(req.body?.overrideReason || "Emergency priority response").trim()
+                }
+            }).catch(() => {});
+        }
 
         // Anti-ragging isolation
         if (complaint.isAntiRagging || complaint.isConfidential || (complaint.category && complaint.category.match(/ragging/i))) {

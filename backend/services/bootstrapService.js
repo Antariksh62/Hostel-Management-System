@@ -148,47 +148,52 @@ async function bootstrapDepartmentsAndTemplates() {
     try {
         console.log("[BOOTSTRAP] Initializing Departments, Templates, and Categories...");
 
-        // 1. Templates
+        // 1. Templates (seed-only: insert if missing, never overwrite admin customizations)
         for (const tmpl of INITIAL_TEMPLATES) {
-            await DashboardTemplate.findOneAndUpdate(
+            await DashboardTemplate.updateOne(
                 { templateId: tmpl.templateId },
-                tmpl,
-                { upsert: true, returnDocument: 'after' }
+                { $setOnInsert: tmpl },
+                { upsert: true }
             );
         }
 
-        // 2. Departments
+        // 2. Departments (seed-only: preserve all admin-configured policies, categories, modules, and active state)
         const deptMap = {};
         for (const deptData of INITIAL_DEPARTMENTS) {
-            const dept = await Department.findOneAndUpdate(
+            await Department.updateOne(
                 { code: deptData.code },
-                deptData,
-                { upsert: true, returnDocument: 'after' }
+                { $setOnInsert: deptData },
+                { upsert: true }
             );
+            const dept = await Department.findOne({ code: deptData.code });
             deptMap[deptData.code] = dept;
 
-            // Ensure at least one default DashboardInstance exists
+            // Ensure at least one default DashboardInstance exists (seed-only)
             const defaultInstanceId = `${deptData.code}_INSTANCE_1`;
-            await DashboardInstance.findOneAndUpdate(
+            await DashboardInstance.updateOne(
                 { instanceId: defaultInstanceId },
                 {
-                    instanceId: defaultInstanceId,
-                    name: `${deptData.name} Primary Workspace`,
-                    departmentId: dept._id,
-                    templateId: deptData.template,
-                    activeModules: deptData.modules,
-                    isActive: true
+                    $setOnInsert: {
+                        instanceId: defaultInstanceId,
+                        name: `${deptData.name} Primary Workspace`,
+                        departmentId: dept._id,
+                        templateId: deptData.template,
+                        activeModules: deptData.modules,
+                        isActive: true
+                    }
                 },
                 { upsert: true }
             );
 
-            // 3. Categories for this department
+            // 3. Categories for this department (seed-only: never overwrite isActive or steal ownership)
             for (const catName of deptData.complaintCategories) {
                 const catCode = catName.toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
                 const isConfidential = deptData.code === "ANTI_RAGGING";
-                await ComplaintCategory.findOneAndUpdate(
-                    { code: catCode },
-                    {
+                const existingCat = await ComplaintCategory.findOne({
+                    $or: [{ code: catCode }, { name: catName }]
+                }).lean();
+                if (!existingCat) {
+                    await ComplaintCategory.create({
                         name: catName,
                         code: catCode,
                         departmentId: dept._id,
@@ -196,80 +201,46 @@ async function bootstrapDepartmentsAndTemplates() {
                         defaultPriority: isConfidential ? "Emergency" : (catName.includes("Water not") ? "High" : "Medium"),
                         isConfidential,
                         isActive: true
-                    },
-                    { upsert: true, returnDocument: 'after' }
-                );
+                    });
+                }
+            }
+        }
+
+        // 4. Initial MAIN_ADMIN bootstrap (controlled provisioning only — never silently promote existing accounts or use default passwords)
+        const existingMainAdminCount = await User.countDocuments({ role: "MAIN_ADMIN", isActive: true });
+        if (existingMainAdminCount === 0) {
+            const mainAdminEmail = process.env.MAIN_ADMIN_EMAIL?.trim().toLowerCase();
+            const mainAdminPassword = process.env.MAIN_ADMIN_PASSWORD;
+            if (mainAdminEmail && mainAdminPassword && mainAdminPassword.length >= 8) {
+                const existingAccount = await User.findOne({ email: mainAdminEmail });
+                if (existingAccount) {
+                    console.warn(`[BOOTSTRAP] ⚠️ Cannot bootstrap MAIN_ADMIN: an account with email ${mainAdminEmail} already exists with role ${existingAccount.role}. Silent privilege promotion is disabled.`);
+                } else {
+                    const salt = await bcrypt.genSalt(10);
+                    const hashedPassword = await bcrypt.hash(mainAdminPassword, salt);
+                    await MainAdmin.create({
+                        name: "Main System Administrator",
+                        email: mainAdminEmail,
+                        password: hashedPassword,
+                        role: "MAIN_ADMIN",
+                        title: "Supreme System Administrator",
+                        officeLocation: "Directorate Central Office",
+                        isActive: true,
+                        isAvailable: true,
+                        dashboardPermissions: ["MAIN_ADMIN", "PLUMBING", "ELECTRICAL", "WORKSHOP", "CLEANING", "WIFI", "SECURITY", "ANTI_RAGGING"],
+                        exportPermissions: true
+                    });
+                    console.log(`[BOOTSTRAP] ✅ Initial MAIN_ADMIN provisioned for configured MAIN_ADMIN_EMAIL.`);
+                }
+            } else {
+                console.warn("[BOOTSTRAP] ⚠️ No active MAIN_ADMIN exists. Set MAIN_ADMIN_EMAIL and a strong MAIN_ADMIN_PASSWORD (>=8 chars) to provision the initial administrator.");
             }
         }
 
-        // 4. Initial MAIN_ADMIN bootstrap account
-        const mainAdminEmail = process.env.MAIN_ADMIN_EMAIL || "mainadmin@pict.edu";
-        const existingAdmin = await User.findOne({ email: mainAdminEmail });
-        if (!existingAdmin) {
-            const defaultPassword = process.env.MAIN_ADMIN_PASSWORD || "Admin@HostelDev2026!";
-            const salt = await bcrypt.genSalt(10);
-            const hashedPassword = await bcrypt.hash(defaultPassword, salt);
-            await MainAdmin.create({
-                name: "Main System Administrator",
-                email: mainAdminEmail,
-                password: hashedPassword,
-                role: "MAIN_ADMIN",
-                title: "Supreme System Administrator",
-                officeLocation: "Directorate Central Office",
-                isActive: true,
-                isAvailable: true,
-                dashboardPermissions: ["MAIN_ADMIN", "PLUMBING", "ELECTRICAL", "WORKSHOP", "CLEANING", "WIFI", "SECURITY", "ANTI_RAGGING"],
-                exportPermissions: true
-            });
-            console.log(`[BOOTSTRAP] ✅ Initial MAIN_ADMIN created: ${mainAdminEmail}`);
-        } else if (existingAdmin.role !== "MAIN_ADMIN") {
-            existingAdmin.role = "MAIN_ADMIN";
-            existingAdmin.dashboardPermissions = ["MAIN_ADMIN", "PLUMBING", "ELECTRICAL", "WORKSHOP", "CLEANING", "WIFI", "SECURITY", "ANTI_RAGGING"];
-            await existingAdmin.save();
-        }
+        // 5. Unlinked complaints (departmentId: null) are NOT auto-routed to Plumbing or guessed from text;
+        // they remain safely in the administrative review queue.
 
-        // 5. Backfill existing complaints to their matching department
-        const unlinkedComplaints = await Complaint.find({ departmentId: null });
-        if (unlinkedComplaints.length > 0) {
-            console.log(`[BOOTSTRAP] Backfilling ${unlinkedComplaints.length} unlinked complaints to departments...`);
-            for (const comp of unlinkedComplaints) {
-                let targetDeptCode = "PLUMBING";
-                const cat = (comp.category || "").toLowerCase();
-                if (cat.includes("electric") || comp.quickCategory === "NO_ELECTRICITY") {
-                    targetDeptCode = "ELECTRICAL";
-                } else if (cat.includes("plumb") || cat.includes("water") || comp.quickCategory === "NO_WATER_SUPPLY") {
-                    targetDeptCode = "PLUMBING";
-                } else if (cat.includes("furn") || cat.includes("workshop") || cat.includes("table") || cat.includes("bed")) {
-                    targetDeptCode = "WORKSHOP";
-                } else if (cat.includes("clean")) {
-                    targetDeptCode = "CLEANING";
-                } else if (cat.includes("internet") || cat.includes("wifi") || comp.quickCategory === "WIFI_NOT_WORKING") {
-                    targetDeptCode = "WIFI";
-                } else if (cat.includes("security")) {
-                    targetDeptCode = "SECURITY";
-                } else if (cat.includes("ragging")) {
-                    targetDeptCode = "ANTI_RAGGING";
-                }
-
-                if (deptMap[targetDeptCode]) {
-                    comp.departmentId = deptMap[targetDeptCode]._id;
-                    if (targetDeptCode === "ANTI_RAGGING") {
-                        comp.isConfidential = true;
-                        comp.isAntiRagging = true;
-                    }
-                    if (targetDeptCode === "SECURITY") {
-                        comp.isSecurity = true;
-                    }
-                    await comp.save();
-                }
-            }
-            console.log("[BOOTSTRAP] ✅ Backfilled unlinked complaints.");
-        }
-
-        // 6. Ensure all departments in DB have autoAssignIndividual enabled
-        await Department.updateMany({}, { $set: { "workloadPolicy.autoAssignIndividual": true } });
-
-        // 7. Ensure default active staff accounts are seeded and assigned to standard departments
+        // 6. Seed-only default staff accounts (never re-activate deactivated staff or overwrite admin edits)
         const staffSeeds = [
             {
                 name: "Santosh Plumber",
@@ -351,25 +322,6 @@ async function bootstrapDepartmentsAndTemplates() {
                     isAvailable: true
                 });
                 console.log(`[BOOTSTRAP] ✅ Seeded active staff: ${s.email} for ${s.deptCode}`);
-            } else {
-                let changed = false;
-                if (!existing.departmentId && deptId) {
-                    existing.departmentId = deptId;
-                    changed = true;
-                }
-                if (existing.isActive !== true) {
-                    existing.isActive = true;
-                    changed = true;
-                }
-                if (existing.isAvailable !== true) {
-                    existing.isAvailable = true;
-                    changed = true;
-                }
-                if (s.perms && (!existing.dashboardPermissions || existing.dashboardPermissions.length === 0)) {
-                    existing.dashboardPermissions = s.perms;
-                    changed = true;
-                }
-                if (changed) await existing.save();
             }
         }
 

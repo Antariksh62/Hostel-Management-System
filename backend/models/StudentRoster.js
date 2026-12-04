@@ -96,6 +96,11 @@ const StudentRosterSchema = new mongoose.Schema({
         type: Date,
         default: null
     },
+    academicTerm: {
+        type: String,
+        default: "",
+        trim: true
+    },
     admissionStatus: {
         type: String,
         enum: ["PENDING_APPROVAL", "APPROVED", "REJECTED", "REVOKED"],

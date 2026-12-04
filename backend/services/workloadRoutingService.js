@@ -58,6 +58,7 @@ function normalizePriority(p) {
 function calculateDeadlines(department, priority = "Normal", baseTime = new Date()) {
     const norm = normalizePriority(priority);
     const policy = department?.workloadPolicy || {};
+    const escPolicy = department?.escalationPolicy || {};
     const slaConfig = policy.slaMinutes || {
         emergency: 120, // 2 hours
         high: 360,      // 6 hours
@@ -65,13 +66,14 @@ function calculateDeadlines(department, priority = "Normal", baseTime = new Date
         low: 2880       // 48 hours
     };
 
-    let slaMinutes = slaConfig.normal || 1440;
-    if (norm === "Emergency") slaMinutes = slaConfig.emergency || 120;
-    else if (norm === "High") slaMinutes = slaConfig.high || 360;
-    else if (norm === "Low") slaMinutes = slaConfig.low || 2880;
+    const normalHours = escPolicy.unresolvedThresholdHours ?? escPolicy.priorityThresholdsHours?.normal;
+    let slaMinutes = normalHours ? normalHours * 60 : (slaConfig.normal || 1440);
+    if (norm === "Emergency") slaMinutes = escPolicy.priorityThresholdsHours?.emergency ? escPolicy.priorityThresholdsHours.emergency * 60 : (slaConfig.emergency || 120);
+    else if (norm === "High") slaMinutes = escPolicy.priorityThresholdsHours?.high ? escPolicy.priorityThresholdsHours.high * 60 : (slaConfig.high || 360);
+    else if (norm === "Low") slaMinutes = escPolicy.priorityThresholdsHours?.low ? escPolicy.priorityThresholdsHours.low * 60 : (slaConfig.low || 2880);
 
-    // Acknowledgement deadline: tighter for urgent/emergency tickets
-    let ackMinutes = policy.ackDeadlineMinutes || 60;
+    // Authoritative acknowledgement deadline: escalationPolicy.ackDeadlineMinutes takes precedence
+    let ackMinutes = escPolicy.ackDeadlineMinutes ?? policy.ackDeadlineMinutes ?? 120;
     if (norm === "Emergency") ackMinutes = Math.min(ackMinutes, 30);
     else if (norm === "High") ackMinutes = Math.min(ackMinutes, 45);
 
@@ -167,12 +169,13 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         }
     }
 
-    // Fallback: Resolve via selectedCategory if explicit department was not passed
-    if (!department && selectedCategory) {
+    // Fallback: Resolve via explicit exact active ComplaintCategory only when student did NOT select a department
+    if (!targetDept && !department && selectedCategory) {
         const catClean = String(selectedCategory).trim();
+        const escapedCat = catClean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         department = await Department.findOne({
             $or: [
-                { name: { $regex: new RegExp(`^${catClean}$`, "i") } },
+                { name: { $regex: new RegExp(`^${escapedCat}$`, "i") } },
                 { code: catClean.toUpperCase() }
             ],
             isActive: true
@@ -180,34 +183,12 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
 
         if (!department) {
             const categoryDoc = await ComplaintCategory.findOne({
-                name: { $regex: new RegExp(`^${selectedCategory}$`, "i") },
+                name: { $regex: new RegExp(`^${escapedCat}$`, "i") },
                 isActive: true
             }).populate("departmentId");
 
             if (categoryDoc && categoryDoc.departmentId && categoryDoc.departmentId.isActive !== false) {
                 department = categoryDoc.departmentId;
-            }
-        }
-
-        if (!department) {
-            department = await Department.findOne({
-                complaintCategories: { $regex: new RegExp(`^${selectedCategory}$`, "i") },
-                isActive: true
-            });
-        }
-
-        if (!department) {
-            const catLower = String(selectedCategory).toLowerCase().trim();
-            const allActiveDepts = await Department.find({ isActive: true });
-            for (const d of allActiveDepts) {
-                if (stemsMatch(d.name, catLower) || stemsMatch(d.code, catLower)) {
-                    department = d;
-                    break;
-                }
-                if (Array.isArray(d.complaintCategories) && d.complaintCategories.some(c => stemsMatch(c, catLower))) {
-                    department = d;
-                    break;
-                }
             }
         }
     }
@@ -321,13 +302,14 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         return {
             success: true,
             status: "ROUTED_TO_DEPARTMENT",
+            unassignedReason: "AUTO_ASSIGN_DISABLED",
             department: department.name,
             assignedEmployee: null,
             message: `Routed to ${department.name} department queue (Strategy: ${strategy}).`
         };
     }
 
-    // 3. Find eligible, active, AVAILABLE employees belonging to this department
+    // 3. Find eligible, active, AVAILABLE employees belonging to this department (authoritative ID/permissions only, no free-text staffRole matching)
     const query = {
         role: { $in: ["STAFF", "WIFI_INCHARGE"] },
         isActive: true,
@@ -336,10 +318,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         $or: [
             { departmentId: department._id },
             { authorizedDepartments: department._id },
-            { dashboardPermissions: department.code },
-            { staffRole: new RegExp(department.name, "i") },
-            { staffRole: new RegExp(department.code, "i") },
-            { staffRole: new RegExp(department.template, "i") }
+            { dashboardPermissions: department.code }
         ]
     };
 
@@ -388,6 +367,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         return {
             success: true,
             status: "QUEUED_UNASSIGNED",
+            unassignedReason: "NO_AVAILABLE_STAFF",
             department: department.name,
             assignedEmployee: null,
             message: `No active staff available in ${department.name}. Placed in department unassigned queue.`
@@ -447,6 +427,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         return {
             success: true,
             status: "CAPACITY_REACHED_QUEUED",
+            unassignedReason: "ALL_STAFF_AT_CAPACITY",
             department: department.name,
             assignedEmployee: null,
             message: `All employees in ${department.name} are at maximum capacity. Placed in department unassigned queue.`

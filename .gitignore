@@ -53,8 +53,18 @@ backend/uploads/
 # Local database & test data
 test_data/
 backend/test_data/
+test_uploads_restore/
+backend/test_uploads_restore/
+backups/
+backend/backups/
 *.wt
 *.lock
+*.ejson
+*.bson
+*.archive
+*.tar.gz
+*.tgz
+*.zip
 diagnostic.data/
 
 # Test outputs & audits

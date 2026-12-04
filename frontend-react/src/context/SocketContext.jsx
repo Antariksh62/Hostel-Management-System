@@ -100,8 +100,8 @@ export const SocketProvider = ({ children }) => {
 
         socketInstance.on('disconnect', (reason) => {
             setIsConnected(false);
-            if (reason === 'io server disconnect') {
-                // Server explicitly disconnected the socket (e.g. account revoked)
+            if (reason === 'io server disconnect' && sessionStorage.getItem('token')) {
+                // Reconnect only if a session token still exists (otherwise session was revoked)
                 socketInstance.connect();
             }
         });
@@ -121,6 +121,10 @@ export const SocketProvider = ({ children }) => {
         socketInstance.on('connect_error', (err) => {
             setIsConnected(false);
             setIsReconnecting(false);
+            const msg = String(err?.message || '').toLowerCase();
+            if (msg.includes('deactivated') || msg.includes('eligibility revoked')) {
+                socketInstance.disconnect();
+            }
         });
 
         setSocket(socketInstance);

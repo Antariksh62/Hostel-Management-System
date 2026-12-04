@@ -1308,3 +1308,359 @@ exports.confirmImportResidentsCSV = async (req, res) => {
         res.status(500).json({ message: "Failed to apply bulk import", error: err.message });
     }
 };
+
+// =============================================================================
+// POST /api/residents/:id/checkout
+// Manual student check-out: records departureDate & reason, sets CHECKED_OUT,
+// vacates room atomically, preserves history, and revokes resident sessions/sockets.
+// =============================================================================
+exports.checkoutResident = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { departureDate, reason, previewOnly = false } = req.body;
+
+        const student = await Student.findOne({ _id: id, role: "STUDENT" });
+        if (!student) {
+            return res.status(404).json({ message: "Resident not found" });
+        }
+
+        if (student.hostelAdmissionStatus === "CHECKED_OUT") {
+            return res.status(400).json({
+                message: "Resident is already checked out.",
+                code: "ALREADY_CHECKED_OUT"
+            });
+        }
+
+        const openComplaints = await Complaint.find({
+            studentId: student._id,
+            status: { $in: ["Pending", "In Progress", "Reopened"] },
+            lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
+        }).select("title status category createdAt").lean();
+
+        if (previewOnly) {
+            return res.json({
+                success: true,
+                resident: {
+                    id: student._id,
+                    name: student.fullName || student.name,
+                    prn: student.prn,
+                    currentRoom: student.doorNumber || null
+                },
+                openComplaintsCount: openComplaints.length,
+                openComplaints
+            });
+        }
+
+        const cleanReason = (reason || "").trim();
+        if (!cleanReason) {
+            return res.status(400).json({ message: "A mandatory check-out reason is required." });
+        }
+
+        const effectiveDeparture = departureDate ? new Date(departureDate) : new Date();
+        if (isNaN(effectiveDeparture.getTime())) {
+            return res.status(400).json({ message: "Invalid departureDate provided." });
+        }
+
+        const adminName = req.user?.name || req.user?.email || "Administrator";
+        const { vacateStudentRoomAtomic, assignStudentRoomAtomic } = require("../services/roomOccupancyService");
+        const vacateResult = await vacateStudentRoomAtomic({
+            studentId: student._id,
+            adminName,
+            reason: `Checked out: ${cleanReason}`
+        });
+
+        try {
+            student.hostelAdmissionStatus = "CHECKED_OUT";
+            student.isHostelResident = false;
+            student.departureDate = effectiveDeparture;
+            student.checkoutReason = cleanReason;
+            student.refreshTokenHash = null; // Revoke active refresh sessions immediately
+            student.tokenInvalidBefore = new Date(); // Revoke already-issued access JWTs immediately
+            await student.save();
+        } catch (saveErr) {
+            if (vacateResult?.vacated && vacateResult?.room) {
+                await assignStudentRoomAtomic({
+                    studentId: student._id,
+                    newRoom: vacateResult.room,
+                    adminName,
+                    reason: "Compensating rollback after failed check-out status save"
+                }).catch(() => {});
+            }
+            throw saveErr;
+        }
+
+        // Sync StudentRoster departure metadata without deleting historical roster record
+        const StudentRoster = require("../models/StudentRoster");
+        if (student.email || student.prn) {
+            await StudentRoster.updateOne(
+                { $or: [...(student.email ? [{ email: student.email.toLowerCase() }] : []), ...(student.prn ? [{ prn: student.prn.toUpperCase() }] : [])] },
+                {
+                    $set: { departureDate: effectiveDeparture, isHostelResident: false },
+                    $push: {
+                        auditTrail: {
+                            action: "STUDENT_CHECKED_OUT",
+                            performedBy: { id: req.user.id, name: adminName, role: req.user.role },
+                            details: { reason: cleanReason, vacatedRoom: vacateResult.room || null, departureDate: effectiveDeparture },
+                            timestamp: new Date()
+                        }
+                    }
+                }
+            ).catch(() => {});
+        }
+
+        try {
+            const { disconnectUserSockets } = require("../socket");
+            disconnectUserSockets(student._id);
+        } catch (_) {}
+
+        await ResidentAuditLog.create({
+            action: "STUDENT_CHECKED_OUT",
+            performedBy: req.user.id,
+            adminName,
+            adminRole: req.user.role,
+            adminEmail: req.user.email || "",
+            targetStudent: student._id,
+            studentName: student.fullName || student.name || "",
+            studentPRN: student.prn || "",
+            details: {
+                reason: cleanReason,
+                departureDate: effectiveDeparture,
+                vacatedRoom: vacateResult.room || null,
+                openComplaintsAtCheckout: openComplaints.length
+            },
+            ipAddress: req.ip || ""
+        });
+
+        res.json({
+            success: true,
+            message: `Checked out ${student.fullName || student.name}${vacateResult.vacated ? ` and vacated Room ${vacateResult.room}` : ""}.`,
+            vacatedRoom: vacateResult.room || null,
+            openComplaintsWarning: openComplaints.length,
+            resident: {
+                id: student._id,
+                hostelAdmissionStatus: student.hostelAdmissionStatus,
+                isHostelResident: student.isHostelResident,
+                departureDate: student.departureDate,
+                doorNumber: student.doorNumber
+            }
+        });
+    } catch (err) {
+        logger.error("checkoutResident error:", err);
+        res.status(500).json({ message: "Failed to check out resident", error: err.message });
+    }
+};
+
+// =============================================================================
+// POST /api/residents/term-turnover/preview & /apply
+// Bulk academic term renewal, year progression, and check-out with mandatory preview.
+// =============================================================================
+exports.previewBulkTermTurnover = async (req, res) => {
+    try {
+        const { residentIds = [], action = "RENEW", academicTerm = "", nextYear = "" } = req.body;
+        if (!Array.isArray(residentIds) || residentIds.length === 0) {
+            return res.status(400).json({ message: "Select at least one resident for term turnover preview." });
+        }
+        const validActions = ["RENEW", "CHECK_OUT", "MARK_EXPIRED"];
+        if (!validActions.includes(action)) {
+            return res.status(400).json({ message: `Invalid action. Allowed: ${validActions.join(", ")}` });
+        }
+
+        const students = await Student.find({ _id: { $in: residentIds }, role: "STUDENT" })
+            .select("name fullName prn email year doorNumber hostelAdmissionStatus academicTerm")
+            .lean();
+
+        const openComplaints = await Complaint.find({
+            studentId: { $in: students.map(s => s._id) },
+            status: { $in: ["Pending", "In Progress", "Reopened"] },
+            lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
+        }).select("studentId").lean();
+
+        const openByStudent = {};
+        for (const c of openComplaints) {
+            const k = String(c.studentId);
+            openByStudent[k] = (openByStudent[k] || 0) + 1;
+        }
+
+        const previewRows = students.map(s => ({
+            id: s._id,
+            name: s.fullName || s.name,
+            prn: s.prn,
+            currentYear: s.year || null,
+            nextYear: action === "RENEW" && nextYear ? nextYear : s.year,
+            currentTerm: s.academicTerm || "",
+            nextTerm: academicTerm || s.academicTerm || "",
+            currentRoom: s.doorNumber || null,
+            willVacateRoom: action === "CHECK_OUT" && Boolean(s.doorNumber),
+            currentStatus: s.hostelAdmissionStatus,
+            nextStatus: action === "RENEW" ? "ACTIVE" : (action === "CHECK_OUT" ? "CHECKED_OUT" : "EXPIRED"),
+            openComplaintsCount: openByStudent[String(s._id)] || 0
+        }));
+
+        res.json({
+            success: true,
+            action,
+            totalSelected: previewRows.length,
+            roomsToVacateCount: previewRows.filter(r => r.willVacateRoom).length,
+            withOpenComplaintsCount: previewRows.filter(r => r.openComplaintsCount > 0).length,
+            previewRows
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to preview bulk term turnover", error: err.message });
+    }
+};
+
+exports.applyBulkTermTurnover = async (req, res) => {
+    try {
+        const { residentIds = [], action = "RENEW", academicTerm = "", nextYear = "", reason = "", confirmApply = false } = req.body;
+        if (confirmApply !== true) {
+            return res.status(400).json({ message: "Explicit administrator confirmation (confirmApply: true) is required.", requiresConfirmation: true });
+        }
+        if (!Array.isArray(residentIds) || residentIds.length === 0) {
+            return res.status(400).json({ message: "residentIds array is required." });
+        }
+
+        const adminName = req.user?.name || req.user?.email || "Administrator";
+        const { vacateStudentRoomAtomic } = require("../services/roomOccupancyService");
+        const { disconnectUserSockets } = require("../socket");
+        const now = new Date();
+        let updatedCount = 0;
+
+        for (const rid of residentIds) {
+            const student = await Student.findOne({ _id: rid, role: "STUDENT" });
+            if (!student) continue;
+
+            if (action === "RENEW") {
+                if (academicTerm) student.academicTerm = academicTerm.trim();
+                if (nextYear && ["FY", "SY", "TY"].includes(nextYear)) student.year = nextYear;
+                student.hostelAdmissionStatus = "ACTIVE";
+                student.isHostelResident = true;
+                await student.save();
+                updatedCount++;
+            } else if (action === "CHECK_OUT") {
+                await vacateStudentRoomAtomic({
+                    studentId: student._id,
+                    adminName,
+                    reason: reason || `Bulk term check-out (${academicTerm || "Term end"})`
+                });
+                student.hostelAdmissionStatus = "CHECKED_OUT";
+                student.isHostelResident = false;
+                student.departureDate = now;
+                student.checkoutReason = reason || "Bulk term check-out";
+                student.refreshTokenHash = null;
+                await student.save();
+                try { disconnectUserSockets(student._id); } catch (_) {}
+                updatedCount++;
+            } else if (action === "MARK_EXPIRED") {
+                student.hostelAdmissionStatus = "EXPIRED";
+                student.refreshTokenHash = null;
+                await student.save();
+                try { disconnectUserSockets(student._id); } catch (_) {}
+                updatedCount++;
+            }
+        }
+
+        await ResidentAuditLog.create({
+            action: "BULK_TERM_TURNOVER",
+            performedBy: req.user.id,
+            adminName,
+            adminRole: req.user.role,
+            adminEmail: req.user.email || "",
+            details: { action, academicTerm, nextYear, reason, updatedCount, residentIds },
+            ipAddress: req.ip || ""
+        });
+
+        res.json({
+            success: true,
+            action,
+            updatedCount,
+            message: `Bulk term turnover (${action}) applied to ${updatedCount} resident(s).`
+        });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to apply bulk term turnover", error: err.message });
+    }
+};
+
+// =============================================================================
+// POST /api/residents/:id/checkout-reverse
+// Authorized correction/reversal of a resident check-out with reason & audit log.
+// =============================================================================
+exports.reverseCheckoutResident = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { reason, restoreRoom = null } = req.body;
+        if (!reason || !String(reason).trim()) {
+            return res.status(400).json({ message: "A mandatory reason is required to reverse a check-out." });
+        }
+        const cleanReason = String(reason).trim();
+
+        const student = await Student.findOne({ _id: id, role: "STUDENT" });
+        if (!student) return res.status(404).json({ message: "Resident not found." });
+        if (student.hostelAdmissionStatus !== "CHECKED_OUT") {
+            return res.status(400).json({ message: "Resident is not in CHECKED_OUT status.", code: "NOT_CHECKED_OUT" });
+        }
+
+        const adminName = req.user?.name || req.user?.email || "Administrator";
+        let allocatedRoom = null;
+        if (restoreRoom) {
+            const { assignStudentRoomAtomic } = require("../services/roomOccupancyService");
+            const allocRes = await assignStudentRoomAtomic({
+                studentId: student._id,
+                newRoom: String(restoreRoom).trim().toUpperCase(),
+                adminName,
+                reason: `Check-out reversed: ${cleanReason}`
+            });
+            allocatedRoom = allocRes?.newRoom || String(restoreRoom).trim().toUpperCase();
+        }
+
+        student.hostelAdmissionStatus = "ACTIVE";
+        student.isHostelResident = true;
+        student.departureDate = null;
+        student.checkoutReason = "";
+        await student.save();
+
+        const StudentRoster = require("../models/StudentRoster");
+        if (student.email || student.prn) {
+            await StudentRoster.updateOne(
+                { $or: [...(student.email ? [{ email: student.email.toLowerCase() }] : []), ...(student.prn ? [{ prn: student.prn.toUpperCase() }] : [])] },
+                {
+                    $set: { departureDate: null, isHostelResident: true },
+                    $push: {
+                        auditTrail: {
+                            action: "STUDENT_CHECKOUT_REVERSED",
+                            performedBy: { id: req.user.id, name: adminName, role: req.user.role },
+                            details: { reason: cleanReason, allocatedRoom },
+                            timestamp: new Date()
+                        }
+                    }
+                }
+            ).catch(() => {});
+        }
+
+        await ResidentAuditLog.create({
+            action: "STUDENT_CHECKOUT_REVERSED",
+            performedBy: req.user.id,
+            adminName,
+            adminRole: req.user.role,
+            adminEmail: req.user.email || "",
+            targetStudent: student._id,
+            studentName: student.fullName || student.name || "",
+            studentPRN: student.prn || "",
+            details: { reason: cleanReason, allocatedRoom },
+            ipAddress: req.ip || ""
+        });
+
+        res.json({
+            success: true,
+            message: `Check-out reversed for ${student.fullName || student.name}.`,
+            allocatedRoom,
+            resident: {
+                id: student._id,
+                hostelAdmissionStatus: student.hostelAdmissionStatus,
+                isHostelResident: student.isHostelResident,
+                doorNumber: student.doorNumber
+            }
+        });
+    } catch (err) {
+        res.status(err.statusCode || 400).json({ message: err.message });
+    }
+};

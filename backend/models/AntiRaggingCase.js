@@ -87,6 +87,13 @@ const AntiRaggingCaseSchema = new mongoose.Schema({
         url: { type: String, required: true },
         type: { type: String, enum: ["image", "video", "document"], default: "image" }
     }],
+    sourceComplaintId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Complaint",
+        default: null,
+        unique: true,
+        sparse: true
+    },
     resolvedAt: {
         type: Date,
         default: null

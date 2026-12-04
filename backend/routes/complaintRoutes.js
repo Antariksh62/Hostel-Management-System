@@ -21,6 +21,7 @@ const {
 
 const {
     authMiddleware,
+    requirePermission,
     wardenMiddleware,
     wardenOrSupervisorMiddleware,
     wardenOrStaffMiddleware,
@@ -31,7 +32,7 @@ const { upload, validateFileMagicBytes } = require("../middleware/upload");
 const { validate, schemas } = require("../middleware/validate");
 
 // ─── Analytics (warden only) — must come before /:id routes ──────────────────
-router.get("/analytics", authMiddleware, wardenMiddleware, getAnalytics);
+router.get("/analytics", authMiddleware, wardenMiddleware, requirePermission("reports:view"), getAnalytics);
 
 // ─── Duplicate Check & Wi-Fi Specialist Queue ────────────────────────────────
 router.get("/check-duplicate", authMiddleware, checkDuplicate);
@@ -85,7 +86,7 @@ router.post("/:id/reassign", authMiddleware, wardenOrSupervisorMiddleware, reass
 router.post("/:id/change-department", authMiddleware, wardenOrSupervisorMiddleware, require("../controllers/complaintController").changeDepartment);
 router.post("/:id/admin-note", authMiddleware, wardenOrSupervisorMiddleware, require("../controllers/complaintController").addAdminNote);
 router.post("/:id/administrative-close", authMiddleware, wardenOrSupervisorMiddleware, require("../controllers/complaintController").administrativeCloseComplaint);
-router.post("/trigger-escalations", authMiddleware, wardenOrSupervisorMiddleware, async (req, res) => {
+router.post("/trigger-escalations", authMiddleware, wardenOrSupervisorMiddleware, requirePermission("escalations:trigger"), async (req, res) => {
     try {
         const { evaluateEscalations } = require("../services/escalationService");
         const result = await evaluateEscalations();

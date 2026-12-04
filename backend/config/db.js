@@ -10,7 +10,7 @@ const connectDB = async () => {
             socketTimeoutMS: 45000,
             family: 4
         });
-        console.log("✅ MongoDB Connected: " + uri);
+        console.log(`✅ MongoDB Connected (host=${mongoose.connection.host || "localhost"}, db=${mongoose.connection.name || "hostelDB"})`);
     } catch (err) {
         console.error("❌ DB Connection Error:", err);
         process.exit(1);

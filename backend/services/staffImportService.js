@@ -1,4 +1,4 @@
-const xlsx = require("xlsx");
+const { parseSpreadsheetToObjects, buildXlsxBuffer } = require("../utils/spreadsheetParser");
 const crypto = require("crypto");
 const { User } = require("../models/User");
 const Department = require("../models/Department");
@@ -63,9 +63,7 @@ function parseBooleanish(val, defaultVal) {
     return null;
 }
 
-function generateStaffTemplateBuffer(canonicalDepartments = []) {
-    const wb = xlsx.utils.book_new();
-
+async function generateStaffTemplateBuffer(canonicalDepartments = []) {
     const headers = TEMPLATE_COLUMNS.map(c => c.header);
     const sampleDeptCode = canonicalDepartments[0]?.code || "PLUMBING";
     const exampleRow = [
@@ -83,10 +81,6 @@ function generateStaffTemplateBuffer(canonicalDepartments = []) {
         ""
     ];
 
-    const wsData = xlsx.utils.aoa_to_sheet([headers, exampleRow]);
-    wsData["!cols"] = headers.map((h) => ({ wch: Math.max(h.length + 4, 20) }));
-    xlsx.utils.book_append_sheet(wb, wsData, "Staff_Import_Template");
-
     const instructionsRows = [
         ["Field", "Column Header", "Required", "Accepted Values / Notes"],
         ...TEMPLATE_COLUMNS.map(c => [c.key, c.header, c.required ? "Yes" : "No", c.description]),
@@ -94,11 +88,19 @@ function generateStaffTemplateBuffer(canonicalDepartments = []) {
         ["Available Operational Departments", "Code", "Status", ""],
         ...canonicalDepartments.map(d => [d.name, d.code, d.isActive !== false ? "Active" : "Inactive", ""])
     ];
-    const wsInfo = xlsx.utils.aoa_to_sheet(instructionsRows);
-    wsInfo["!cols"] = [{ wch: 28 }, { wch: 24 }, { wch: 12 }, { wch: 65 }];
-    xlsx.utils.book_append_sheet(wb, wsInfo, "Instructions");
 
-    return xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
+    return buildXlsxBuffer([
+        {
+            name: "Staff_Import_Template",
+            rows: [headers, exampleRow],
+            colWidths: headers.map((h) => Math.max(h.length + 4, 20))
+        },
+        {
+            name: "Instructions",
+            rows: instructionsRows,
+            colWidths: [28, 24, 12, 65]
+        }
+    ]);
 }
 
 async function validateAndNormalizeRows({ rawRows, mappings, defaultDepartmentId, canonicalDepartments, actor }) {
@@ -284,21 +286,12 @@ async function validateAndNormalizeRows({ rawRows, mappings, defaultDepartmentId
     };
 }
 
-async function previewStaffImport({ buffer, sheetName, customMappings, defaultDepartmentId, canonicalDepartments, actor }) {
-    const wb = xlsx.read(buffer, { type: "buffer" });
-    if (!wb.SheetNames || wb.SheetNames.length === 0) {
-        throw new Error("Uploaded workbook contains no worksheets.");
-    }
-
-    const targetSheet = sheetName && wb.SheetNames.includes(sheetName) ? sheetName : wb.SheetNames[0];
-    const ws = wb.Sheets[targetSheet];
-    const rawRows = xlsx.utils.sheet_to_json(ws, { defval: "" });
-
-    if (!rawRows || rawRows.length === 0) {
-        throw new Error("The selected worksheet contains no data rows.");
-    }
-
-    const detectedHeaders = Object.keys(rawRows[0] || {});
+async function previewStaffImport({ buffer, originalname = "", sheetName, customMappings, defaultDepartmentId, canonicalDepartments, actor }) {
+    const { sheetName: targetSheet, sheetNames, headers: detectedHeaders, rows: rawRows } = await parseSpreadsheetToObjects(buffer, {
+        sheetName,
+        originalname,
+        maxRows: 1000
+    });
     const suggestedMappings = autoDetectMappings(detectedHeaders);
     const activeMappings = customMappings && typeof customMappings === "object"
         ? { ...suggestedMappings, ...customMappings }
@@ -323,7 +316,7 @@ async function previewStaffImport({ buffer, sheetName, customMappings, defaultDe
 
     return {
         sheetName: targetSheet,
-        sheetNames: wb.SheetNames,
+        sheetNames,
         detectedHeaders,
         suggestedMappings: activeMappings,
         missingColumns,

@@ -161,7 +161,26 @@ export default function AdminNotificationBell({ className }) {
     }
     setIsOpen(false);
 
-    // Contextual routing based on entityType and user role
+    // Contextual routing based on entityType, category, and user role
+    if (user?.role === "MAIN_ADMIN") {
+      if (notif.category === "ANTI_RAGGING") {
+        navigate("/main-admin-dashboard?tab=antiragging");
+      } else if (notif.category === "SECURITY" || notif.entityType === "incident") {
+        navigate("/main-admin-dashboard?tab=security");
+      } else if (notif.entityType === "announcement" || notif.category === "ANNOUNCEMENT") {
+        navigate("/main-admin-dashboard?tab=audit");
+      } else if (notif.entityType === "user") {
+        navigate("/main-admin-dashboard?tab=users");
+      } else if (notif.entityType === "admission" || notif.category === "ADMISSION") {
+        navigate("/headwarden-dashboard/admissions");
+      } else if (notif.entityType === "complaint" || notif.category === "COMPLAINT" || notif.category === "ESCALATION") {
+        navigate("/main-admin-dashboard?tab=monitoring");
+      } else {
+        navigate("/main-admin-dashboard");
+      }
+      return;
+    }
+
     if (notif.entityType === "admission" || notif.category === "ADMISSION") {
       if (user?.role === "HEADWARDEN") {
         navigate("/headwarden-dashboard/admissions");

@@ -2,14 +2,56 @@ import axios from 'axios';
 
 const api = axios.create({
     baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api',
-    withCredentials: false,
+    withCredentials: true,
 });
+
+const AUTH_SKIP_REFRESH_PATHS = [
+    '/auth/login',
+    '/auth/refresh',
+    '/auth/logout',
+    '/auth/register',
+    '/auth/student/send-otp',
+    '/auth/student/verify-otp',
+];
+
+let isRefreshing = false;
+let refreshSubscribers = [];
+
+function subscribeTokenRefresh(resolve, reject) {
+    refreshSubscribers.push({ resolve, reject });
+}
+
+function onRefreshSuccess(newToken) {
+    refreshSubscribers.forEach(({ resolve }) => resolve(newToken));
+    refreshSubscribers = [];
+}
+
+function onRefreshFailure(error) {
+    refreshSubscribers.forEach(({ reject }) => reject(error));
+    refreshSubscribers = [];
+}
+
+function clearSessionAndRedirect(notice = null) {
+    sessionStorage.removeItem('token');
+    sessionStorage.removeItem('user');
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    delete api.defaults.headers.Authorization;
+
+    if (notice) {
+        sessionStorage.setItem('revocation_notice', notice);
+    }
+
+    if (window.location.pathname !== '/' && window.location.pathname !== '/login' && window.location.pathname !== '/student-login') {
+        window.location.href = '/';
+    } else if (notice) {
+        window.location.href = '/';
+    }
+}
 
 // 🔥 REQUEST INTERCEPTOR - reads from sessionStorage (matches AuthContext)
 api.interceptors.request.use(
     (config) => {
-        // Use the default header set by AuthContext if available,
-        // otherwise fall back to reading directly from sessionStorage
         if (!config.headers.Authorization) {
             const token = sessionStorage.getItem('token');
             if (token) {
@@ -21,29 +63,67 @@ api.interceptors.request.use(
     (error) => Promise.reject(error)
 );
 
-// 🔥 RESPONSE INTERCEPTOR (handle auth errors globally)
+// 🔥 RESPONSE INTERCEPTOR (single-flight refresh + revocation handling)
 api.interceptors.response.use(
     (response) => response,
-    (error) => {
-        if (error.response) {
-            const isUnauthorized = error.response.status === 401;
-            const isRevoked = error.response.status === 403 && error.response.data?.code === 'ELIGIBILITY_REVOKED';
+    async (error) => {
+        const originalRequest = error.config;
+        if (!error.response) {
+            return Promise.reject(error);
+        }
 
-            if (isUnauthorized || isRevoked) {
-                console.error(isRevoked ? "Eligibility Revoked - logging out" : "Unauthorized - logging out");
+        const status = error.response.status;
+        const code = error.response.data?.code;
+        const isRevoked =
+            (status === 403 && (code === 'ELIGIBILITY_REVOKED' || code === 'ACCOUNT_DEACTIVATED')) ||
+            (status === 401 && code === 'SESSION_REVOKED');
 
-                // clear sessionStorage and localStorage (must match AuthContext)
-                sessionStorage.removeItem("token");
-                sessionStorage.removeItem("user");
-                localStorage.removeItem("token");
-                localStorage.removeItem("user");
+        if (isRevoked) {
+            clearSessionAndRedirect(error.response.data?.message || 'Your session has been revoked.');
+            return Promise.reject(error);
+        }
 
-                if (isRevoked) {
-                    sessionStorage.setItem("revocation_notice", error.response.data?.message || "Your hostel admission eligibility has been revoked.");
-                }
+        const requestUrl = String(originalRequest?.url || '');
+        const shouldSkipRefresh = AUTH_SKIP_REFRESH_PATHS.some((p) => requestUrl.includes(p));
 
-                window.location.href = "/";
+        if (status === 401 && originalRequest && !originalRequest._retry && !shouldSkipRefresh) {
+            originalRequest._retry = true;
+
+            if (isRefreshing) {
+                return new Promise((resolve, reject) => {
+                    subscribeTokenRefresh(
+                        (newToken) => {
+                            originalRequest.headers.Authorization = `Bearer ${newToken}`;
+                            resolve(api(originalRequest));
+                        },
+                        (refreshErr) => reject(refreshErr)
+                    );
+                });
             }
+
+            isRefreshing = true;
+            try {
+                const refreshRes = await api.post('/auth/refresh');
+                const newToken = refreshRes.data?.token;
+                if (!newToken) {
+                    throw new Error('Refresh did not return a token');
+                }
+                sessionStorage.setItem('token', newToken);
+                api.defaults.headers.Authorization = `Bearer ${newToken}`;
+                onRefreshSuccess(newToken);
+                originalRequest.headers.Authorization = `Bearer ${newToken}`;
+                return api(originalRequest);
+            } catch (refreshErr) {
+                onRefreshFailure(refreshErr);
+                clearSessionAndRedirect();
+                return Promise.reject(refreshErr);
+            } finally {
+                isRefreshing = false;
+            }
+        }
+
+        if (status === 401 && !shouldSkipRefresh) {
+            clearSessionAndRedirect();
         }
 
         return Promise.reject(error);

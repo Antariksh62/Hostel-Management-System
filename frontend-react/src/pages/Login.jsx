@@ -351,7 +351,7 @@ export default function Login() {
                       role === "student"
                         ? `you${STUDENT_EMAIL_DOMAIN}`
                         : role === "admin"
-                        ? "mainadmin@pict.edu"
+                        ? "admin@pict.edu"
                         : role === "incharge"
                         ? "incharge@pict.edu"
                         : role === "warden"
@@ -503,35 +503,35 @@ export default function Login() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => quickFill("admin", "mainadmin@pict.edu", "Admin@123")}
+                onClick={() => quickFill("admin", "admin@pict.edu", "Admin@123")}
                 className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
               >
-                Admin (mainadmin@pict.edu)
+                Admin (admin@pict.edu / Admin@123)
               </button>
               <button
                 type="button"
-                onClick={() => quickFill("incharge", "incharge@pict.edu", "Incharge@123")}
+                onClick={() => quickFill("incharge", "incharge@pict.edu", "Admin@123")}
                 className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
               >
-                Incharge (incharge@pict.edu)
+                Incharge (incharge@pict.edu / Admin@123)
               </button>
               <button
                 type="button"
                 onClick={() => quickFill("warden", "warden@pict.edu", "Admin@123")}
                 className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
               >
-                Warden (warden@pict.edu)
+                Warden (warden@pict.edu / Admin@123)
               </button>
               <button
                 type="button"
                 onClick={() => quickFill("staff", "staff@pict.edu", "Admin@123")}
                 className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
               >
-                Staff (staff@pict.edu)
+                Staff (staff@pict.edu / Admin@123)
               </button>
             </div>
             <p className="text-[11px] text-muted-foreground mt-2">
-              Default Password: <code className="bg-muted px-1 py-0.5 rounded">Admin@123</code> (or <code className="bg-muted px-1 py-0.5 rounded">Incharge@123</code> for Incharge)
+              Default Password (Admin / Incharge / Warden / Staff): <code className="bg-muted px-1 py-0.5 rounded">Admin@123</code> · Student: Passwordless OTP via <code className="bg-muted px-1 py-0.5 rounded">@ms.pict.edu</code>
             </p>
           </div>
         </div>

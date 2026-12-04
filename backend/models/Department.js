@@ -134,6 +134,25 @@ const DepartmentSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
+    lifecycleStatus: {
+        type: String,
+        enum: ["DRAFT", "ACTIVE", "RETIRED"],
+        default: "ACTIVE",
+        index: true
+    },
+    retiredAt: {
+        type: Date,
+        default: null
+    },
+    retirementReason: {
+        type: String,
+        default: ""
+    },
+    retiredBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null
+    },
     isSystem: {
         type: Boolean,
         default: false // Set to true for initial 7 core departments

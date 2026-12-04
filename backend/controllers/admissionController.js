@@ -1,4 +1,3 @@
-const xlsx = require("xlsx");
 const StudentRoster = require("../models/StudentRoster");
 const AdmissionImportBatch = require("../models/AdmissionImportBatch");
 const admissionService = require("../services/admissionService");
@@ -10,9 +9,9 @@ const logger = require("../utils/logger");
 exports.getWorksheets = async (req, res) => {
     try {
         if (!req.file || !req.file.buffer) {
-            return res.status(400).json({ message: "Please upload an Excel workbook (.xlsx, .xls) or CSV file" });
+            return res.status(400).json({ message: "Please upload an Excel workbook (.xlsx) or CSV (.csv) file" });
         }
-        const sheets = admissionService.getWorksheetNames(req.file.buffer);
+        const sheets = await admissionService.getWorksheetNames(req.file.buffer, req.file.originalname);
         res.json({ sheets });
     } catch (err) {
         logger.error("getWorksheets error:", err);
@@ -27,7 +26,7 @@ exports.getWorksheets = async (req, res) => {
 exports.previewImport = async (req, res) => {
     try {
         if (!req.file || !req.file.buffer) {
-            return res.status(400).json({ message: "Please upload an Excel workbook (.xlsx, .xls) or CSV file" });
+            return res.status(400).json({ message: "Please upload an Excel workbook (.xlsx) or CSV (.csv) file" });
         }
 
         const sheetName = req.body.sheetName || null;
@@ -45,6 +44,7 @@ exports.previewImport = async (req, res) => {
 
         const preview = await admissionService.generateImportPreview({
             buffer: req.file.buffer,
+            originalname: req.file.originalname,
             sheetName,
             customMappings,
             mode
@@ -518,9 +518,9 @@ exports.exportRoster = async (req, res) => {
 /**
  * Download official import template
  */
-exports.downloadTemplate = (req, res) => {
+exports.downloadTemplate = async (req, res) => {
     try {
-        const buffer = admissionService.generateTemplateWorkbook();
+        const buffer = await admissionService.generateTemplateWorkbook();
         res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         res.setHeader("Content-Disposition", 'attachment; filename="Hostel_Student_Roster_Template.xlsx"');
         res.send(buffer);

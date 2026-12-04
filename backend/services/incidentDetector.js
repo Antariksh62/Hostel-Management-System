@@ -36,11 +36,17 @@ async function processComplaintForIncidents(complaint, ioEmitter = null) {
         const doorNumber = complaint.doorNumber;
         if (!doorNumber || doorNumber === "N/A") return null;
 
+        const { getSettings } = require("./settingsService");
+        const settings = await getSettings();
+        const windowMinutes = settings?.outageWindowMinutes ?? INCIDENT_CONFIG.WINDOW_MINUTES;
+        const distinctRoomsThreshold = settings?.outageDistinctRoomsThreshold ?? INCIDENT_CONFIG.DISTINCT_ROOMS_THRESHOLD;
+        const autoMergeUnlinked = settings?.outageAutoMergeUnlinked ?? INCIDENT_CONFIG.AUTO_MERGE_UNLINKED_TO_ACTIVE;
+
         // 1. Check for an ongoing CONFIRMED or IN_PROGRESS incident
-        // If AUTO_MERGE_UNLINKED_TO_ACTIVE is true, all subsequent incoming reports attach.
+        // If autoMergeUnlinked is true, all subsequent incoming reports attach.
         // If false (default), only reports from rooms ALREADY part of the active incident attach,
         // allowing separate episodes from other rooms to form distinct incidents.
-        if (INCIDENT_CONFIG.AUTO_MERGE_UNLINKED_TO_ACTIVE) {
+        if (autoMergeUnlinked) {
             const activeIncident = await Incident.findOne({
                 serviceType,
                 status: { $in: ["CONFIRMED", "IN_PROGRESS", "RESTORATION_REPORTED"] }
@@ -91,7 +97,7 @@ async function processComplaintForIncidents(complaint, ioEmitter = null) {
         }
 
         // 2. Check for an already PROPOSED incident within the rolling window
-        const windowStart = new Date(Date.now() - INCIDENT_CONFIG.WINDOW_MINUTES * 60 * 1000);
+        const windowStart = new Date(Date.now() - windowMinutes * 60 * 1000);
 
         const proposedIncident = await Incident.findOne({
             serviceType,
@@ -137,7 +143,7 @@ async function processComplaintForIncidents(complaint, ioEmitter = null) {
         const distinctRooms = new Set(recentComplaints.map(c => c.doorNumber).filter(r => r && r !== "N/A"));
 
         // If distinct affected rooms threshold is met, propose an incident for Warden review
-        if (distinctRooms.size >= INCIDENT_CONFIG.DISTINCT_ROOMS_THRESHOLD) {
+        if (distinctRooms.size >= distinctRoomsThreshold) {
             let saved = false;
             let newIncident = null;
             let attempts = 0;
@@ -156,7 +162,7 @@ async function processComplaintForIncidents(complaint, ioEmitter = null) {
                     serviceType,
                     serviceCategory: eligibleCategories[0],
                     title: `Suspected ${serviceLabel} across ${distinctRooms.size} rooms`,
-                    description: `Automated detection triggered: ${recentComplaints.length} reports across ${distinctRooms.size} distinct rooms within ${INCIDENT_CONFIG.WINDOW_MINUTES} minutes.`,
+                    description: `Automated detection triggered: ${recentComplaints.length} reports across ${distinctRooms.size} distinct rooms within ${windowMinutes} minutes.`,
                     status: "PROPOSED",
                     affectedRooms: affectedRoomsList,
                     linkedComplaints: recentComplaints.map(c => c._id),

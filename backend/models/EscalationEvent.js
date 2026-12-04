@@ -31,7 +31,7 @@ const EscalationEventSchema = new mongoose.Schema({
     },
     notifiedRoles: [{
         type: String,
-        enum: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"]
+        enum: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN", "ANTI_RAGGING"]
     }],
     notifiedUsers: [{
         type: mongoose.Schema.Types.ObjectId,

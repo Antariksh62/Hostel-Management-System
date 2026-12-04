@@ -120,7 +120,7 @@ router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimite
 });
 
 // ================= GET ALL ROOMS =================
-router.get("/", authMiddleware, async (req, res) => {
+router.get("/", authMiddleware, wardenOrStaffMiddleware, async (req, res) => {
     try {
         const rooms = await Room.find();
         res.json(rooms);

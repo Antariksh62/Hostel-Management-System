@@ -349,7 +349,8 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
         {
             roomNumber: cleanRoom,
             occupants: { $ne: student._id },
-            occupantCount: { $lt: MAX_STUDENTS_PER_ROOM }
+            occupantCount: { $lt: MAX_STUDENTS_PER_ROOM },
+            $expr: { $lt: [{ $size: { $ifNull: ["$occupants", []] } }, MAX_STUDENTS_PER_ROOM] }
         },
         {
             $addToSet: { occupants: student._id },

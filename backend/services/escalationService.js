@@ -5,6 +5,7 @@ const ComplaintEvent = require("../models/ComplaintEvent");
 const AuditLog = require("../models/AuditLog");
 const Notification = require("../models/Notification");
 const { broadcastNotification, createNotification, notifyDepartmentStakeholders } = require("./notificationService");
+const { getISTDayRange } = require("../utils/istTime");
 const logger = require("../utils/logger");
 
 let isEvaluating = false;
@@ -25,6 +26,8 @@ async function evaluateEscalations() {
     const reminderResults = [];
 
     try {
+        const { getSettings } = require("./settingsService");
+        const settings = await getSettings();
         const openComplaints = await Complaint.find({
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
@@ -33,12 +36,12 @@ async function evaluateEscalations() {
         for (const comp of openComplaints) {
             const dept = comp.departmentId;
             const defaultPolicy = {
-                unresolvedThresholdHours: 48,
-                priorityThresholdsHours: { emergency: 2, high: 12, normal: 48, low: 72 },
-                ackDeadlineMinutes: 120,
+                unresolvedThresholdHours: settings?.overdueResolutionHours ?? 48,
+                priorityThresholdsHours: { emergency: 2, high: 12, normal: settings?.overdueResolutionHours ?? 48, low: 72 },
+                ackDeadlineMinutes: settings?.overdueAckMinutes ?? 120,
                 startDeadlineMinutes: 240,
-                resolveDeadlineMinutes: 2880,
-                reEscalationIntervalMinutes: 360
+                resolveDeadlineMinutes: (settings?.overdueResolutionHours ?? 48) * 60,
+                reEscalationIntervalMinutes: settings?.escalationReIntervalMinutes ?? 360
             };
             const policy = dept?.escalationPolicy || defaultPolicy;
 
@@ -60,11 +63,19 @@ async function evaluateEscalations() {
             } else if (priority === "low") {
                 thresholdHours = policy.priorityThresholdsHours?.low ?? 72;
             } else {
-                thresholdHours = policy.priorityThresholdsHours?.normal ?? policy.unresolvedThresholdHours ?? 48;
+                thresholdHours = policy.unresolvedThresholdHours ?? policy.priorityThresholdsHours?.normal ?? 48;
             }
 
-            // Priority & Department Based Unresolved Escalation Check
-            if (ageHours >= thresholdHours) {
+            // Authoritative Resolution SLA check: honor stored comp.slaDueAt if set; otherwise fall back to policy threshold
+            if (comp.slaDueAt) {
+                if (now >= new Date(comp.slaDueAt)) {
+                    shouldEscalate = true;
+                    triggerType = isEmergency ? "EMERGENCY_UNRESOLVED" : "UNRESOLVED_THRESHOLD";
+                    reason = isEmergency
+                        ? `Urgent emergency safety issue exceeded authoritative SLA deadline (${Math.round(ageHours)} hrs elapsed)`
+                        : `Complaint exceeded authoritative SLA deadline (${Math.round(ageHours)} hrs elapsed)`;
+                }
+            } else if (ageHours >= thresholdHours) {
                 shouldEscalate = true;
                 triggerType = isEmergency ? "EMERGENCY_UNRESOLVED" : "UNRESOLVED_THRESHOLD";
                 reason = isEmergency
@@ -79,26 +90,37 @@ async function evaluateEscalations() {
             if (comp.assignedTo && !comp.acceptedAt) {
                 const reminderDedupKey = `staff_remind_ack_${comp._id}_${comp.assignedTo._id || comp.assignedTo}`;
                 const alreadyReminded = await Notification.exists({ dedupKey: reminderDedupKey });
-                if (!alreadyReminded && policy.ackDeadlineMinutes && ageMinutes >= (policy.ackDeadlineMinutes * 0.5)) {
+                const effectiveAckMs = comp.ackDeadline
+                    ? (new Date(comp.ackDeadline).getTime() - assignedTime.getTime())
+                    : (policy.ackDeadlineMinutes ? policy.ackDeadlineMinutes * 60 * 1000 : 0);
+                const elapsedAckMs = now.getTime() - assignedTime.getTime();
+                if (!alreadyReminded && effectiveAckMs > 0 && elapsedAckMs >= (effectiveAckMs * 0.5)) {
+                    const minsLeft = Math.max(1, Math.round((effectiveAckMs - elapsedAckMs) / (1000 * 60)));
                     await createNotification({
                         recipient: comp.assignedTo._id || comp.assignedTo,
                         title: "⏰ Reminder: Awaiting Acknowledgment",
-                        message: `Complaint "${comp.title}" assigned to you is awaiting acknowledgment (${Math.max(1, Math.round(policy.ackDeadlineMinutes - ageMinutes))} mins until escalation).`,
+                        message: `Complaint "${comp.title}" assigned to you is awaiting acknowledgment (${minsLeft} mins until escalation).`,
                         category: "COMPLAINT",
                         priority: "MEDIUM",
                         entityType: "complaint",
                         entityId: String(comp._id),
                         dedupKey: reminderDedupKey
-                    }).catch(() => {});
+                    }).catch(err => logger.warn(`[EscalationEngine] Ack reminder notification error for ${comp._id}: ${err.message}`));
                     reminderResults.push(comp._id);
                 }
             }
 
-            // Check 1: Unacknowledged beyond deadline
-            if (!shouldEscalate && !comp.acceptedAt && policy.ackDeadlineMinutes && ageMinutes > policy.ackDeadlineMinutes) {
-                shouldEscalate = true;
-                triggerType = "UNACKNOWLEDGED_DEADLINE";
-                reason = `Job unacknowledged for ${Math.round(ageMinutes)} mins (Deadline: ${policy.ackDeadlineMinutes} mins)`;
+            // Check 1: Unacknowledged beyond authoritative ackDeadline (or policy fallback if unset)
+            if (!shouldEscalate && !comp.acceptedAt) {
+                if (comp.ackDeadline && now > new Date(comp.ackDeadline)) {
+                    shouldEscalate = true;
+                    triggerType = "UNACKNOWLEDGED_DEADLINE";
+                    reason = `Job unacknowledged beyond authoritative acknowledgement deadline (${Math.round(ageMinutes)} mins elapsed)`;
+                } else if (!comp.ackDeadline && policy.ackDeadlineMinutes && ageMinutes > policy.ackDeadlineMinutes) {
+                    shouldEscalate = true;
+                    triggerType = "UNACKNOWLEDGED_DEADLINE";
+                    reason = `Job unacknowledged for ${Math.round(ageMinutes)} mins (Deadline: ${policy.ackDeadlineMinutes} mins)`;
+                }
             }
             // Check 2: Unstarted beyond deadline
             else if (!shouldEscalate && comp.acceptedAt && !comp.workStartedAt && policy.startDeadlineMinutes) {
@@ -153,7 +175,10 @@ async function evaluateEscalations() {
                 comp.escalationLevel = newLevel;
                 comp.lastEscalatedAt = now;
 
-                const notifiedRoles = ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"];
+                const configuredRoles = settings?.approvedNotificationRecipients?.escalationRoles;
+                const notifiedRoles = Array.isArray(configuredRoles) && configuredRoles.length > 0
+                    ? configuredRoles
+                    : ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"];
                 const notifiedUsers = [];
                 const recipientNames = [];
 
@@ -161,9 +186,9 @@ async function evaluateEscalations() {
                     notifiedUsers.push(dept.supervisor);
                 }
 
-                // Scoped notifications: Do NOT send Anti-Ragging escalations to WARDEN or HEADWARDEN!
+                // Scoped notifications: Anti-Ragging escalations go ONLY to ANTI_RAGGING committee, never to WARDEN/HEADWARDEN/INCHARGE
                 const targetRoles = comp.isAntiRagging
-                    ? ["MAIN_ADMIN", "INCHARGE"]
+                    ? ["ANTI_RAGGING"]
                     : notifiedRoles;
 
                 if (!Array.isArray(comp.escalationHistory)) {
@@ -227,16 +252,30 @@ async function evaluateEscalations() {
                 const eventChannel = triggerType === "UNACKNOWLEDGED_DEADLINE" ? "onAckDelay"
                     : (triggerType === "UNSTARTED_DEADLINE" ? "onStartDelay" : "onEscalation");
 
-                await notifyDepartmentStakeholders({
-                    department: dept,
-                    eventType: eventChannel,
-                    complaint: comp,
-                    title: `🚨 Escalation Level ${newLevel}: ${comp.title}`,
-                    message: `[${dept ? dept.name : 'General'}] ${reason}. Assigned to: ${comp.assignedTo ? comp.assignedTo.name : 'Unassigned'}`,
-                    priority: "HIGH",
-                    extraUserIds: comp.assignedTo ? [comp.assignedTo._id || comp.assignedTo] : [],
-                    dedupKey: `escalation_${comp._id}_lvl${newLevel}`
-                }).catch(() => {});
+                if (comp.isAntiRagging) {
+                    await createNotification({
+                        recipientRole: "ANTI_RAGGING",
+                        title: `🚨 Confidential Anti-Ragging Escalation (Level ${newLevel})`,
+                        message: `A confidential Anti-Ragging case (#${String(comp._id).slice(-6).toUpperCase()}) requires immediate committee attention.`,
+                        category: "ANTI_RAGGING",
+                        priority: "URGENT",
+                        entityType: "complaint",
+                        entityId: String(comp._id),
+                        metadata: { isConfidential: true, escalationLevel: newLevel },
+                        dedupKey: `escalation_ar_${comp._id}_lvl${newLevel}`
+                    }).catch(() => {});
+                } else {
+                    await notifyDepartmentStakeholders({
+                        department: dept,
+                        eventType: eventChannel,
+                        complaint: comp,
+                        title: `🚨 Escalation Level ${newLevel}: ${comp.title}`,
+                        message: `[${dept ? dept.name : 'General'}] ${reason}. Assigned to: ${comp.assignedTo ? comp.assignedTo.name : 'Unassigned'}`,
+                        priority: "HIGH",
+                        extraUserIds: comp.assignedTo ? [comp.assignedTo._id || comp.assignedTo] : [],
+                        dedupKey: `escalation_${comp._id}_lvl${newLevel}`
+                    }).catch(() => {});
+                }
 
                 escalatedResults.push({
                     complaintId: comp._id,
@@ -267,20 +306,21 @@ async function evaluateEscalations() {
  * Daily Operational Summary Report Generator.
  * Aggregates complaint volume, resolution metrics, over-capacity rooms, and pending escalations.
  */
-async function generateDailyOperationalReport() {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+async function generateDailyOperationalReport(referenceDate = new Date()) {
+    const { dateKey, startUtc, endUtc } = getISTDayRange(referenceDate);
 
     const [openCount, resolvedTodayCount, pendingEscalations, overCapacityRooms] = await Promise.all([
         Complaint.countDocuments({ status: { $in: ["Pending", "In Progress", "Reopened"] } }),
-        Complaint.countDocuments({ status: "Resolved", resolvedAt: { $gte: today } }),
+        Complaint.countDocuments({ status: "Resolved", resolvedAt: { $gte: startUtc, $lte: endUtc } }),
         Complaint.countDocuments({ escalationLevel: { $gt: 0 }, status: { $ne: "Resolved" } }),
         require("../models/RoomOccupancy").countDocuments({ isOverCapacity: true })
     ]);
 
     const report = {
         generatedAt: new Date(),
-        date: today.toISOString().split("T")[0],
+        timezone: "Asia/Kolkata",
+        date: dateKey,
+        windowUtc: { start: startUtc, end: endUtc },
         metrics: {
             openComplaints: openCount,
             resolvedToday: resolvedTodayCount,
@@ -290,7 +330,7 @@ async function generateDailyOperationalReport() {
         status: "GENERATED"
     };
 
-    logger.info(`[DailyReport] Generated operational report: Open=${openCount}, ResolvedToday=${resolvedTodayCount}, Escalations=${pendingEscalations}, OverCapacityRooms=${overCapacityRooms}`);
+    logger.info(`[DailyReport] Generated IST (${dateKey}) operational report: Open=${openCount}, ResolvedToday=${resolvedTodayCount}, Escalations=${pendingEscalations}, OverCapacityRooms=${overCapacityRooms}`);
     return report;
 }
 

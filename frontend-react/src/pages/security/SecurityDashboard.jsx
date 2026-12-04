@@ -47,7 +47,7 @@ export default function SecurityDashboard() {
 
   const { data: incidents = [], isLoading } = useQuery({
     queryKey: ["security-incidents"],
-    queryFn: () => api.get("/security/incidents").then((r) => r.data || []),
+    queryFn: () => api.get("/security/incidents").then((r) => (Array.isArray(r.data) ? r.data : (r.data?.incidents || []))),
   });
 
   // Socket updates

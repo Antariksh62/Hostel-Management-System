@@ -92,7 +92,10 @@ exports.sendOTP = async (req, res) => {
         const existingUser = await User.findOne({ email });
         const isRegistered = !!existingUser;
 
-        const isPictEmail = email.endsWith("@ms.pict.edu");
+        const { getSettings } = require("../services/settingsService");
+        const settings = await getSettings();
+        const allowedDomains = (settings?.allowedStudentDomains?.length ? settings.allowedStudentDomains : ["ms.pict.edu"]).map(d => d.toLowerCase());
+        const isPictEmail = allowedDomains.some(d => email.endsWith("@" + d));
         const roster = await StudentRoster.findOne({ email });
 
         // Eligibility Gate across Institutional Affiliation and Hostel Residency:
@@ -140,11 +143,14 @@ exports.sendOTP = async (req, res) => {
             await roster.save();
         }
 
+        const resendCooldownS = settings?.otpResendCooldownSeconds ?? RESEND_COOLDOWN_S;
+        const otpExpiryMs = (settings?.otpExpiryMinutes ?? 10) * 60 * 1000;
+
         const existing = await OTP.findOne({ email });
         if (existing) {
             const secondsSinceSent = Math.floor((Date.now() - existing.lastSentAt.getTime()) / 1000);
-            if (secondsSinceSent < RESEND_COOLDOWN_S) {
-                const resendAfter = RESEND_COOLDOWN_S - secondsSinceSent;
+            if (secondsSinceSent < resendCooldownS) {
+                const resendAfter = resendCooldownS - secondsSinceSent;
                 return res.status(429).json({
                     message: `Please wait ${resendAfter} seconds before requesting a new OTP.`,
                     resendAfter
@@ -159,19 +165,14 @@ exports.sendOTP = async (req, res) => {
             { email },
             {
                 otp: hashedOTP,
-                expiresAt: new Date(Date.now() + OTP_EXPIRY_MS),
+                expiresAt: new Date(Date.now() + otpExpiryMs),
                 attempts: 0,
                 lastSentAt: new Date()
             },
             { upsert: true, new: true }
         );
 
-        const isDev = process.env.NODE_ENV !== "production";
-        if (isDev) {
-            logger.info(`[DEV] OTP generated for ${email}: ${rawOTP}`);
-        } else {
-            logger.info(`OTP successfully generated and dispatched for ${email}`);
-        }
+        logger.info(`OTP successfully generated and dispatched for ${email}`);
 
         let emailDelivered = false;
         let etherealPreview = null;
@@ -199,9 +200,8 @@ exports.sendOTP = async (req, res) => {
             isRegistered
         };
 
-        if (isDev) {
-            response.devOtp = rawOTP;
-            if (etherealPreview) response.etherealPreview = etherealPreview;
+        if (process.env.NODE_ENV === "development" && etherealPreview) {
+            response.etherealPreview = etherealPreview;
         }
 
         res.json(response);
@@ -231,7 +231,11 @@ exports.verifyOTP = async (req, res) => {
             return res.status(400).json({ message: "OTP has expired. Please request a new one." });
         }
 
-        if (record.attempts >= MAX_ATTEMPTS) {
+        const { getSettings } = require("../services/settingsService");
+        const settings = await getSettings();
+        const maxAttempts = settings?.otpMaxAttempts ?? MAX_ATTEMPTS;
+
+        if (record.attempts >= maxAttempts) {
             await OTP.deleteOne({ email });
             return res.status(429).json({ message: "Too many incorrect attempts. Please request a new OTP." });
         }
@@ -240,12 +244,12 @@ exports.verifyOTP = async (req, res) => {
 
         if (!isMatch) {
             const nextAttempts = (record.attempts || 0) + 1;
-            if (nextAttempts >= MAX_ATTEMPTS) {
+            if (nextAttempts >= maxAttempts) {
                 await OTP.deleteOne({ email });
                 return res.status(429).json({ message: "Too many incorrect attempts. Please request a new OTP." });
             }
             await OTP.findOneAndUpdate({ email }, { $inc: { attempts: 1 } });
-            const remaining = MAX_ATTEMPTS - nextAttempts;
+            const remaining = maxAttempts - nextAttempts;
             return res.status(400).json({ message: `Invalid OTP. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` });
         }
 
@@ -254,7 +258,8 @@ exports.verifyOTP = async (req, res) => {
         const prn = extractPRN(email);
         let user = await Student.findOne({ email });
 
-        const isPictEmail = email.endsWith("@ms.pict.edu");
+        const allowedDomains = (settings?.allowedStudentDomains?.length ? settings.allowedStudentDomains : ["ms.pict.edu"]).map(d => d.toLowerCase());
+        const isPictEmail = allowedDomains.some(d => email.endsWith("@" + d));
         const roster = await StudentRoster.findOne({ email });
 
         // Eligibility verification
@@ -548,5 +553,136 @@ exports.updateInfo = async (req, res) => {
     } catch (err) {
         logger.error("updateInfo error:", err);
         res.status(500).json({ message: "Server error", error: err.message });
+    }
+};
+
+// =============================================================================
+// MAIN ADMIN STEP-UP MFA / EMAIL OTP CHALLENGE
+// =============================================================================
+exports.requestAdminStepUpOTP = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id).select("email role name isActive").lean();
+        if (!user || !user.isActive || user.role !== "MAIN_ADMIN") {
+            return res.status(403).json({ message: "Step-up MFA is restricted to active Main Administrators." });
+        }
+
+        const { getSettings } = require("../services/settingsService");
+        const settings = await getSettings();
+        const resendCooldownS = settings?.otpResendCooldownSeconds ?? RESEND_COOLDOWN_S;
+        const otpExpiryMs = (settings?.otpExpiryMinutes ?? 10) * 60 * 1000;
+        const stepUpKey = `stepup:${user.email.toLowerCase().trim()}`;
+
+        const existing = await OTP.findOne({ email: stepUpKey });
+        if (existing) {
+            const secondsSinceSent = Math.floor((Date.now() - existing.lastSentAt.getTime()) / 1000);
+            if (secondsSinceSent < resendCooldownS) {
+                const resendAfter = resendCooldownS - secondsSinceSent;
+                return res.status(429).json({
+                    message: `Please wait ${resendAfter} seconds before requesting a new step-up OTP.`,
+                    resendAfter
+                });
+            }
+        }
+
+        const rawOTP = generateOTP();
+        const hashedOTP = await bcrypt.hash(rawOTP, OTP_BCRYPT_ROUNDS);
+
+        await OTP.findOneAndUpdate(
+            { email: stepUpKey },
+            {
+                otp: hashedOTP,
+                expiresAt: new Date(Date.now() + otpExpiryMs),
+                attempts: 0,
+                lastSentAt: new Date()
+            },
+            { upsert: true, returnDocument: "after" }
+        );
+
+        try {
+            const transport = await getTransporter();
+            if (transport) {
+                await transport.sendMail({
+                    from: `"PICT Hostel Security" <${process.env.EMAIL_USER || "hostel@pict.edu"}>`,
+                    to: user.email,
+                    subject: "Main Admin Step-Up Verification OTP",
+                    html: `<h2>Your Step-Up Verification OTP is: ${rawOTP}</h2><p>Valid for ${settings?.otpExpiryMinutes ?? 10} minutes.</p>`
+                });
+            }
+        } catch (mailErr) {
+            logger.warn("Step-up OTP email dispatch warning: " + mailErr.message);
+        }
+
+        const AuditLog = require("../models/AuditLog");
+        await AuditLog.create({
+            action: "ADMIN_STEPUP_OTP_REQUESTED",
+            performedBy: { id: req.user.id, name: user.name, role: user.role, email: user.email },
+            target: { id: req.user.id, model: "User", identifier: user.email }
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Step-up verification OTP dispatched to your registered administrator email." });
+    } catch (err) {
+        logger.error("requestAdminStepUpOTP error:", err);
+        res.status(500).json({ message: "Failed to request step-up OTP", error: err.message });
+    }
+};
+
+exports.verifyAdminStepUpOTP = async (req, res) => {
+    try {
+        const otp = String(req.body?.otp || "").trim();
+        if (!otp) {
+            return res.status(400).json({ message: "OTP is required." });
+        }
+
+        const user = await User.findById(req.user.id).select("email role name isActive");
+        if (!user || !user.isActive || user.role !== "MAIN_ADMIN") {
+            return res.status(403).json({ message: "Step-up MFA is restricted to active Main Administrators." });
+        }
+
+        const stepUpKey = `stepup:${user.email.toLowerCase().trim()}`;
+        const record = await OTP.findOne({ email: stepUpKey });
+        if (!record) {
+            return res.status(400).json({ message: "No active step-up OTP found. Please request a new one." });
+        }
+
+        if (Date.now() > record.expiresAt.getTime()) {
+            await OTP.deleteOne({ email: stepUpKey });
+            return res.status(400).json({ message: "Step-up OTP has expired. Please request a new one." });
+        }
+
+        const { getSettings } = require("../services/settingsService");
+        const settings = await getSettings();
+        const maxAttempts = settings?.otpMaxAttempts ?? MAX_ATTEMPTS;
+
+        if (record.attempts >= maxAttempts) {
+            await OTP.deleteOne({ email: stepUpKey });
+            return res.status(429).json({ message: "Too many incorrect step-up OTP attempts. Please request a new one." });
+        }
+
+        const isMatch = await bcrypt.compare(otp, record.otp);
+        if (!isMatch) {
+            const nextAttempts = (record.attempts || 0) + 1;
+            if (nextAttempts >= maxAttempts) {
+                await OTP.deleteOne({ email: stepUpKey });
+                return res.status(429).json({ message: "Too many incorrect step-up OTP attempts. Please request a new one." });
+            }
+            await OTP.findOneAndUpdate({ email: stepUpKey }, { $inc: { attempts: 1 } });
+            return res.status(400).json({ message: `Invalid step-up OTP. ${maxAttempts - nextAttempts} attempt(s) remaining.` });
+        }
+
+        await OTP.deleteOne({ email: stepUpKey });
+        user.stepUpVerifiedAt = new Date();
+        await user.save();
+
+        const AuditLog = require("../models/AuditLog");
+        await AuditLog.create({
+            action: "ADMIN_STEPUP_VERIFIED",
+            performedBy: { id: user._id, name: user.name, role: user.role, email: user.email },
+            target: { id: user._id, model: "User", identifier: user.email }
+        }).catch(() => {});
+
+        res.json({ success: true, stepUpVerifiedAt: user.stepUpVerifiedAt });
+    } catch (err) {
+        logger.error("verifyAdminStepUpOTP error:", err);
+        res.status(500).json({ message: "Failed to verify step-up OTP", error: err.message });
     }
 };

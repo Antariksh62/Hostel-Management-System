@@ -20,7 +20,7 @@ const authMiddleware = async (req, res, next) => {
 
         // Validate account active status if ID present
         if (decoded.id) {
-            const liveUser = await User.findById(decoded.id, "isActive role name departmentId authorizedDepartments isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions").lean();
+            const liveUser = await User.findById(decoded.id, "isActive role name departmentId authorizedDepartments isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions tokenInvalidBefore stepUpVerifiedAt").lean();
             if (liveUser) {
                 if (liveUser.isActive === false) {
                     return res.status(403).json({
@@ -28,6 +28,13 @@ const authMiddleware = async (req, res, next) => {
                         code: "ACCOUNT_DEACTIVATED"
                     });
                 }
+                if (liveUser.tokenInvalidBefore && decoded.iat && (decoded.iat * 1000) < new Date(liveUser.tokenInvalidBefore).getTime()) {
+                    return res.status(401).json({
+                        message: "Session has been revoked. Please sign in again.",
+                        code: "SESSION_REVOKED"
+                    });
+                }
+                req.user.stepUpVerifiedAt = liveUser.stepUpVerifiedAt || null;
                 if (liveUser.role) req.user.role = liveUser.role;
                 req.user.name = liveUser.name || req.user.name;
                 req.user.departmentId = liveUser.departmentId || null;
@@ -122,15 +129,13 @@ const antiRaggingAccessMiddleware = async (req, res, next) => {
         });
     }
 
-    const isMainAdmin = req.user.role === "MAIN_ADMIN";
-    // Anti-Ragging role: dedicated committee member accounts
+    // Strictly confidential: ONLY designated Anti-Ragging committee members or explicitly cleared users
+    // MAIN_ADMIN, INCHARGE, HEADWARDEN, WARDEN, SECURITY, STAFF, STUDENT do NOT have automatic investigator access.
     const isAntiRaggingRole = req.user.role === "ANTI_RAGGING";
-    // Explicitly granted via admin dashboard (must be manually set by Main Admin)
     const hasExplicitDashboardGrant = (req.user.dashboardPermissions || []).includes("ANTI_RAGGING");
-    // Explicitly granted individual permission (not from role matrix — from grantedPermissions only)
     const hasExplicitPermGrant = (Array.isArray(req.user.grantedPermissions) && req.user.grantedPermissions.includes("ANTIRAGGING:VIEW"));
 
-    if (isMainAdmin || isAntiRaggingRole || hasExplicitDashboardGrant || hasExplicitPermGrant) {
+    if (isAntiRaggingRole || hasExplicitDashboardGrant || hasExplicitPermGrant) {
         next();
     } else {
         res.status(403).json({
@@ -185,10 +190,10 @@ const wifiInchargeOrWardenMiddleware = (req, res, next) => {
 };
 
 const wifiInchargeOnlyMiddleware = (req, res, next) => {
-    if (req.user && req.user.role === "WIFI_INCHARGE") {
+    if (req.user && (req.user.role === "WIFI_INCHARGE" || req.user.role === "MAIN_ADMIN")) {
         next();
     } else {
-        res.status(403).json({ message: "Access denied: Authorized Wi-Fi In-Charge specialist only" });
+        res.status(403).json({ message: "Access denied: Authorized Wi-Fi In-Charge or Main Admin only" });
     }
 };
 
@@ -318,10 +323,27 @@ const requireHostelResident = (req, res, next) => {
     next();
 };
 
+const requireRecentStepUp = (maxAgeMinutes = 10) => {
+    return (req, res, next) => {
+        if (!req.user) {
+            return res.status(401).json({ message: "Authentication required" });
+        }
+        const verifiedAt = req.user.stepUpVerifiedAt ? new Date(req.user.stepUpVerifiedAt).getTime() : 0;
+        if (!verifiedAt || (Date.now() - verifiedAt) > maxAgeMinutes * 60 * 1000) {
+            return res.status(403).json({
+                message: "Recent second-factor (step-up MFA) verification is required for this sensitive administrative action.",
+                code: "STEPUP_MFA_REQUIRED"
+            });
+        }
+        next();
+    };
+};
+
 module.exports = {
     authMiddleware,
     requireHostelResident,
     requirePermission,
+    requireRecentStepUp,
     mainAdminOnlyMiddleware,
     managementOnlyMiddleware,
     staffManagementMiddleware,

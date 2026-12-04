@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const Complaint = require("../models/Complaint");
+const AntiRaggingCase = require("../models/AntiRaggingCase");
 const logger = require("../utils/logger");
 
 let isCleaning = false;
@@ -46,17 +47,25 @@ async function cleanupOrphanedMedia(maxAgeMinutes = 60) {
             }
 
             const relativeUrl = `/uploads/${filename}`;
-            const existsInDb = await Complaint.exists({
-                $or: [
-                    { "media.url": relativeUrl },
-                    { "feedback.media.url": relativeUrl },
-                    { image: relativeUrl },
-                    { beforePhotos: relativeUrl },
-                    { afterPhotos: relativeUrl }
-                ]
-            });
+            const [existsInComplaint, existsInAntiRagging] = await Promise.all([
+                Complaint.exists({
+                    $or: [
+                        { "media.url": relativeUrl },
+                        { "feedback.media.url": relativeUrl },
+                        { image: relativeUrl },
+                        { beforePhotos: relativeUrl },
+                        { afterPhotos: relativeUrl }
+                    ]
+                }),
+                AntiRaggingCase.exists({
+                    $or: [
+                        { "evidenceMedia.url": relativeUrl },
+                        { "investigationNotes.attachments": relativeUrl }
+                    ]
+                })
+            ]);
 
-            if (!existsInDb) {
+            if (!existsInComplaint && !existsInAntiRagging) {
                 try {
                     fs.unlinkSync(filePath);
                     deletedCount++;

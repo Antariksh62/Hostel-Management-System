@@ -3,7 +3,7 @@ const mongoose = require("mongoose");
 const ResidentAuditLogSchema = new mongoose.Schema({
     action: {
         type: String,
-        enum: ["REVEAL_CONTACT", "UPDATE_CONTACT", "UPDATE_ROOM", "CSV_EXPORT", "CSV_IMPORT"],
+        enum: ["REVEAL_CONTACT", "UPDATE_CONTACT", "UPDATE_ROOM", "CSV_EXPORT", "CSV_IMPORT", "STUDENT_CHECKED_OUT", "STUDENT_CHECKOUT_REVERSED", "BULK_TERM_TURNOVER"],
         required: true
     },
     performedBy: {
@@ -17,7 +17,7 @@ const ResidentAuditLogSchema = new mongoose.Schema({
     },
     adminRole: {
         type: String,
-        enum: ["WARDEN", "INCHARGE", "HEADWARDEN"],
+        enum: ["WARDEN", "INCHARGE", "HEADWARDEN", "MAIN_ADMIN"],
         required: true
     },
     adminEmail: {

@@ -34,21 +34,30 @@ const initSocket = (server) => {
 
         try {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
+            if (decoded.token_type && decoded.token_type !== "access") {
+                return next(new Error("Authentication error: Access token required"));
+            }
             const { User } = require("./models/User");
-            const liveUser = await User.findById(decoded.id, "isActive role name email").lean();
+            const liveUser = await User.findById(decoded.id, "isActive role name email isHostelResident hostelAdmissionStatus tokenInvalidBefore").lean();
             if (!liveUser || liveUser.isActive === false) {
                 return next(new Error("Authentication error: Account deactivated or not found"));
             }
+            if (liveUser.tokenInvalidBefore && decoded.iat && (decoded.iat * 1000) < new Date(liveUser.tokenInvalidBefore).getTime()) {
+                return next(new Error("Authentication error: Session revoked"));
+            }
 
-            // For students, verify roster admission status if they are marked as a hostel resident
-            if (decoded.role === "STUDENT") {
+            // For students, verify roster admission status & check-out state
+            if (liveUser.role === "STUDENT") {
+                if (liveUser.hostelAdmissionStatus === "CHECKED_OUT" || liveUser.hostelAdmissionStatus === "REVOKED" || liveUser.hostelAdmissionStatus === "EXPIRED") {
+                    return next(new Error("Authentication error: Hostel residency ended or checked out"));
+                }
                 const StudentRoster = require("./models/StudentRoster");
                 let email = decoded.email?.toLowerCase();
                 if (!email && liveUser.email) email = liveUser.email.toLowerCase();
                 const isHostelResident = Boolean(liveUser.isHostelResident);
                 if (isHostelResident && email) {
                     const roster = await StudentRoster.findOne({ email }, "admissionStatus");
-                    if (roster && (roster.admissionStatus === "REVOKED" || roster.admissionStatus === "REJECTED")) {
+                    if (!roster || roster.admissionStatus === "REVOKED" || roster.admissionStatus === "REJECTED") {
                         return next(new Error("Authentication error: Eligibility revoked"));
                     }
                 }
@@ -87,7 +96,7 @@ const initSocket = (server) => {
         try {
             const { User } = require("./models/User");
             const Department = require("./models/Department");
-            const liveUser = await User.findById(id, "departmentId authorizedDepartments dashboardPermissions staffRole").lean();
+            const liveUser = await User.findById(id, "role departmentId authorizedDepartments dashboardPermissions grantedPermissions revokedPermissions").lean();
 
             if (liveUser) {
                 if (liveUser.departmentId) {
@@ -102,26 +111,19 @@ const initSocket = (server) => {
                     }
                 }
 
+                const isRevokedAR = Array.isArray(liveUser.revokedPermissions) && liveUser.revokedPermissions.includes("ANTIRAGGING:VIEW");
                 if (Array.isArray(liveUser.dashboardPermissions)) {
                     for (const perm of liveUser.dashboardPermissions) {
                         if (perm.toUpperCase() === "ANTI_RAGGING") {
-                            socket.join("clearance:ANTI_RAGGING");
+                            if (!isRevokedAR) socket.join("clearance:ANTI_RAGGING");
                         } else {
                             socket.join(`dept:${perm.toUpperCase()}`);
                         }
                     }
                 }
-                if (liveUser.role === "ANTI_RAGGING" || (Array.isArray(liveUser.grantedPermissions) && liveUser.grantedPermissions.includes("ANTIRAGGING:VIEW"))) {
+                if (!isRevokedAR && (liveUser.role === "ANTI_RAGGING" || (Array.isArray(liveUser.grantedPermissions) && liveUser.grantedPermissions.includes("ANTIRAGGING:VIEW")))) {
                     socket.join("clearance:ANTI_RAGGING");
                 }
-
-                // Fallback by staffRole
-                const sr = liveUser.staffRole || "";
-                if (sr.match(/plumb/i)) socket.join("dept:PLUMBING");
-                else if (sr.match(/elect/i)) socket.join("dept:ELECTRICAL");
-                else if (sr.match(/carpent|furn|work/i)) socket.join("dept:WORKSHOP");
-                else if (sr.match(/clean|house/i)) socket.join("dept:CLEANING");
-                else if (sr.match(/secur/i)) socket.join("dept:SECURITY");
             }
         } catch (err) {
             logger.error(`Error joining department rooms for user ${id}: ${err.message}`);

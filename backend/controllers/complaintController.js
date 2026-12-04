@@ -180,6 +180,36 @@ exports.createComplaint = async (req, res) => {
             else resolvedCategory = "Other";
         }
 
+        // Validate category activation and ownership against ComplaintCategory
+        if (resolvedCategory && resolvedCategory !== "Other") {
+            const ComplaintCategory = require("../models/ComplaintCategory");
+            const escapedCat = String(resolvedCategory).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const catCodeGuess = String(resolvedCategory).toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+            const catDoc = await ComplaintCategory.findOne({
+                $or: [
+                    { name: new RegExp(`^${escapedCat}$`, "i") },
+                    ...(catCodeGuess ? [{ code: catCodeGuess }] : [])
+                ]
+            }).lean();
+
+            if (catDoc) {
+                if (catDoc.isActive === false) {
+                    deleteComplaintFiles({ media });
+                    return res.status(400).json({
+                        message: `Selected category "${catDoc.name}" is currently inactive.`,
+                        code: "CATEGORY_INACTIVE"
+                    });
+                }
+                if (selectedDeptDoc && catDoc.departmentId && String(catDoc.departmentId) !== String(selectedDeptDoc._id)) {
+                    deleteComplaintFiles({ media });
+                    return res.status(400).json({
+                        message: `Category "${catDoc.name}" does not belong to the selected department "${selectedDeptDoc.name}".`,
+                        code: "CATEGORY_DEPARTMENT_MISMATCH"
+                    });
+                }
+            }
+        }
+
         // Extract client-supplied idempotency key (header takes precedence, then body)
         const idempotencyKey = (
             req.header("X-Idempotency-Key") ||
@@ -389,20 +419,18 @@ exports.createComplaint = async (req, res) => {
         const catLabel = notifCat ? notifCat.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : "";
 
         if (isAntiRagging) {
-            // Strictly notify only Main Admin, Incharge, and Anti-Ragging Committee specialists
-            ["MAIN_ADMIN", "INCHARGE"].forEach(r => {
-                createNotification({
-                    recipientRole: r,
-                    title: "Confidential Anti-Ragging Report",
-                    message: `A confidential Anti-Ragging report has been filed: "${newComplaint.title}"`,
-                    category: "SAFETY",
-                    priority: "URGENT",
-                    entityType: "complaint",
-                    entityId: newComplaint._id.toString(),
-                    metadata: { room: doorNumber, category: "Anti-Ragging", isConfidential: true },
-                    dedupKey: `antiragging_created_${newComplaint._id}_${r}`
-                }).catch(e => console.error("Notification error:", e.message));
-            });
+            // Strictly notify ONLY designated Anti-Ragging Committee without exposing title, room, or complainant identity
+            createNotification({
+                recipientRole: "ANTI_RAGGING",
+                title: "Confidential Anti-Ragging Report Filed",
+                message: `A new confidential Anti-Ragging report (#${newComplaint._id.toString().slice(-6).toUpperCase()}) requires committee review.`,
+                category: "ANTI_RAGGING",
+                priority: "URGENT",
+                entityType: "complaint",
+                entityId: newComplaint._id.toString(),
+                metadata: { isConfidential: true },
+                dedupKey: `antiragging_created_${newComplaint._id}_ANTI_RAGGING`
+            }).catch(e => console.error("Notification error:", e.message));
         } else if (isWifiNotif) {
             createNotification({
                 recipientRole: "WIFI_INCHARGE",
@@ -563,15 +591,17 @@ exports.getComplaintById = async (req, res) => {
 
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
-        // 🔒 Anti-ragging isolation
+        // 🔒 Anti-ragging isolation: MAIN_ADMIN does NOT get automatic investigator access without explicit clearance
         if (complaint.isAntiRagging || complaint.isConfidential || (complaint.category && complaint.category.match(/ragging/i))) {
-            const isAuthorizedAdmin = req.user?.role === "MAIN_ADMIN";
-            const isAntiRaggingSpecialist = (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
+            const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+            const isAntiRaggingSpecialist = !isRevokedAR && (
+                (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
                 (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-                req.user?.role === "ANTI_RAGGING";
+                req.user?.role === "ANTI_RAGGING"
+            );
             const isStudentOwner = String(complaint.studentId?._id || complaint.studentId) === String(req.user?.id);
 
-            if (!isAuthorizedAdmin && !isAntiRaggingSpecialist && !isStudentOwner) {
+            if (!isAntiRaggingSpecialist && !isStudentOwner) {
                 return res.status(403).json({
                     message: "Access denied: Strictly confidential Anti-Ragging clearance required. General operational visibility does not grant access.",
                     code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
@@ -593,18 +623,42 @@ exports.getComplaintById = async (req, res) => {
             }
         }
 
-        // 🔒 Staff isolation: Can view if assigned to them, belongs to their department, or is supervisor
+        // 🔒 Staff isolation: Can view ONLY if assigned to them or belongs to their department (or active acting supervisor delegation)
         if (req.user?.role === "STAFF") {
             const isAssigned = String(complaint.assignedTo?._id || complaint.assignedTo) === String(req.user.id);
             const deptIdStr = String(complaint.departmentId?._id || complaint.departmentId || "");
             const userDeptIdStr = String(req.user.departmentId || "");
-            const isDeptMember = deptIdStr && (deptIdStr === userDeptIdStr || (req.user.authorizedDepartments || []).map(String).includes(deptIdStr));
+            const { getActiveDelegationsForUser } = require("../services/delegationService");
+            const activeDelegations = await getActiveDelegationsForUser(req.user.id);
+            const delegatedDepts = activeDelegations
+                .filter(d => d.responsibility === "ACTING_SUPERVISOR" && d.departmentId)
+                .map(d => String(d.departmentId._id || d.departmentId));
+            const isDeptMember = deptIdStr && (deptIdStr === userDeptIdStr || (req.user.authorizedDepartments || []).map(String).includes(deptIdStr) || delegatedDepts.includes(deptIdStr));
 
-            if (!isAssigned && !isDeptMember && !req.user.isSupervisor) {
+            if (!isAssigned && !isDeptMember) {
                 return res.status(403).json({
                     message: "Access denied: You can only view complaints in your assigned department.",
                     code: "UNAUTHORIZED_DEPARTMENT_ACCESS"
                 });
+            }
+        }
+
+        // Warden floor/block scope check (when assignedFloors or assignedBlocks is configured on user)
+        if (req.user?.role === "WARDEN") {
+            const { User } = require("../models/User");
+            const wardenDoc = await User.findById(req.user.id).select("assignedFloors assignedBlocks").lean();
+            const floors = wardenDoc?.assignedFloors || [];
+            const blocks = wardenDoc?.assignedBlocks || [];
+            if (floors.length > 0 || blocks.length > 0) {
+                const door = String(complaint.doorNumber || "").trim().toUpperCase();
+                const inFloor = floors.some(f => door.startsWith(String(f).trim().toUpperCase()));
+                const inBlock = blocks.some(b => door.startsWith(String(b).trim().toUpperCase()));
+                if (!inFloor && !inBlock) {
+                    return res.status(403).json({
+                        message: "Access denied: Complaint is outside your assigned floor/block scope.",
+                        code: "UNAUTHORIZED_SCOPE_ACCESS"
+                    });
+                }
             }
         }
 
@@ -693,10 +747,12 @@ exports.getAllComplaints = async (req, res) => {
         const Department = require("../models/Department");
         const antiRaggingDept = await Department.findOne({ code: "ANTI_RAGGING" });
 
-        const isAntiRaggingAuthorized = req.user?.role === "MAIN_ADMIN" ||
+        const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+        const isAntiRaggingAuthorized = !isRevokedAR && (
             (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
             (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-            req.user?.role === "ANTI_RAGGING";
+            req.user?.role === "ANTI_RAGGING"
+        );
 
         if (!isAntiRaggingAuthorized) {
             filter.isAntiRagging = { $ne: true };
@@ -742,6 +798,18 @@ exports.getAllComplaints = async (req, res) => {
                 filter.category = { $ne: "Internet" };
             }
             filter.quickCategory = { $ne: "WIFI_NOT_WORKING" };
+
+            if (req.user?.role === "WARDEN") {
+                const { User } = require("../models/User");
+                const wardenDoc = await User.findById(req.user.id).select("assignedFloors assignedBlocks").lean();
+                const scopePrefixes = [...(wardenDoc?.assignedFloors || []), ...(wardenDoc?.assignedBlocks || [])]
+                    .map(s => String(s).trim())
+                    .filter(Boolean);
+                if (scopePrefixes.length > 0) {
+                    const escaped = scopePrefixes.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+                    filter.doorNumber = { $regex: `^(${escaped.join("|")})`, $options: "i" };
+                }
+            }
         }
 
         // Student search optimization using indexed student ID lookup
@@ -830,10 +898,12 @@ exports.getAnalytics = async (req, res) => {
             baseMatch.quickCategory = { $ne: "WIFI_NOT_WORKING" };
         }
 
-        const isAntiRaggingAuthorized = req.user?.role === "MAIN_ADMIN" ||
+        const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+        const isAntiRaggingAuthorized = !isRevokedAR && (
             (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
             (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-            req.user?.role === "ANTI_RAGGING";
+            req.user?.role === "ANTI_RAGGING"
+        );
         if (!isAntiRaggingAuthorized) {
             baseMatch.isAntiRagging = { $ne: true };
             baseMatch.isConfidential = { $ne: true };
@@ -1190,14 +1260,36 @@ exports.assignComplaint = async (req, res) => {
             });
         }
 
-        // Department isolation check: Staff must belong to the complaint's department
+        // Department isolation check: Staff (including supervisors) must belong to the complaint's department
         if (existingComplaint.departmentId && staffMember.departmentId) {
             const complaintDeptStr = String(existingComplaint.departmentId._id || existingComplaint.departmentId);
             const staffDeptStr = String(staffMember.departmentId._id || staffMember.departmentId);
             const authorizedDepts = (staffMember.authorizedDepartments || []).map(d => String(d._id || d));
 
-            if (complaintDeptStr !== staffDeptStr && !authorizedDepts.includes(complaintDeptStr) && !staffMember.isSupervisor) {
+            if (complaintDeptStr !== staffDeptStr && !authorizedDepts.includes(complaintDeptStr)) {
                 return res.status(400).json({ message: "Cannot assign complaint: Staff member does not belong to the complaint's department." });
+            }
+        }
+
+        // If actor is a department supervisor (or acting supervisor via active delegation), enforce actor's own/delegated department scope
+        if (req.user?.role === "STAFF") {
+            const { getActiveDelegationsForUser } = require("../services/delegationService");
+            const activeDelegations = await getActiveDelegationsForUser(req.user.id);
+            const actingDepts = activeDelegations
+                .filter(d => d.responsibility === "ACTING_SUPERVISOR" && d.departmentId)
+                .map(d => String(d.departmentId._id || d.departmentId));
+            if (req.user?.isSupervisor || actingDepts.length > 0) {
+                const complaintDeptStr = String(existingComplaint.departmentId?._id || existingComplaint.departmentId || "");
+                const actorAllowedDepts = [
+                    ...(req.user?.isSupervisor ? [String(req.user.departmentId || ""), ...(req.user.authorizedDepartments || []).map(String)] : []),
+                    ...actingDepts
+                ].filter(Boolean);
+                if (!complaintDeptStr || !actorAllowedDepts.includes(complaintDeptStr)) {
+                    return res.status(403).json({
+                        message: "Access denied: Department supervisors can only assign complaints within their own department.",
+                        code: "UNAUTHORIZED_DEPARTMENT_ACCESS"
+                    });
+                }
             }
         }
 
@@ -1567,11 +1659,30 @@ exports.administrativeCloseComplaint = async (req, res) => {
         }
 
         const allowedRoles = ["MAIN_ADMIN", "INCHARGE", "HEADWARDEN", "WARDEN"];
-        if (!allowedRoles.includes(req.user?.role) && !req.user?.isSupervisor) {
-            return res.status(403).json({
-                message: "Access denied: Authorized administrative clearance required for administrative closure.",
-                code: "ADMIN_CLOSURE_UNAUTHORIZED"
-            });
+        if (!allowedRoles.includes(req.user?.role)) {
+            const { getActiveDelegationsForUser } = require("../services/delegationService");
+            const activeDelegations = req.user?.role === "STAFF" ? await getActiveDelegationsForUser(req.user.id) : [];
+            const actingDepts = activeDelegations
+                .filter(d => d.responsibility === "ACTING_SUPERVISOR" && d.departmentId)
+                .map(d => String(d.departmentId._id || d.departmentId));
+            if (req.user?.role === "STAFF" && (req.user?.isSupervisor || actingDepts.length > 0)) {
+                const complaintDeptStr = String(complaint.departmentId?._id || complaint.departmentId || "");
+                const actorAllowedDepts = [
+                    ...(req.user?.isSupervisor ? [String(req.user.departmentId || ""), ...(req.user.authorizedDepartments || []).map(String)] : []),
+                    ...actingDepts
+                ].filter(Boolean);
+                if (!complaintDeptStr || !actorAllowedDepts.includes(complaintDeptStr)) {
+                    return res.status(403).json({
+                        message: "Access denied: Department supervisors can only close complaints within their own department.",
+                        code: "UNAUTHORIZED_DEPARTMENT_ACCESS"
+                    });
+                }
+            } else {
+                return res.status(403).json({
+                    message: "Access denied: Authorized administrative clearance required for administrative closure.",
+                    code: "ADMIN_CLOSURE_UNAUTHORIZED"
+                });
+            }
         }
 
         const now = new Date();
@@ -1830,10 +1941,12 @@ exports.getStudentContact = async (req, res) => {
         // 3. Water/Electricity/General complaints: Accessible by Wardens and Management
         const isSelf = userId === String(student._id || student.id);
         if (complaint.isAntiRagging || ["Anti-Ragging", "Anti Ragging", "Ragging"].includes(complaint.category)) {
-            const isAntiRaggingAuthorized = userRole === "MAIN_ADMIN" ||
+            const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
+            const isAntiRaggingAuthorized = !isRevokedAR && (
                 (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
                 (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-                userRole === "ANTI_RAGGING";
+                userRole === "ANTI_RAGGING"
+            );
             if (!isAntiRaggingAuthorized) {
                 return res.status(403).json({
                     message: "Access denied: Strictly confidential Anti-Ragging clearance required",
@@ -2363,18 +2476,36 @@ exports.updateComplaintPriority = async (req, res) => {
 exports.runOverdueChecks = async (req, res) => {
     try {
         const { checkOverdueAcknowledgements, checkSLABreaches } = require("../services/workloadRoutingService");
-        const [overdueAcks, slaBreaches] = await Promise.all([
+        const [newlyFlaggedAcks, newlyFlaggedSlas] = await Promise.all([
             checkOverdueAcknowledgements(),
             checkSLABreaches()
         ]);
 
+        const ackCount = typeof newlyFlaggedAcks === "number"
+            ? newlyFlaggedAcks
+            : (Array.isArray(newlyFlaggedAcks) ? newlyFlaggedAcks.length : (newlyFlaggedAcks?.count ?? 0));
+        const slaCount = typeof newlyFlaggedSlas === "number"
+            ? newlyFlaggedSlas
+            : (Array.isArray(newlyFlaggedSlas) ? newlyFlaggedSlas.length : (newlyFlaggedSlas?.count ?? 0));
+
+        const now = new Date();
+        const totalActiveOverdueCount = await Complaint.countDocuments({
+            status: { $in: ["Pending", "In Progress", "Reopened"] },
+            lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] },
+            $or: [
+                { slaBreached: true },
+                { ackOverdue: true },
+                { slaDueAt: { $lt: now } },
+                { assignedTo: { $ne: null }, acceptedAt: null, ackDeadline: { $lt: now } }
+            ]
+        });
+
         res.json({
             success: true,
-            timestamp: new Date(),
-            overdueAcknowledgementsCount: overdueAcks.length,
-            overdueAcknowledgements: overdueAcks,
-            slaBreachesCount: slaBreaches.length,
-            slaBreaches
+            timestamp: now,
+            overdueAcknowledgementsCount: ackCount,
+            slaBreachesCount: slaCount,
+            totalActiveOverdueCount
         });
     } catch (err) {
         res.status(500).json({ message: "Failed to run overdue checks", error: err.message });

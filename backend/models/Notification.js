@@ -7,10 +7,10 @@ const NotificationSchema = new mongoose.Schema({
         ref: "User",
         default: null
     },
-    // If targeted at an administrative role (MAIN_ADMIN, HEADWARDEN, WARDEN, INCHARGE, WIFI_INCHARGE, STAFF, ADMISSION_ADMINS)
+    // If targeted at an administrative role
     recipientRole: {
         type: String,
-        enum: ["MAIN_ADMIN", "HEADWARDEN", "WARDEN", "INCHARGE", "WIFI_INCHARGE", "STAFF", "ADMISSION_ADMINS"],
+        enum: ["MAIN_ADMIN", "HEADWARDEN", "WARDEN", "INCHARGE", "WIFI_INCHARGE", "STAFF", "ADMISSION_ADMINS", "ANTI_RAGGING", "SECURITY"],
         default: null
     },
     title: {
@@ -25,7 +25,7 @@ const NotificationSchema = new mongoose.Schema({
     },
     category: {
         type: String,
-        enum: ["COMPLAINT", "ADMISSION", "SYSTEM", "ESCALATION", "INCIDENT", "OPERATIONS", "SECURITY", "ANTI_RAGGING"],
+        enum: ["COMPLAINT", "ADMISSION", "SYSTEM", "ESCALATION", "INCIDENT", "OPERATIONS", "SECURITY", "ANTI_RAGGING", "ANNOUNCEMENT"],
         default: "COMPLAINT"
     },
     priority: {
@@ -35,7 +35,7 @@ const NotificationSchema = new mongoose.Schema({
     },
     entityType: {
         type: String,
-        enum: ["complaint", "admission", "room", "user", "import", "system"],
+        enum: ["complaint", "admission", "room", "user", "import", "system", "announcement"],
         default: "complaint"
     },
     entityId: {

@@ -1,6 +1,20 @@
 const SecurityIncident = require("../models/SecurityIncident");
 const { User } = require("../models/User");
 const { broadcastNotification } = require("../services/notificationService");
+const { getIO } = require("../socket");
+
+function emitSecurityEvent(eventName, incident) {
+    try {
+        const io = getIO();
+        io.to("dept:SECURITY").to("management").emit(eventName, {
+            incidentId: String(incident._id),
+            incident,
+            timestamp: new Date().toISOString()
+        });
+    } catch (_) {
+        // Socket.IO may not be initialized in isolated unit tests
+    }
+}
 
 exports.getAllIncidents = async (req, res) => {
     try {
@@ -82,6 +96,7 @@ exports.reportIncident = async (req, res) => {
             link: "/security-dashboard"
         }).catch(() => {});
 
+        emitSecurityEvent("incident:created", incident);
         res.status(201).json({ success: true, incident });
     } catch (err) {
         res.status(500).json({ message: "Failed to report security incident", error: err.message });
@@ -124,6 +139,7 @@ exports.updateIncidentStatus = async (req, res) => {
 
         await incident.save();
 
+        emitSecurityEvent("incident:updated", incident);
         res.json({ success: true, incident });
     } catch (err) {
         res.status(500).json({ message: "Failed to update incident status", error: err.message });

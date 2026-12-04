@@ -11,10 +11,12 @@ const excelUpload = multer({
     limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB max
     fileFilter: (_req, file, cb) => {
         const ext = path.extname(file.originalname || "").toLowerCase();
-        if ([".xlsx", ".xls", ".csv"].includes(ext)) {
+        if ([".xlsx", ".csv"].includes(ext)) {
             cb(null, true);
+        } else if (ext === ".xls") {
+            cb(new Error("Legacy binary .xls format is disabled for security reasons. Please save as .xlsx or .csv."));
         } else {
-            cb(new Error("File type not allowed. Please upload an Excel file (.xlsx, .xls) or CSV file."));
+            cb(new Error("File type not allowed. Please upload an Excel (.xlsx) or CSV (.csv) file."));
         }
     }
 });

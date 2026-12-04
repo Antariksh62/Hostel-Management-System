@@ -83,12 +83,15 @@ async function createNotification({
                 // Scoped role delivery
                 if (recipientRole === "ADMISSION_ADMINS") {
                     io.to("role:HEADWARDEN").to("role:INCHARGE").emit("notification:new", payload);
+                } else if (recipientRole === "ANTI_RAGGING") {
+                    io.to("clearance:ANTI_RAGGING").emit("notification:new", payload);
                 } else {
                     io.to(`role:${recipientRole}`).emit("notification:new", payload);
                 }
                 socketDelivered = true;
             }
-            deliveryStatus = socketDelivered ? "DELIVERED" : "PENDING_SOCKET";
+            // Honest delivery semantics: DISPATCHED_SOCKET means emitted to Socket.IO engine (client ACK not guaranteed)
+            deliveryStatus = socketDelivered ? "DISPATCHED_SOCKET" : "PENDING_SOCKET";
         } catch (socketErr) {
             // Socket might not be initialized in test or background environments
             logger.warn("Socket notification broadcast skipped: " + socketErr.message);
@@ -356,10 +359,10 @@ async function notifyDepartmentStakeholders({
                 isActive: true
             }).select("_id role email dashboardPermissions grantedPermissions").lean();
 
-            // Anti-Ragging guard: only users with explicit ANTI_RAGGING or MAIN_ADMIN clearance can receive Anti-Ragging alerts
+            // Anti-Ragging guard: only users with explicit ANTI_RAGGING clearance can receive Anti-Ragging alerts
             if (isAntiRagging) {
                 activeRecipientIds = activeUsers
-                    .filter(u => u.role === "MAIN_ADMIN" || u.role === "ANTI_RAGGING" || (u.dashboardPermissions || []).includes("ANTI_RAGGING") || (u.grantedPermissions || []).includes("ANTIRAGGING:VIEW"))
+                    .filter(u => u.role === "ANTI_RAGGING" || (u.dashboardPermissions || []).includes("ANTI_RAGGING") || (u.grantedPermissions || []).includes("ANTIRAGGING:VIEW"))
                     .map(u => String(u._id));
             } else {
                 activeRecipientIds = activeUsers.map(u => String(u._id));
@@ -377,24 +380,32 @@ async function notifyDepartmentStakeholders({
                 }
             }
         } else {
-            // Anti-Ragging only alerts MAIN_ADMIN (strictly isolated from INCHARGE, WARDEN, HEADWARDEN)
-            targetRoles.push("MAIN_ADMIN");
+            // Anti-Ragging strictly isolated to ANTI_RAGGING committee
+            targetRoles.push("ANTI_RAGGING");
         }
 
-        // 6. Broadcast to active users and authorized roles
+        // 6. Broadcast to active users and authorized roles (sanitize confidential Anti-Ragging content)
         const finalDedup = dedupKey || (complaint ? `${eventType}_${complaint._id || complaint}` : null);
+        const finalTitle = isAntiRagging ? "Confidential Anti-Ragging Update" : title;
+        const finalMessage = isAntiRagging
+            ? `A confidential Anti-Ragging report (#${String(complaint?._id || "").slice(-6).toUpperCase()}) requires committee attention.`
+            : message;
+        const finalCategory = isAntiRagging ? "ANTI_RAGGING" : category;
+        const finalLink = isAntiRagging
+            ? "/anti-ragging-dashboard"
+            : (complaint ? `/incharge-dashboard?tab=complaints&id=${complaint._id || complaint}` : null);
 
         await broadcastNotification({
             roles: targetRoles,
             userIds: activeRecipientIds,
-            title,
-            message,
-            category,
+            title: finalTitle,
+            message: finalMessage,
+            category: finalCategory,
             priority,
             entityType: "complaint",
             entityId: complaint ? String(complaint._id || complaint) : null,
             type: eventType,
-            link: complaint ? `/incharge-dashboard?tab=complaints&id=${complaint._id || complaint}` : null,
+            link: finalLink,
             dedupKey: finalDedup
         });
 
@@ -445,12 +456,14 @@ async function retryNotificationDelivery(notificationId) {
         } else if (notification.recipientRole) {
             if (notification.recipientRole === "ADMISSION_ADMINS") {
                 io.to("role:HEADWARDEN").to("role:INCHARGE").emit("notification:new", payload);
+            } else if (notification.recipientRole === "ANTI_RAGGING") {
+                io.to("clearance:ANTI_RAGGING").emit("notification:new", payload);
             } else {
                 io.to(`role:${notification.recipientRole}`).emit("notification:new", payload);
             }
             socketDelivered = true;
         }
-        deliveryStatus = socketDelivered ? "DELIVERED" : "PENDING_SOCKET";
+        deliveryStatus = socketDelivered ? "DISPATCHED_SOCKET" : "PENDING_SOCKET";
     } catch (socketErr) {
         deliveryStatus = "FAILED";
         deliveryError = socketErr.message;
@@ -468,12 +481,122 @@ async function retryNotificationDelivery(notificationId) {
     await notification.save();
 
     return {
-        success: deliveryStatus === "DELIVERED",
+        success: deliveryStatus === "DISPATCHED_SOCKET",
         deliveryStatus,
         socketDelivered,
         attempts: currentAttempts,
         notificationId: notification._id
     };
+}
+
+/**
+ * Lists failed notifications for Main Admin operational recovery,
+ * sanitizing confidential Anti-Ragging payloads.
+ */
+async function getFailedNotifications({ limit = 50 } = {}) {
+    const docs = await Notification.find({ "metadata.deliveryStatus": "FAILED" })
+        .sort({ createdAt: -1 })
+        .limit(Math.min(Number(limit) || 50, 100))
+        .lean();
+
+    return docs.map(n => {
+        if (n.category === "ANTI_RAGGING" || n.metadata?.isConfidential) {
+            return {
+                _id: n._id,
+                category: n.category,
+                priority: n.priority,
+                recipientRole: n.recipientRole,
+                title: "Confidential Case Notification (Restricted)",
+                message: "Details restricted to Anti-Ragging Committee.",
+                metadata: {
+                    deliveryStatus: n.metadata?.deliveryStatus,
+                    deliveryAttempts: n.metadata?.deliveryAttempts || 0,
+                    lastAttemptAt: n.metadata?.lastAttemptAt || null,
+                    lastError: n.metadata?.lastError || "Delivery failed"
+                },
+                createdAt: n.createdAt
+            };
+        }
+        return n;
+    });
+}
+
+/**
+ * Dispatches a critical safety alert to institution-approved emergency roles.
+ * Never sends real external SMS/Email unless explicitly configured & authorized,
+ * and never exposes confidential Anti-Ragging details externally.
+ */
+async function dispatchCriticalSafetyAlert({
+    title,
+    message,
+    entityType = "system",
+    entityId = null,
+    isConfidential = false,
+    dedupKey = null
+}) {
+    const { getSettings } = require("./settingsService");
+    const settings = await getSettings();
+    const emergencyRoles = isConfidential
+        ? ["ANTI_RAGGING"]
+        : (settings?.approvedNotificationRecipients?.emergencyRoles?.length
+            ? settings.approvedNotificationRecipients.emergencyRoles
+            : ["MAIN_ADMIN", "INCHARGE", "HEADWARDEN", "SECURITY"]);
+
+    const extConfig = settings?.approvedNotificationRecipients || {};
+    const externalAuthorized = !isConfidential && (extConfig.criticalExternalEmailEnabled || extConfig.criticalExternalSmsEnabled) && extConfig.criticalExternalProvider && extConfig.criticalExternalProvider !== "NONE";
+
+    await broadcastNotification({
+        roles: emergencyRoles,
+        title,
+        message,
+        category: isConfidential ? "ANTI_RAGGING" : "SECURITY",
+        priority: "URGENT",
+        entityType,
+        entityId,
+        dedupKey
+    });
+
+    return {
+        notifiedRoles: emergencyRoles,
+        count: emergencyRoles.length,
+        externalDeliveryStatus: externalAuthorized ? "QUEUED_EXTERNAL_PROVIDER" : "SKIPPED_NOT_CONFIGURED"
+    };
+}
+
+/**
+ * Retries notifications in FAILED state up to maxAttempts.
+ * Returns a summary of attempted, succeeded, and still-failing notifications.
+ */
+async function retryFailedNotifications({ maxAttempts = 5, limit = 50 } = {}) {
+    const failedDocs = await Notification.find({
+        "metadata.deliveryStatus": "FAILED",
+        $or: [
+            { "metadata.deliveryAttempts": { $lt: maxAttempts } },
+            { "metadata.deliveryAttempts": { $exists: false } }
+        ]
+    })
+        .sort({ createdAt: 1 })
+        .limit(Math.min(Number(limit) || 50, 100))
+        .select("_id")
+        .lean();
+
+    let attempted = 0;
+    let succeeded = 0;
+    let failed = 0;
+
+    for (const doc of failedDocs) {
+        attempted++;
+        try {
+            const res = await retryNotificationDelivery(doc._id);
+            if (res.success) succeeded++;
+            else failed++;
+        } catch (err) {
+            failed++;
+            logger.warn(`[NotificationRetry] Retry failed for ${doc._id}: ${err.message}`);
+        }
+    }
+
+    return { attempted, succeeded, failed };
 }
 
 module.exports = {
@@ -484,6 +607,9 @@ module.exports = {
     getUnreadCount,
     markAsRead,
     markAllAsRead,
-    retryNotificationDelivery
+    retryNotificationDelivery,
+    retryFailedNotifications,
+    getFailedNotifications,
+    dispatchCriticalSafetyAlert
 };
 

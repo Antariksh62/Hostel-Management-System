@@ -373,3 +373,74 @@ exports.exportCaseReport = async (req, res) => {
     }
 };
 
+exports.createCaseFromComplaint = async (req, res) => {
+    try {
+        const Complaint = require("../models/Complaint");
+        const { complaintId } = req.params;
+
+        const existingCase = await AntiRaggingCase.findOne({ sourceComplaintId: complaintId }).lean();
+        if (existingCase) {
+            return res.status(409).json({
+                message: "An official Anti-Ragging case already exists for this student report.",
+                code: "CASE_ALREADY_EXISTS",
+                caseId: existingCase._id,
+                referenceId: existingCase.referenceId
+            });
+        }
+
+        const complaint = await Complaint.findById(complaintId).populate("studentId", "name fullName prn doorNumber mobileNumber").lean();
+        if (!complaint) {
+            return res.status(404).json({ message: "Source student report not found." });
+        }
+        if (!complaint.isAntiRagging && complaint.category !== "Anti-Ragging" && complaint.quickCategory !== "ANTI_RAGGING") {
+            return res.status(400).json({ message: "Only Anti-Ragging reports can be converted to an Anti-Ragging case." });
+        }
+
+        const referenceId = await generateNextReferenceId();
+        const caseNumber = referenceId;
+        const evidenceMedia = Array.isArray(complaint.media)
+            ? complaint.media.map(m => ({ url: m.url, type: m.type === "video" ? "video" : "image" }))
+            : [];
+
+        const newCase = await AntiRaggingCase.create({
+            caseNumber,
+            referenceId,
+            title: complaint.title || "Confidential Anti-Ragging Report",
+            description: complaint.description || "Converted from confidential student report.",
+            location: complaint.doorNumber ? `Room ${complaint.doorNumber}` : "Hostel Campus",
+            severity: req.body?.severity || (complaint.priority === "Emergency" ? "CRITICAL_EMERGENCY" : "SERIOUS"),
+            status: "CONFIDENTIAL_REPORTED",
+            sourceComplaintId: complaint._id,
+            victimInfo: {
+                isAnonymous: Boolean(complaint.isAnonymous),
+                name: complaint.isAnonymous ? "Anonymous" : (complaint.studentId?.fullName || complaint.studentId?.name || "Confidential"),
+                prn: complaint.isAnonymous ? "" : (complaint.studentId?.prn || ""),
+                roomNumber: complaint.doorNumber || complaint.studentId?.doorNumber || "",
+                contactNumber: complaint.isAnonymous ? "" : (complaint.studentId?.mobileNumber || "")
+            },
+            evidenceMedia,
+            investigationNotes: [{
+                note: `Case initialized from preserved student report #${String(complaint._id).slice(-6).toUpperCase()}.`,
+                author: req.user.name || "Anti-Ragging Officer",
+                authorId: req.user.id,
+                authorRole: req.user.role,
+                isConfidential: true
+            }]
+        });
+
+        await AuditLog.create({
+            action: "ANTI_RAGGING_CASE_CREATED_FROM_REPORT",
+            performedBy: { id: req.user.id, name: req.user.name || "Officer", role: req.user.role, email: req.user.email || "" },
+            target: { id: newCase._id, model: "AntiRaggingCase", identifier: referenceId },
+            details: { sourceComplaintId: complaint._id, referenceId }
+        });
+
+        res.status(201).json({ success: true, case: newCase });
+    } catch (err) {
+        if (err.code === 11000) {
+            return res.status(409).json({ message: "An official Anti-Ragging case already exists for this student report.", code: "CASE_ALREADY_EXISTS" });
+        }
+        res.status(500).json({ message: "Failed to convert report to Anti-Ragging case", error: err.message });
+    }
+};
+
