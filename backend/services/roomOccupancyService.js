@@ -2,7 +2,16 @@ const RoomOccupancy = require("../models/RoomOccupancy");
 const Room = require("../models/Room");
 const { Student } = require("../models/User");
 const StudentRoster = require("../models/StudentRoster");
-const { ALL_ROOMS, MAX_STUDENTS_PER_ROOM, isValidRoom } = require("../utils/hostelRooms");
+const { ALL_ROOMS, isValidRoom, getRoomCapacity, getConfiguredCapacity, getRoomMeta } = require("../utils/hostelRooms");
+
+function capacityMessage(room, count = null) {
+    const meta = getRoomMeta(room);
+    if (meta && meta.status !== "ACTIVE") {
+        return `Room ${room} is blocked for maintenance${meta.blockReason ? ` (${meta.blockReason})` : ""} and cannot accept new occupants.`;
+    }
+    const cap = getConfiguredCapacity(room);
+    return `Room ${room} has reached its maximum capacity of ${cap} students${count !== null ? ` (currently ${count}/${cap})` : ""}.`;
+}
 const logger = require("../utils/logger");
 
 /**
@@ -61,7 +70,7 @@ async function syncRoomOccupancy() {
                             occupantCount: totalCount,
                             occupants: data.occupants,
                             rosterReservations: data.reservations,
-                            isOverCapacity: totalCount > MAX_STUDENTS_PER_ROOM,
+                            isOverCapacity: totalCount > getConfiguredCapacity(roomNum),
                             updatedAt: new Date()
                         }
                     },
@@ -78,7 +87,7 @@ async function syncRoomOccupancy() {
                     update: {
                         $set: {
                             roomNumber: roomNum,
-                            capacity: MAX_STUDENTS_PER_ROOM,
+                            capacity: getConfiguredCapacity(roomNum),
                             occupants: data.occupantDetails || []
                         }
                     },
@@ -94,12 +103,12 @@ async function syncRoomOccupancy() {
 
         const overCapacity = Object.entries(occMap)
             .map(([room, d]) => ({ room, count: d.occupants.length + d.reservations.length }))
-            .filter(r => r.count > MAX_STUDENTS_PER_ROOM);
+            .filter(r => r.count > getConfiguredCapacity(r.room));
 
         if (overCapacity.length > 0) {
-            logger.warn(`[OCCUPANCY] Flagged ${overCapacity.length} over-capacity rooms requiring review: ${overCapacity.map(o => `${o.room} (${o.count}/${MAX_STUDENTS_PER_ROOM})`).join(", ")}`);
+            logger.warn(`[OCCUPANCY] Flagged ${overCapacity.length} over-capacity rooms requiring review: ${overCapacity.map(o => `${o.room} (${o.count}/${getConfiguredCapacity(o.room)})`).join(", ")}`);
         } else {
-            logger.info(`[OCCUPANCY] Synchronized 77 rooms across Room and RoomOccupancy collections. All within capacity limit of ${MAX_STUDENTS_PER_ROOM}.`);
+            logger.info(`[OCCUPANCY] Synchronized ${ALL_ROOMS.length} rooms across Room and RoomOccupancy collections. All within configured capacities.`);
         }
         return { totalSynced: ALL_ROOMS.length, overCapacityRooms: overCapacity };
     } catch (err) {
@@ -117,9 +126,10 @@ async function checkRoomCapacity(roomNumber, excludeStudentId = null) {
     if (!isValidRoom(cleanRoom)) {
         return {
             allowed: false,
-            message: `Room ${cleanRoom} is not a valid room in the 77-room inventory (101–509)`
+            message: `Room ${cleanRoom} is not a valid room in the hostel inventory`
         };
     }
+    const capacity = getRoomCapacity(cleanRoom);
 
     const filter = { role: "STUDENT", doorNumber: cleanRoom };
     if (excludeStudentId) {
@@ -140,34 +150,34 @@ async function checkRoomCapacity(roomNumber, excludeStudentId = null) {
     const rosterCount = await StudentRoster.countDocuments(rosterFilter);
     const count = studentCount + rosterCount;
 
-    if (count >= MAX_STUDENTS_PER_ROOM) {
+    if (count >= capacity) {
         return {
             allowed: false,
             currentCount: count,
-            maxCapacity: MAX_STUDENTS_PER_ROOM,
+            maxCapacity: capacity,
             availablePlaces: 0,
-            message: `Room ${cleanRoom} has reached its maximum capacity of ${MAX_STUDENTS_PER_ROOM} students (currently ${count}/${MAX_STUDENTS_PER_ROOM}).`
+            message: capacityMessage(cleanRoom, count)
         };
     }
 
     return {
         allowed: true,
         currentCount: count,
-        maxCapacity: MAX_STUDENTS_PER_ROOM,
-        availablePlaces: MAX_STUDENTS_PER_ROOM - count
+        maxCapacity: capacity,
+        availablePlaces: capacity - count
     };
 }
 
 /**
  * Atomically reserve a room slot for an approved roster entry.
- * Prevents over-capacity (MAX_STUDENTS_PER_ROOM = 2) under high concurrency.
+ * Prevents over-capacity (the room's configured capacity) under high concurrency.
  * Safe for standalone MongoDB (uses atomic single-document findOneAndUpdate).
  */
 async function atomicReserveRoomRoster({ roomNumber, rosterId }) {
     if (!roomNumber) return { success: false, message: "Room number required" };
     const cleanRoom = String(roomNumber).trim();
     if (!isValidRoom(cleanRoom)) {
-        return { success: false, message: `Room ${cleanRoom} is not a valid room (101–509)` };
+        return { success: false, message: `Room ${cleanRoom} is not a valid room in the hostel inventory` };
     }
 
     // Ensure RoomOccupancy tracking document exists
@@ -184,12 +194,12 @@ async function atomicReserveRoomRoster({ roomNumber, rosterId }) {
     }
 
     // Atomic conditional reservation:
-    // Only increment and add rosterId if total occupantCount < MAX_STUDENTS_PER_ROOM
+    // Only increment and add rosterId if total occupantCount < the room's assignable capacity
     const reserved = await RoomOccupancy.findOneAndUpdate(
         {
             roomNumber: cleanRoom,
             rosterReservations: { $ne: rosterId },
-            occupantCount: { $lt: MAX_STUDENTS_PER_ROOM }
+            occupantCount: { $lt: getRoomCapacity(cleanRoom) }
         },
         {
             $addToSet: { rosterReservations: rosterId },
@@ -202,7 +212,7 @@ async function atomicReserveRoomRoster({ roomNumber, rosterId }) {
     if (!reserved) {
         return {
             success: false,
-            message: `Room ${cleanRoom} has reached its maximum capacity of ${MAX_STUDENTS_PER_ROOM} students.`
+            message: capacityMessage(cleanRoom)
         };
     }
 
@@ -280,7 +290,7 @@ async function atomicConvertRosterToRegistered({ roomNumber, rosterId, studentId
         {
             roomNumber: cleanRoom,
             occupants: { $ne: studentId },
-            occupantCount: { $lt: MAX_STUDENTS_PER_ROOM }
+            occupantCount: { $lt: getRoomCapacity(cleanRoom) }
         },
         {
             $addToSet: { occupants: studentId },
@@ -293,7 +303,7 @@ async function atomicConvertRosterToRegistered({ roomNumber, rosterId, studentId
     if (!assigned) {
         return {
             success: false,
-            message: `Room ${cleanRoom} has reached its maximum capacity of ${MAX_STUDENTS_PER_ROOM} students.`
+            message: capacityMessage(cleanRoom)
         };
     }
 
@@ -302,7 +312,7 @@ async function atomicConvertRosterToRegistered({ roomNumber, rosterId, studentId
 
 /**
  * Concurrency-safe atomic room reservation and assignment.
- * Guarantees that at most MAX_STUDENTS_PER_ROOM (2) students can occupy targetRoom.
+ * Guarantees that occupancy never exceeds targetRoom's configured capacity.
  *
  * @param {Object} params
  * @param {ObjectId|string} params.studentId
@@ -319,7 +329,7 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
 
     const cleanRoom = String(newRoom).trim();
     if (!isValidRoom(cleanRoom)) {
-        throw new Error(`Room ${cleanRoom} is not a valid room in the 77-room inventory (101–509)`);
+        throw new Error(`Room ${cleanRoom} is not a valid room in the hostel inventory`);
     }
 
     const student = await Student.findOne({ _id: studentId, role: "STUDENT" });
@@ -343,14 +353,15 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
     );
 
     // ATOMIC RESERVATION STEP:
-    // Atomically reserve a slot in cleanRoom ONLY IF occupantCount < MAX_STUDENTS_PER_ROOM (2)
-    // and this student is not already listed as an occupant.
+    // Atomically reserve a slot in cleanRoom ONLY IF occupantCount < the room's assignable capacity
+    // (0 for maintenance-blocked rooms) and this student is not already listed as an occupant.
+    const capacity = getRoomCapacity(cleanRoom);
     const reservation = await RoomOccupancy.findOneAndUpdate(
         {
             roomNumber: cleanRoom,
             occupants: { $ne: student._id },
-            occupantCount: { $lt: MAX_STUDENTS_PER_ROOM },
-            $expr: { $lt: [{ $size: { $ifNull: ["$occupants", []] } }, MAX_STUDENTS_PER_ROOM] }
+            occupantCount: { $lt: capacity },
+            $expr: { $lt: [{ $size: { $ifNull: ["$occupants", []] } }, capacity] }
         },
         {
             $addToSet: { occupants: student._id },
@@ -364,7 +375,7 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
         // Read current count to provide precise diagnostic message
         const currentDoc = await RoomOccupancy.findOne({ roomNumber: cleanRoom });
         const count = currentDoc ? currentDoc.occupantCount : await Student.countDocuments({ doorNumber: cleanRoom, role: "STUDENT" });
-        throw new Error(`Room ${cleanRoom} has reached its maximum capacity of ${MAX_STUDENTS_PER_ROOM} students (currently ${count}/${MAX_STUDENTS_PER_ROOM}).`);
+        throw Object.assign(new Error(capacityMessage(cleanRoom, count)), { statusCode: 400, code: "ROOM_UNAVAILABLE" });
     }
 
     // Step 2: Update student record with roomHistory
@@ -412,7 +423,7 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
             const occupantsList = curStudents.map(s => ({ name: s.fullName || s.name || s.prn }));
             await Room.updateOne(
                 { roomNumber: rm },
-                { $set: { roomNumber: rm, capacity: MAX_STUDENTS_PER_ROOM, occupants: occupantsList } },
+                { $set: { roomNumber: rm, capacity: getConfiguredCapacity(rm), occupants: occupantsList } },
                 { upsert: true }
             );
         }
@@ -527,7 +538,8 @@ function calculateBatchProjections(rows, existingStudents) {
     ALL_ROOMS.forEach(r => {
         const existCount = existingRoomOccupants[r].size;
         const projCount = projectedRoomOccupants[r].size;
-        const exceeds = projCount > MAX_STUDENTS_PER_ROOM;
+        const roomCapacity = getRoomCapacity(r);
+        const exceeds = projCount > roomCapacity;
         const additions = roomAdditions[r] || 0;
         const removals = roomRemovals[r] || 0;
 
@@ -537,7 +549,7 @@ function calculateBatchProjections(rows, existingStudents) {
             proposedAdditions: additions,
             proposedRemovals: removals,
             projectedOccupancy: projCount,
-            maxCapacity: MAX_STUDENTS_PER_ROOM,
+            maxCapacity: roomCapacity,
             exceedsLimit: exceeds,
             isCSVConflict: additions > 0 && exceeds
         };

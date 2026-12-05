@@ -91,6 +91,7 @@ async function run() {
             email: `p3.admin1.${suffix}@pict.edu`,
             password: passHash,
             role: "MAIN_ADMIN",
+            stepUpVerifiedAt: new Date(), // completed step-up MFA (password resets require it)
             isActive: true,
         });
         const admin2 = await User.create({

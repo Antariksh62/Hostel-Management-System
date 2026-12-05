@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require("uuid");
 const StudentRoster = require("../models/StudentRoster");
 const AdmissionImportBatch = require("../models/AdmissionImportBatch");
 const { Student, User } = require("../models/User");
-const { isValidRoom, MAX_STUDENTS_PER_ROOM, ALL_ROOMS } = require("../utils/hostelRooms");
+const { isValidRoom, ALL_ROOMS, getRoomCapacity } = require("../utils/hostelRooms");
 const { atomicReserveRoomRoster, atomicReleaseRoomRoster, checkRoomCapacity } = require("./roomOccupancyService");
 const { createNotification } = require("./notificationService");
 const logger = require("../utils/logger");
@@ -273,8 +273,8 @@ async function generateImportPreview({ buffer, originalname = "", sheetName = nu
         if (doorNumber && isValidRoom(doorNumber) && errors.length === 0) {
             const projected = (projectedOccupancy[doorNumber] || 0) + 1;
             projectedOccupancy[doorNumber] = projected;
-            if (projected > MAX_STUDENTS_PER_ROOM) {
-                errors.push(`Room ${doorNumber} will exceed maximum capacity of ${MAX_STUDENTS_PER_ROOM} students (projected: ${projected})`);
+            if (projected > getRoomCapacity(doorNumber)) {
+                errors.push(`Room ${doorNumber} will exceed its available capacity of ${getRoomCapacity(doorNumber)} students (projected: ${projected})`);
             }
         }
 
@@ -303,12 +303,12 @@ async function generateImportPreview({ buffer, originalname = "", sheetName = nu
     }
 
     const overCapacityRooms = Object.entries(projectedOccupancy)
-        .filter(([_, count]) => count > MAX_STUDENTS_PER_ROOM)
+        .filter(([room, count]) => count > getRoomCapacity(room))
         .map(([room, count]) => ({
             room,
             current: currentOccupancy[room] || 0,
             projected: count,
-            max: MAX_STUDENTS_PER_ROOM
+            max: getRoomCapacity(room)
         }));
 
     // Mode B: Full Roster Sync — identify active approved students absent from this workbook
@@ -381,8 +381,8 @@ async function commitRosterImport({
         const occMap = await getCurrentRoomOccupancyMap();
         for (const row of validRows) {
             const room = row.data.doorNumber;
-            if ((occMap[room] || 0) + 1 > MAX_STUDENTS_PER_ROOM) {
-                throw new Error(`Room capacity conflict: Room ${room} would exceed limit of ${MAX_STUDENTS_PER_ROOM} students upon approval`);
+            if ((occMap[room] || 0) + 1 > getRoomCapacity(room)) {
+                throw new Error(`Room capacity conflict: Room ${room} would exceed its available capacity of ${getRoomCapacity(room)} students upon approval`);
             }
             occMap[room] = (occMap[room] || 0) + 1;
         }
@@ -637,7 +637,7 @@ async function approveRosterRecords(rosterIds, actor, reason = "Approved by Admi
             skipped.push({
                 id: record._id,
                 prn: record.prn,
-                reason: reservation.message || `Room ${room} has reached maximum capacity of ${MAX_STUDENTS_PER_ROOM} students`
+                reason: reservation.message || `Room ${room} has no available capacity`
             });
             continue;
         }
@@ -804,7 +804,7 @@ async function restoreRosterEligibility(rosterId, actor, reason = "Eligibility r
     // Concurrency-safe atomic reservation check
     const reservation = await atomicReserveRoomRoster({ roomNumber: room, rosterId: record._id });
     if (!reservation.success) {
-        throw new Error(reservation.message || `Cannot restore eligibility: Allocated Room ${room} is currently at full capacity (${MAX_STUDENTS_PER_ROOM} students)`);
+        throw new Error(reservation.message || `Cannot restore eligibility: Allocated Room ${room} has no available capacity`);
     }
 
     const prev = record.admissionStatus;

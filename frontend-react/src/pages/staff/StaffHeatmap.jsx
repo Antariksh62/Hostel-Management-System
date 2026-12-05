@@ -54,7 +54,7 @@ export default function StaffHeatmap() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <PageHeader
           title="Hostel Service Heat Map"
-          description="Live operational heat map across all 77 rooms on 5 floors for maintenance and repairs."
+          description="Live operational heat map across all hostel rooms and floors for maintenance and repairs."
         />
 
         {/* Legend */}

@@ -90,7 +90,7 @@ export default function WardenServiceMonitor() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <PageHeader
           title="Boys' Hostel Service Monitor"
-          description="Real-time operational heat map across all 77 rooms on 5 floors for Water Supply and Electricity Outages."
+          description="Real-time operational heat map across all hostel rooms and floors for Water Supply and Electricity Outages."
         />
 
         <div className="flex items-center gap-3">

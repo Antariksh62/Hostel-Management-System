@@ -16,6 +16,56 @@ import SlaBadge from "./SlaBadge";
 import DepartmentStatusConfirmDialog from "./DepartmentStatusConfirmDialog";
 import AddStaffModal from "./AddStaffModal";
 
+// Mirrors backend/utils/departmentPolicy.js DEFAULT_FLAGS
+const DEFAULT_DEPT_FLAGS = {
+  confidential: false,
+  securityDesk: false,
+  networkService: false,
+  requiresRoom: true,
+  allowsNonResidents: false,
+  anonymousAllowed: false
+};
+
+const DEPT_FLAG_FIELDS = [
+  { key: "confidential", label: "Confidential (Anti-Ragging isolation)", hint: "Only Anti-Ragging-cleared users can see these complaints" },
+  { key: "securityDesk", label: "Security desk department", hint: "Routes to SECURITY-cleared staff" },
+  { key: "networkService", label: "Network service (Wi-Fi queue)", hint: "Wi-Fi In-Charge can receive assignments" },
+  { key: "requiresRoom", label: "Requires a registered room", hint: "Students must have a room to file" },
+  { key: "allowsNonResidents", label: "Accepts non-resident students", hint: "Non-resident PICT students may file" },
+  { key: "anonymousAllowed", label: "Anonymous reporting allowed", hint: "Reporter identity may be withheld" }
+];
+
+function PolicyNumberField({ label, value, min, max, step = 1, hint, onChange, disabled }) {
+  return (
+    <div>
+      <label className="text-xs font-semibold block mb-1">{label}</label>
+      <Input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={value ?? ""}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))}
+        className="h-9 text-xs"
+      />
+      {hint && <p className="text-[10px] text-slate-500 mt-0.5">{hint}</p>}
+    </div>
+  );
+}
+
+function PolicyToggle({ id, label, hint, checked, onChange, disabled }) {
+  return (
+    <div className="flex items-start gap-2 p-2 rounded-lg border border-slate-200/60 dark:border-slate-800">
+      <input type="checkbox" id={id} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 cursor-pointer" />
+      <label htmlFor={id} className="text-xs cursor-pointer">
+        <span className="font-semibold">{label}</span>
+        {hint && <span className="block text-[10px] text-slate-500">{hint}</span>}
+      </label>
+    </div>
+  );
+}
+
 export default function DepartmentDetailModal({ departmentId, open, onOpenChange, onComplaintClick, onStaffClick, readOnly = false }) {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "staff" | "complaints" | "settings" | "history"
@@ -23,6 +73,12 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
   const [showAssignStaff, setShowAssignStaff] = useState(false);
   const [selectedStaffToAssign, setSelectedStaffToAssign] = useState("");
   const [statusConfirmTargetActive, setStatusConfirmTargetActive] = useState(null);
+  const [holidayDraft, setHolidayDraft] = useState(null);
+  const [intakeCategoryId, setIntakeCategoryId] = useState("");
+  const [intakeFieldLabel, setIntakeFieldLabel] = useState("");
+  const [intakeReopenLimit, setIntakeReopenLimit] = useState("");
+  const [intakeAutoCloseDays, setIntakeAutoCloseDays] = useState("");
+  const [intakeAfterPhoto, setIntakeAfterPhoto] = useState(false);
   const [transferTarget, setTransferTarget] = useState(null); // staff member being transferred
   const [transferForm, setTransferForm] = useState({
     targetDepartmentId: "",
@@ -39,8 +95,24 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
     complaintCategories: "",
     balancingStrategy: "LOWEST_WORKLOAD",
     maxActiveJobsPerEmployee: 10,
+    weightPending: 1,
+    weightOverdue: 2,
+    autoAssignIndividual: true,
+    autoReassignOnAckTimeout: false,
     unresolvedThresholdHours: 48,
     ackDeadlineMinutes: 120,
+    startDeadlineMinutes: 240,
+    resolveDeadlineMinutes: 2880,
+    reEscalationIntervalMinutes: 360,
+    priorityThresholdsHours: { emergency: 2, high: 12, normal: 48, low: 72 },
+    businessHoursSla: false,
+    useEscalationChain: false,
+    chainAfterMinutes: 60,
+    chainCondition: "UNACKNOWLEDGED",
+    chainReassign: false,
+    chainRaise: false,
+    chainNotify: "WARDEN, HEADWARDEN",
+    flags: { ...DEFAULT_DEPT_FLAGS },
     isActive: true,
     notificationRecipients: [],
     notificationConfig: {
@@ -71,6 +143,50 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
     queryKey: ["admin-staff"],
     queryFn: () => api.get("/admin/staff").then(r => r.data?.staff || []),
     enabled: Boolean(open)
+  });
+
+  const { data: settingsDoc } = useQuery({
+    queryKey: ["institutional-settings"],
+    queryFn: () => api.get("/admin/settings").then(r => r.data?.settings || null),
+    enabled: Boolean(open)
+  });
+
+  const saveCalendarMutation = useMutation({
+    mutationFn: (holidays) => api.patch("/admin/settings", {
+      operationalCalendar: { holidays },
+      reason: "Updated hostel holiday calendar"
+    }),
+    onSuccess: () => {
+      toast.success("Hostel calendar saved");
+      setHolidayDraft(null);
+      queryClient.invalidateQueries({ queryKey: ["institutional-settings"] });
+    },
+    onError: (err) => toast.error(err?.response?.data?.message || "Could not save the calendar")
+  });
+
+  const { data: intakeCategories = [] } = useQuery({
+    queryKey: ["complaint-categories"],
+    queryFn: () => api.get("/complaints/categories").then(r => r.data?.categories || []),
+    enabled: Boolean(open)
+  });
+
+  const saveIntakeMutation = useMutation({
+    mutationFn: () => api.patch(`/admin/categories/${intakeCategoryId}`, {
+      intakeSchema: intakeFieldLabel.trim()
+        ? [{ key: "detail", label: intakeFieldLabel.trim(), type: "text", required: true }]
+        : [],
+      workflow: {
+        requireAfterPhoto: intakeAfterPhoto,
+        reopenLimit: intakeReopenLimit === "" ? null : Number(intakeReopenLimit),
+        autoCloseDays: intakeAutoCloseDays === "" ? null : Number(intakeAutoCloseDays)
+      },
+      reason: "Updated category intake"
+    }),
+    onSuccess: () => {
+      toast.success("Category intake saved");
+      queryClient.invalidateQueries({ queryKey: ["complaint-categories"] });
+    },
+    onError: (err) => toast.error(err?.response?.data?.message || "Could not save category intake")
   });
 
   const { data: allDepts = [] } = useQuery({
@@ -206,15 +322,33 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                 onClick={() => {
                   const notifCfg = dept?.notificationConfig || {};
                   const eventsCfg = notifCfg.events || {};
+                  const wl = dept?.workloadPolicy || {};
+                  const esc = dept?.escalationPolicy || {};
                   setEditForm({
                     name: dept?.name || "",
                     description: dept?.description || "",
                     supervisor: dept?.supervisor?._id || "",
                     complaintCategories: (dept?.complaintCategories || []).join(", "),
-                    balancingStrategy: dept?.workloadPolicy?.balancingStrategy || "LOWEST_WORKLOAD",
-                    maxActiveJobsPerEmployee: dept?.workloadPolicy?.maxActiveJobsPerEmployee || 10,
-                    unresolvedThresholdHours: dept?.escalationPolicy?.unresolvedThresholdHours || 48,
-                    ackDeadlineMinutes: dept?.escalationPolicy?.ackDeadlineMinutes || 120,
+                    balancingStrategy: wl.balancingStrategy || "LOWEST_WORKLOAD",
+                    maxActiveJobsPerEmployee: wl.maxActiveJobsPerEmployee ?? 10,
+                    weightPending: wl.weightPending ?? 1,
+                    weightOverdue: wl.weightOverdue ?? 2,
+                    autoAssignIndividual: wl.autoAssignIndividual !== false,
+                    autoReassignOnAckTimeout: Boolean(wl.autoReassignOnAckTimeout),
+                    unresolvedThresholdHours: esc.unresolvedThresholdHours ?? 48,
+                    ackDeadlineMinutes: esc.ackDeadlineMinutes ?? 120,
+                    startDeadlineMinutes: esc.startDeadlineMinutes ?? 240,
+                    resolveDeadlineMinutes: esc.resolveDeadlineMinutes ?? 2880,
+                    reEscalationIntervalMinutes: esc.reEscalationIntervalMinutes ?? 360,
+                    priorityThresholdsHours: { emergency: 2, high: 12, normal: 48, low: 72, ...(esc.priorityThresholdsHours || {}) },
+                    businessHoursSla: Boolean(dept?.businessHoursSla),
+                    useEscalationChain: Array.isArray(dept?.escalationChain) && dept.escalationChain.length > 0,
+                    chainAfterMinutes: dept?.escalationChain?.[0]?.afterMinutes ?? 60,
+                    chainCondition: dept?.escalationChain?.[0]?.condition || "UNACKNOWLEDGED",
+                    chainReassign: (dept?.escalationChain?.[0]?.actions || []).includes("REASSIGN"),
+                    chainRaise: (dept?.escalationChain?.[0]?.actions || []).includes("RAISE_PRIORITY"),
+                    chainNotify: (dept?.escalationChain?.[0]?.notifyRoles || ["WARDEN", "HEADWARDEN"]).join(", "),
+                    flags: { ...DEFAULT_DEPT_FLAGS, ...(dept?.flags || {}) },
                     isActive: dept?.isActive !== false,
                     notificationRecipients: (dept?.notificationRecipients || []).map(r => r?._id || r),
                     notificationConfig: {
@@ -799,20 +933,117 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                             <option value="LEAST_ACTIVE_LOAD">LEAST_ACTIVE_LOAD</option>
                             <option value="ROUND_ROBIN">ROUND_ROBIN</option>
                             <option value="PRIORITY_AWARE">PRIORITY_AWARE</option>
+                            <option value="SKILL_WEIGHTED">SKILL_WEIGHTED</option>
                             <option value="MANUAL_FALLBACK">MANUAL_FALLBACK (Department Queue)</option>
+                            <option value="MANUAL_TRIAGE">MANUAL_TRIAGE (Supervisor picks)</option>
+                            <option value="SHIFT_AWARE">SHIFT_AWARE (On-shift staff)</option>
                           </select>
                         </div>
-                        <div>
-                          <label className="text-xs font-semibold block mb-1">Max Active Jobs / Employee</label>
+                        <label className="flex items-center gap-2 text-xs font-semibold sm:col-span-2">
+                          <input type="checkbox" checked={Boolean(editForm.businessHoursSla)} disabled={readOnly}
+                            onChange={(e) => setEditForm({ ...editForm, businessHoursSla: e.target.checked })} />
+                          Count SLA only during hostel working hours and outside holidays
+                        </label>
+                        <label className="flex items-center gap-2 text-xs font-semibold sm:col-span-2">
+                          <input type="checkbox" checked={Boolean(editForm.useEscalationChain)} disabled={readOnly}
+                            onChange={(e) => setEditForm({ ...editForm, useEscalationChain: e.target.checked })} />
+                          Use a custom escalation chain (replaces the default thresholds for this department)
+                        </label>
+                        {editForm.useEscalationChain && (
+                          <>
+                            <PolicyNumberField label="Chain: escalate after (minutes)" min={5} max={10080} value={editForm.chainAfterMinutes}
+                              disabled={readOnly} onChange={(v) => setEditForm({ ...editForm, chainAfterMinutes: v })} />
+                            <div>
+                              <label className="text-xs font-semibold block mb-1">Chain condition</label>
+                              <select value={editForm.chainCondition} disabled={readOnly}
+                                onChange={(e) => setEditForm({ ...editForm, chainCondition: e.target.value })}
+                                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent">
+                                <option value="UNACKNOWLEDGED">UNACKNOWLEDGED</option>
+                                <option value="UNSTARTED">UNSTARTED</option>
+                                <option value="UNRESOLVED">UNRESOLVED</option>
+                                <option value="REOPENED">REOPENED</option>
+                              </select>
+                            </div>
+                            <label className="flex items-center gap-2 text-xs font-semibold">
+                              <input type="checkbox" checked={Boolean(editForm.chainReassign)} disabled={readOnly}
+                                onChange={(e) => setEditForm({ ...editForm, chainReassign: e.target.checked })} />
+                              Reassign when this level fires
+                            </label>
+                            <label className="flex items-center gap-2 text-xs font-semibold">
+                              <input type="checkbox" checked={Boolean(editForm.chainRaise)} disabled={readOnly}
+                                onChange={(e) => setEditForm({ ...editForm, chainRaise: e.target.checked })} />
+                              Raise priority when this level fires
+                            </label>
+                            <div className="sm:col-span-2">
+                              <label className="text-xs font-semibold block mb-1">Notify roles (comma separated)</label>
+                              <Input value={editForm.chainNotify} disabled={readOnly}
+                                onChange={(e) => setEditForm({ ...editForm, chainNotify: e.target.value })}
+                                className="h-9 text-xs" />
+                            </div>
+                          </>
+                        )}
+                        <div className="sm:col-span-2 space-y-2 rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                          <label className="text-xs font-semibold block">Hostel holidays (YYYY-MM-DD, comma separated). Applies to every department.</label>
                           <Input
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={editForm.maxActiveJobsPerEmployee}
-                            onChange={(e) => setEditForm({ ...editForm, maxActiveJobsPerEmployee: Number(e.target.value) })}
+                            value={holidayDraft ?? (settingsDoc?.operationalCalendar?.holidays || []).join(", ")}
+                            disabled={readOnly}
+                            onChange={(e) => setHolidayDraft(e.target.value)}
                             className="h-9 text-xs"
+                            placeholder="2026-01-26, 2026-08-15"
                           />
+                          {!readOnly && (
+                            <Button type="button" size="sm" variant="outline" className="cursor-pointer"
+                              disabled={saveCalendarMutation.isPending}
+                              onClick={() => {
+                                const holidays = (holidayDraft ?? (settingsDoc?.operationalCalendar?.holidays || []).join(", "))
+                                  .split(",").map(s => s.trim()).filter(Boolean);
+                                saveCalendarMutation.mutate(holidays);
+                              }}>
+                              {saveCalendarMutation.isPending ? "Saving calendar..." : "Save hostel calendar"}
+                            </Button>
+                          )}
                         </div>
+                        <div className="sm:col-span-2 space-y-2 rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                          <label className="text-xs font-semibold block">Category intake</label>
+                          <select value={intakeCategoryId} disabled={readOnly} onChange={(e) => setIntakeCategoryId(e.target.value)}
+                            className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent">
+                            <option value="">Select a category</option>
+                            {intakeCategories.filter((c) => String(c.departmentId) === String(departmentId)).map((c) => (
+                              <option key={c.id} value={c.id}>{c.name}</option>
+                            ))}
+                          </select>
+                          <Input value={intakeFieldLabel} disabled={readOnly} placeholder="Required extra question, e.g. Leak location"
+                            onChange={(e) => setIntakeFieldLabel(e.target.value)} className="h-9 text-xs" />
+                          <div className="grid grid-cols-2 gap-2">
+                            <Input value={intakeReopenLimit} disabled={readOnly} placeholder="Reopen limit (0-10)"
+                              onChange={(e) => setIntakeReopenLimit(e.target.value)} className="h-9 text-xs" />
+                            <Input value={intakeAutoCloseDays} disabled={readOnly} placeholder="Auto-close days (1-90)"
+                              onChange={(e) => setIntakeAutoCloseDays(e.target.value)} className="h-9 text-xs" />
+                          </div>
+                          <label className="flex items-center gap-2 text-xs font-semibold">
+                            <input type="checkbox" checked={intakeAfterPhoto} disabled={readOnly} onChange={(e) => setIntakeAfterPhoto(e.target.checked)} />
+                            Require an after photo before resolve
+                          </label>
+                          {!readOnly && (
+                            <Button type="button" size="sm" variant="outline" className="cursor-pointer" disabled={!intakeCategoryId || saveIntakeMutation.isPending}
+                              onClick={() => saveIntakeMutation.mutate()}>
+                              {saveIntakeMutation.isPending ? "Saving intake..." : "Save category intake"}
+                            </Button>
+                          )}
+                        </div>
+                        <PolicyNumberField label="Max Active Jobs / Employee" min={1} max={100} value={editForm.maxActiveJobsPerEmployee}
+                          disabled={readOnly} onChange={(v) => setEditForm({ ...editForm, maxActiveJobsPerEmployee: v })} />
+                        <PolicyNumberField label="Workload Weight: Pending Job" min={0} max={10} step={0.5} value={editForm.weightPending}
+                          disabled={readOnly} hint="Score added per pending job when balancing" onChange={(v) => setEditForm({ ...editForm, weightPending: v })} />
+                        <PolicyNumberField label="Workload Weight: Overdue Job" min={0} max={10} step={0.5} value={editForm.weightOverdue}
+                          disabled={readOnly} hint="Score added per overdue job when balancing" onChange={(v) => setEditForm({ ...editForm, weightOverdue: v })} />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <PolicyToggle id="autoAssignIndividual" label="Auto-assign to an individual employee" checked={editForm.autoAssignIndividual}
+                          disabled={readOnly} hint="Off = complaints wait in the department queue for manual assignment"
+                          onChange={(v) => setEditForm({ ...editForm, autoAssignIndividual: v })} />
+                        <PolicyToggle id="autoReassignOnAckTimeout" label="Auto-reassign when acknowledgement deadline passes" checked={editForm.autoReassignOnAckTimeout}
+                          disabled={readOnly} onChange={(v) => setEditForm({ ...editForm, autoReassignOnAckTimeout: v })} />
                       </div>
                     </div>
 
@@ -820,28 +1051,41 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
                       <h5 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Time-Based Escalation Policies</h5>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="text-xs font-semibold block mb-1">Unresolved Escalation Threshold (Hours)</label>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={168}
-                            value={editForm.unresolvedThresholdHours}
-                            onChange={(e) => setEditForm({ ...editForm, unresolvedThresholdHours: Number(e.target.value) })}
-                            className="h-9 text-xs"
-                          />
+                        <PolicyNumberField label="Unresolved Escalation Threshold (Hours)" min={1} max={720} value={editForm.unresolvedThresholdHours}
+                          disabled={readOnly} onChange={(v) => setEditForm({ ...editForm, unresolvedThresholdHours: v })} />
+                        <PolicyNumberField label="Acknowledgment Deadline (Minutes)" min={5} max={1440} value={editForm.ackDeadlineMinutes}
+                          disabled={readOnly} onChange={(v) => setEditForm({ ...editForm, ackDeadlineMinutes: v })} />
+                        <PolicyNumberField label="Start-Work Deadline after Acceptance (Minutes)" min={5} max={2880} value={editForm.startDeadlineMinutes}
+                          disabled={readOnly} onChange={(v) => setEditForm({ ...editForm, startDeadlineMinutes: v })} />
+                        <PolicyNumberField label="In-Progress Resolution Deadline (Minutes)" min={15} max={43200} value={editForm.resolveDeadlineMinutes}
+                          disabled={readOnly} onChange={(v) => setEditForm({ ...editForm, resolveDeadlineMinutes: v })} />
+                        <PolicyNumberField label="Re-Escalation Interval (Minutes)" min={15} max={2880} value={editForm.reEscalationIntervalMinutes}
+                          disabled={readOnly} hint="Minimum gap before the same complaint escalates again" onChange={(v) => setEditForm({ ...editForm, reEscalationIntervalMinutes: v })} />
+                      </div>
+                      <div>
+                        <p className="text-xs font-semibold mb-1">Resolution SLA by Priority (Hours) — must satisfy Emergency ≤ High ≤ Normal ≤ Low</p>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          {["emergency", "high", "normal", "low"].map((tier) => (
+                            <PolicyNumberField key={tier} label={tier.charAt(0).toUpperCase() + tier.slice(1)} min={0.5} max={720} step={0.5}
+                              value={editForm.priorityThresholdsHours?.[tier]} disabled={readOnly}
+                              onChange={(v) => setEditForm({ ...editForm, priorityThresholdsHours: { ...editForm.priorityThresholdsHours, [tier]: v } })} />
+                          ))}
                         </div>
-                        <div>
-                          <label className="text-xs font-semibold block mb-1">Acknowledgment Deadline (Minutes)</label>
-                          <Input
-                            type="number"
-                            min={5}
-                            max={1440}
-                            value={editForm.ackDeadlineMinutes}
-                            onChange={(e) => setEditForm({ ...editForm, ackDeadlineMinutes: Number(e.target.value) })}
-                            className="h-9 text-xs"
-                          />
-                        </div>
+                      </div>
+                    </div>
+
+                    {/* Behaviour Flags */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                      <h5 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Department Behaviour</h5>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {DEPT_FLAG_FIELDS.map((f) => {
+                          const lockedConfidential = f.key === "confidential" && (dept?.code === "ANTI_RAGGING" || dept?.flags?.confidential === true);
+                          return (
+                            <PolicyToggle key={f.key} id={`flag-${f.key}`} label={f.label} hint={lockedConfidential ? "Irreversible: confidentiality cannot be turned off" : f.hint}
+                              checked={Boolean(editForm.flags?.[f.key])} disabled={readOnly || lockedConfidential}
+                              onChange={(v) => setEditForm({ ...editForm, flags: { ...editForm.flags, [f.key]: v } })} />
+                          );
+                        })}
                       </div>
                     </div>
 
@@ -1090,12 +1334,29 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                               complaintCategories: categoriesArray,
                               workloadPolicy: {
                                 balancingStrategy: editForm.balancingStrategy,
-                                maxActiveJobsPerEmployee: Number(editForm.maxActiveJobsPerEmployee) || 10
+                                maxActiveJobsPerEmployee: editForm.maxActiveJobsPerEmployee,
+                                weightPending: editForm.weightPending,
+                                weightOverdue: editForm.weightOverdue,
+                                autoAssignIndividual: editForm.autoAssignIndividual,
+                                autoReassignOnAckTimeout: editForm.autoReassignOnAckTimeout
                               },
                               escalationPolicy: {
-                                unresolvedThresholdHours: Number(editForm.unresolvedThresholdHours) || 48,
-                                ackDeadlineMinutes: Number(editForm.ackDeadlineMinutes) || 120
+                                unresolvedThresholdHours: editForm.unresolvedThresholdHours,
+                                ackDeadlineMinutes: editForm.ackDeadlineMinutes,
+                                startDeadlineMinutes: editForm.startDeadlineMinutes,
+                                resolveDeadlineMinutes: editForm.resolveDeadlineMinutes,
+                                reEscalationIntervalMinutes: editForm.reEscalationIntervalMinutes,
+                                priorityThresholdsHours: editForm.priorityThresholdsHours
                               },
+                              flags: editForm.flags,
+                              businessHoursSla: Boolean(editForm.businessHoursSla),
+                              escalationChain: editForm.useEscalationChain ? [{
+                                order: 1,
+                                afterMinutes: Number(editForm.chainAfterMinutes) || 60,
+                                condition: editForm.chainCondition,
+                                actions: ["NOTIFY", ...(editForm.chainReassign ? ["REASSIGN"] : []), ...(editForm.chainRaise ? ["RAISE_PRIORITY"] : [])],
+                                notifyRoles: String(editForm.chainNotify || "").split(",").map(s => s.trim().toUpperCase()).filter(Boolean)
+                              }] : [],
                               notificationRecipients: editForm.notificationRecipients,
                               notificationConfig: editForm.notificationConfig,
                               isActive: editForm.isActive

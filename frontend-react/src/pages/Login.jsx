@@ -12,6 +12,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeButton } from "@/components/hms/app-shell";
 import { AuthContext } from "@/context/AuthContext";
 import api from "@/services/api";
+import { getHomeRoute } from "@/lib/clearance";
 
 const STUDENT_EMAIL_DOMAIN = "@ms.pict.edu";
 
@@ -242,26 +243,7 @@ export default function Login() {
     try {
       const res = await login(email.trim(), password);
       const loggedUser = res?.user || JSON.parse(sessionStorage.getItem("user"));
-
-      if (loggedUser?.role === "MAIN_ADMIN") {
-        navigate("/main-admin-dashboard");
-      } else if (loggedUser?.dashboardPermissions?.includes("SECURITY")) {
-        navigate("/security-dashboard");
-      } else if (loggedUser?.dashboardPermissions?.includes("ANTI_RAGGING")) {
-        navigate("/anti-ragging-dashboard");
-      } else if (loggedUser?.role === "HEADWARDEN") {
-        navigate("/headwarden-dashboard");
-      } else if (loggedUser?.role === "WARDEN") {
-        navigate("/admin-dashboard");
-      } else if (loggedUser?.role === "STAFF") {
-        navigate("/staff-dashboard");
-      } else if (loggedUser?.role === "INCHARGE") {
-        navigate("/incharge-dashboard");
-      } else if (loggedUser?.role === "WIFI_INCHARGE") {
-        navigate("/wifi-dashboard");
-      } else {
-        navigate("/student-dashboard");
-      }
+      navigate(getHomeRoute(loggedUser));
     } catch (err) {
       if (!err.response) {
         setError("Network error: Unable to connect to backend server on port 5000.");

@@ -222,8 +222,11 @@ mongoose.connect(MONGO_URI, {
         const { recoverPendingOutbox } = require("./socket");
         const { cleanupOrphanedMedia } = require("./services/mediaRetentionService");
 
-        // Synchronize 77-room occupancy status and track over-capacity rooms
-        syncRoomOccupancy().catch(err => logger.error("syncRoomOccupancy startup error:", err));
+        // Load the admin-managed room layout, then synchronize occupancy and flag over-capacity rooms
+        const { initTopology, releaseExpiredBlocks } = require("./services/topologyService");
+        initTopology()
+            .then(() => syncRoomOccupancy())
+            .catch(err => logger.error("Room layout / occupancy startup error:", err));
         // Backfill existing registered student accounts into authorized roster (zero lockouts)
         backfillExistingStudents().catch(err => logger.error("backfillExistingStudents startup error:", err));
         // Bootstrap 7 departments, categories, templates and initial MAIN_ADMIN
@@ -231,18 +234,25 @@ mongoose.connect(MONGO_URI, {
         bootstrapDepartmentsAndTemplates().catch(err => logger.error("bootstrapDepartments startup error:", err));
 
         // ─── Distributed-Lock Scheduled Jobs ──────────────────────────────────
-        const run5MinCycle = () => {
-            runScheduledJob("SLA_ESCALATION_SCAN", evaluateEscalations, { leaseMs: 4 * 60 * 1000 });
-            runScheduledJob("OVERDUE_ACK_SCAN", async () => ({ newlyFlagged: await checkOverdueAcknowledgements() }), { leaseMs: 4 * 60 * 1000 });
-            runScheduledJob("SLA_BREACH_SCAN", async () => ({ newlyBreached: await checkSLABreaches() }), { leaseMs: 4 * 60 * 1000 });
+        const run5MinCycle = async () => {
             runScheduledJob("DELEGATION_EXPIRY_SCAN", expireStaleDelegations, { leaseMs: 4 * 60 * 1000 });
             runScheduledJob("STAFF_LEAVE_SCAN", processScheduledLeaves, { leaseMs: 4 * 60 * 1000 });
             runScheduledJob("NOTIFICATION_RETRY_SCAN", () => retryFailedNotifications({ maxAttempts: 5, limit: 50 }), { leaseMs: 4 * 60 * 1000 });
             runScheduledJob("OUTBOX_RECOVERY", recoverPendingOutbox, { leaseMs: 4 * 60 * 1000 });
+            runScheduledJob("CLEARANCE_EXPIRY_SCAN", () => require("./services/clearanceService").expireClearances(), { leaseMs: 4 * 60 * 1000 });
+            // Every instance refreshes its room cache; only the lock holder releases expired maintenance blocks
+            runScheduledJob("ROOM_BLOCK_RELEASE_SCAN", releaseExpiredBlocks, { leaseMs: 4 * 60 * 1000 });
+            require("./utils/hostelRooms").loadRoomCache().catch(() => {});
+            // Complaint scans run in sequence so they never mutate the same complaints concurrently
+            await runScheduledJob("SLA_BREACH_SCAN", async () => ({ newlyBreached: await checkSLABreaches() }), { leaseMs: 4 * 60 * 1000 });
+            await runScheduledJob("OVERDUE_ACK_SCAN", async () => ({ newlyFlagged: await checkOverdueAcknowledgements() }), { leaseMs: 4 * 60 * 1000 });
+            await runScheduledJob("SLA_ESCALATION_SCAN", evaluateEscalations, { leaseMs: 4 * 60 * 1000 });
+            await runScheduledJob("INTAKE_AUTOCLOSE_SCAN", () => require("./utils/intakeWorkflow").autoCloseAwaitingConfirmation(), { leaseMs: 4 * 60 * 1000 });
         };
+        const runCycleSafely = () => run5MinCycle().catch(err => logger.error("[JobScheduler] 5-minute cycle error:", { error: err.message }));
 
-        run5MinCycle();
-        setInterval(run5MinCycle, 5 * 60 * 1000);
+        runCycleSafely();
+        setInterval(runCycleSafely, 5 * 60 * 1000);
 
         // Daily IST (Asia/Kolkata) Operational Report — idempotent once per IST calendar day
         const runDailyIstReport = () => runScheduledJob("DAILY_OPERATIONAL_REPORT", generateDailyOperationalReport, {

@@ -129,6 +129,13 @@ const InstitutionalSettingsSchema = new mongoose.Schema({
         }
     },
 
+    operationalCalendar: {
+        workingDays: { type: [Number], default: [1, 2, 3, 4, 5, 6] },
+        startMinutes: { type: Number, default: 540 },
+        endMinutes: { type: Number, default: 1080 },
+        holidays: { type: [String], default: [] }
+    },
+
     updatedBy: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "User",

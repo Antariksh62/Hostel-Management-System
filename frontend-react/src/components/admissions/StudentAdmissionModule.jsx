@@ -37,6 +37,7 @@ import {
 import { toast } from "sonner";
 import { AuthContext } from "@/context/AuthContext";
 import api from "@/services/api";
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
@@ -58,6 +59,7 @@ const MANDATORY_FIELDS = [
 
 export default function StudentAdmissionModule() {
   const { user } = useContext(AuthContext);
+  const roomInventory = useRoomInventory();
 
   // Tabs: 'roster' | 'upload' | 'pending' | 'approved' | 'rejected' | 'revoked' | 'registration' | 'batches' | 'audit'
   const [activeTab, setActiveTab] = useState("roster");
@@ -1932,7 +1934,9 @@ export default function StudentAdmissionModule() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Room Number (77 rooms: 101–509)</label>
+                <label className="text-xs font-semibold text-foreground">
+                  Room Number{roomInventory.isLoaded ? ` (${roomInventory.totalRooms} rooms: ${roomInventory.rangeLabel})` : ""}
+                </label>
                 <input
                   type="text"
                   value={addStudentForm.doorNumber}
@@ -2072,7 +2076,7 @@ export default function StudentAdmissionModule() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Room Number (101–509)</label>
+                <label className="text-xs font-semibold text-foreground">Room Number{roomInventory.rangeLabel ? ` (${roomInventory.rangeLabel})` : ""}</label>
                 <input
                   type="text"
                   value={editStudentForm.doorNumber}

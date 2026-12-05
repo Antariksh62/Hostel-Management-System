@@ -22,7 +22,7 @@
  */
 
 import React, { useState, useEffect, Suspense, useContext } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -40,7 +40,6 @@ import {
   TrendingUp,
   UserCheck,
   Users,
-  Wifi,
   Wrench,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -78,7 +77,6 @@ export default function InchargeDashboard() {
   const { user } = useContext(AuthContext);
   const { socket } = useSocket();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -328,7 +326,7 @@ export default function InchargeDashboard() {
                 <div className="flex items-center justify-between pb-3 border-b border-border">
                   <div className="flex items-center gap-2">
                     <ClipboardList className="size-5 text-primary" />
-                    <span className="text-sm font-semibold">Authoritative 77-Room Spatial Heatmap & Complaint Intelligence</span>
+                    <span className="text-sm font-semibold">Hostel Spatial Heatmap & Complaint Intelligence</span>
                   </div>
                   <button
                     type="button"
@@ -364,7 +362,7 @@ export default function InchargeDashboard() {
                 <div className="flex items-center justify-between pb-3 border-b border-border">
                   <div className="flex items-center gap-2">
                     <UserCheck className="size-5 text-primary" />
-                    <span className="text-sm font-semibold">Residents Directory & 77-Room Occupancy (Capacity: Max 2/Room)</span>
+                    <span className="text-sm font-semibold">Residents Directory & Room Occupancy</span>
                   </div>
                   <button
                     type="button"
@@ -507,20 +505,6 @@ export default function InchargeDashboard() {
                     <span className="text-[11px] text-muted-foreground mt-0.5">Roster & OTP access</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => navigate('/wifi-dashboard')}
-                    className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
-                  >
-                    <div className="flex items-center justify-between w-full mb-3">
-                      <span className="p-2 rounded-xl bg-violet-500/10 text-violet-600 group-hover:bg-violet-600 group-hover:text-white transition-colors">
-                        <Wifi className="size-4.5" />
-                      </span>
-                      <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-violet-600">Portal →</span>
-                    </div>
-                    <span className="text-xs font-bold text-foreground">Wi-Fi Dashboard</span>
-                    <span className="text-[11px] text-muted-foreground mt-0.5">Networking & APs</span>
-                  </button>
                 </div>
 
                 {/* Real-time Operational KPI Strip */}

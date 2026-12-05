@@ -5,6 +5,38 @@ const Department = require("../models/Department");
 const { User } = require("../models/User");
 const { broadcastNotification } = require("../services/notificationService");
 const { emitComplaintAssigned, emitComplaintStatusUpdated } = require("../socket");
+const { hasAntiRaggingAccess, canAccessComplaint, AR_DENIED_RESPONSE } = require("../utils/antiRaggingAccess");
+const { getConfidentialDepartmentIds } = require("../utils/departmentPolicy");
+
+const UNAVAILABLE_STATUSES = ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"];
+
+/**
+ * Unavailable employees only take new work for Emergency complaints or with an explicit override reason (audited).
+ * Returns an error payload when blocked, otherwise null.
+ */
+async function checkAvailabilityOverride(employee, complaint, body = {}) {
+    const isUnavailable = employee.isAvailable === false || UNAVAILABLE_STATUSES.includes(employee.availabilityStatus);
+    if (!isUnavailable) return null;
+    const overrideReason = String(body?.overrideReason || "").trim();
+    const isEmergency = complaint.priority === "Emergency" || Boolean(body?.emergencyOverride && overrideReason);
+    if (!isEmergency) {
+        return {
+            message: `Claim blocked: The employee's availability status is '${employee.availabilityStatus || "OFF_DUTY"}'. Update availability or provide an authorized emergency override reason.`,
+            code: "EMPLOYEE_UNAVAILABLE"
+        };
+    }
+    await AuditLog.create({
+        action: "UNAVAILABLE_CLAIM_OVERRIDE",
+        performedBy: { id: employee._id, name: employee.name, role: employee.role, email: employee.email || "" },
+        target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
+        details: {
+            availabilityStatus: employee.availabilityStatus,
+            priority: complaint.priority,
+            overrideReason: overrideReason || "Emergency priority response"
+        }
+    }).catch(() => {});
+    return null;
+}
 
 /**
  * Returns department info, supervisor status, and team summary for authenticated staff.
@@ -16,16 +48,9 @@ exports.getMyDepartmentInfo = async (req, res) => {
 
         let department = staff.departmentId;
 
-        // Fallback: match by staffRole or permissions if not directly assigned
-        if (!department) {
-            const roleMatch = staff.staffRole || "";
-            if (roleMatch.match(/plumb/i)) department = await Department.findOne({ code: "PLUMBING" }).lean();
-            else if (roleMatch.match(/elect/i)) department = await Department.findOne({ code: "ELECTRICAL" }).lean();
-            else if (roleMatch.match(/carpent|furn|work/i)) department = await Department.findOne({ code: "WORKSHOP" }).lean();
-            else if (roleMatch.match(/clean|house/i)) department = await Department.findOne({ code: "CLEANING" }).lean();
-            else if (roleMatch.match(/secur/i)) department = await Department.findOne({ code: "SECURITY" }).lean();
-            else if (roleMatch.match(/ragging/i)) department = await Department.findOne({ code: "ANTI_RAGGING" }).lean();
-            else if (staff.role === "WIFI_INCHARGE") department = await Department.findOne({ code: "WIFI" }).lean();
+        // Department comes only from explicit assignment (never inferred from free-text designations)
+        if (!department && staff.role === "WIFI_INCHARGE") {
+            department = await Department.findOne({ code: "WIFI" }).lean();
         }
 
         if (!department) {
@@ -86,17 +111,10 @@ exports.getDepartmentComplaints = async (req, res) => {
 
         const { status, scope, search } = req.query;
 
+        // Department comes only from explicit assignment (never inferred from free-text designations)
         let deptId = staff.departmentId;
-        if (!deptId) {
-            const roleMatch = staff.staffRole || "";
-            let deptDoc = null;
-            if (roleMatch.match(/plumb/i)) deptDoc = await Department.findOne({ code: "PLUMBING" });
-            else if (roleMatch.match(/elect/i)) deptDoc = await Department.findOne({ code: "ELECTRICAL" });
-            else if (roleMatch.match(/carpent|furn|work/i)) deptDoc = await Department.findOne({ code: "WORKSHOP" });
-            else if (roleMatch.match(/clean|house/i)) deptDoc = await Department.findOne({ code: "CLEANING" });
-            else if (roleMatch.match(/secur/i)) deptDoc = await Department.findOne({ code: "SECURITY" });
-            else if (roleMatch.match(/ragging/i)) deptDoc = await Department.findOne({ code: "ANTI_RAGGING" });
-            else if (staff.role === "WIFI_INCHARGE") deptDoc = await Department.findOne({ code: "WIFI" });
+        if (!deptId && staff.role === "WIFI_INCHARGE") {
+            const deptDoc = await Department.findOne({ code: "WIFI" });
             if (deptDoc) deptId = deptDoc._id;
         }
 
@@ -110,21 +128,15 @@ exports.getDepartmentComplaints = async (req, res) => {
             filter.assignedTo = staff._id;
         }
 
-        // Anti-Ragging isolation barrier
-        const antiRaggingDept = await Department.findOne({ code: "ANTI_RAGGING" });
-        const isAntiRaggingAuthorized = ["MAIN_ADMIN", "INCHARGE"].includes(req.user.role) ||
-            (staff.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-            (deptId && antiRaggingDept && String(deptId) === String(antiRaggingDept._id));
-
-        if (!isAntiRaggingAuthorized) {
+        // Anti-Ragging isolation barrier (department membership never grants access)
+        if (!hasAntiRaggingAccess(staff)) {
             filter.isAntiRagging = { $ne: true };
             filter.isConfidential = { $ne: true };
-            if (antiRaggingDept) {
-                if (filter.departmentId && typeof filter.departmentId === "object" && filter.departmentId.$in) {
-                    filter.departmentId.$in = filter.departmentId.$in.filter(d => String(d) !== String(antiRaggingDept._id));
-                } else {
-                    filter.departmentId = { $ne: antiRaggingDept._id };
-                }
+            const confidentialIds = (await getConfidentialDepartmentIds()).map(String);
+            if (filter.departmentId?.$in) {
+                filter.departmentId.$in = filter.departmentId.$in.filter(d => !confidentialIds.includes(String(d)));
+            } else if (confidentialIds.length) {
+                filter.departmentId = { $nin: confidentialIds };
             }
         }
 
@@ -244,35 +256,17 @@ exports.claimComplaint = async (req, res) => {
 
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+        if (!canAccessComplaint(staff, complaint)) return res.status(403).json(AR_DENIED_RESPONSE);
 
-        // Prevent manual claims by unavailable employees unless emergency or explicit override reason
-        const isUnavailable = staff.isAvailable === false || ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"].includes(staff.availabilityStatus);
-        if (isUnavailable) {
-            const isEmergency = complaint.priority === "Emergency" || Boolean(req.body?.emergencyOverride && String(req.body?.overrideReason || "").trim());
-            if (!isEmergency) {
-                return res.status(403).json({
-                    message: `Claim blocked: Your availability status is '${staff.availabilityStatus || "OFF_DUTY"}'. Update availability or provide an authorized emergency override reason.`,
-                    code: "EMPLOYEE_UNAVAILABLE"
-                });
-            }
-            const AuditLog = require("../models/AuditLog");
-            await AuditLog.create({
-                action: "UNAVAILABLE_CLAIM_OVERRIDE",
-                performedBy: { id: staff._id, name: staff.name, role: staff.role, email: staff.email || "" },
-                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
-                details: {
-                    availabilityStatus: staff.availabilityStatus,
-                    priority: complaint.priority,
-                    overrideReason: String(req.body?.overrideReason || "Emergency priority response").trim()
-                }
-            }).catch(() => {});
-        }
-
-        // Ensure complaint belongs to staff member's department
+        // Ensure complaint belongs to staff member's department (unrouted complaints are management-only)
         const authorizedDeptIds = [String(staff.departmentId), ...(staff.authorizedDepartments || []).map(String)];
-        if (complaint.departmentId && !authorizedDeptIds.includes(String(complaint.departmentId))) {
+        if (!complaint.departmentId || !authorizedDeptIds.includes(String(complaint.departmentId))) {
             return res.status(403).json({ message: "Access denied: This complaint does not belong to your department." });
         }
+
+        // Prevent manual claims by unavailable employees unless emergency or explicit override reason
+        const availabilityBlock = await checkAvailabilityOverride(staff, complaint, req.body);
+        if (availabilityBlock) return res.status(403).json(availabilityBlock);
 
         const expectedVersion = req.body?.expectedVersion !== undefined ? req.body.expectedVersion : req.body?.version;
         if (expectedVersion !== undefined && complaint.__v !== Number(expectedVersion)) {
@@ -399,8 +393,9 @@ exports.assignDepartmentComplaint = async (req, res) => {
         if (!staffId) return res.status(400).json({ message: "Target staffId is required." });
 
         const caller = await User.findById(req.user.id);
+        if (!caller) return res.status(404).json({ message: "User not found" });
         const targetStaff = await User.findById(staffId);
-        if (!targetStaff || !["STAFF", "WIFI_INCHARGE"].includes(targetStaff.role)) {
+        if (!targetStaff || !["STAFF", "WIFI_INCHARGE"].includes(targetStaff.role) || targetStaff.isActive === false) {
             return res.status(404).json({ message: "Target staff member not found." });
         }
 
@@ -413,29 +408,30 @@ exports.assignDepartmentComplaint = async (req, res) => {
 
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
-
-        // Prevent manual claims by unavailable employees unless emergency or explicit override reason
-        const isUnavailable = staff.isAvailable === false || ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"].includes(staff.availabilityStatus);
-        if (isUnavailable) {
-            const isEmergency = complaint.priority === "Emergency" || Boolean(req.body?.emergencyOverride && String(req.body?.overrideReason || "").trim());
-            if (!isEmergency) {
-                return res.status(403).json({
-                    message: `Claim blocked: Your availability status is '${staff.availabilityStatus || "OFF_DUTY"}'. Update availability or provide an authorized emergency override reason.`,
-                    code: "EMPLOYEE_UNAVAILABLE"
-                });
-            }
-            const AuditLog = require("../models/AuditLog");
-            await AuditLog.create({
-                action: "UNAVAILABLE_CLAIM_OVERRIDE",
-                performedBy: { id: staff._id, name: staff.name, role: staff.role, email: staff.email || "" },
-                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
-                details: {
-                    availabilityStatus: staff.availabilityStatus,
-                    priority: complaint.priority,
-                    overrideReason: String(req.body?.overrideReason || "Emergency priority response").trim()
-                }
-            }).catch(() => {});
+        if (!canAccessComplaint(caller, complaint)) return res.status(403).json(AR_DENIED_RESPONSE);
+        if (!canAccessComplaint(targetStaff, complaint)) {
+            return res.status(400).json({
+                message: "Cannot assign a confidential Anti-Ragging complaint to a staff member without Anti-Ragging clearance.",
+                code: "ANTI_RAGGING_CLEARANCE_REQUIRED"
+            });
         }
+
+        // Department scope: target must belong to the complaint's department; supervisors only within their own
+        const complaintDept = String(complaint.departmentId || "");
+        const inDept = (u) => [String(u.departmentId || ""), ...(u.authorizedDepartments || []).map(String)].includes(complaintDept);
+        if (!complaintDept || !inDept(targetStaff)) {
+            return res.status(400).json({ message: "Target staff member does not belong to this complaint's department." });
+        }
+        if (!isManagement && !inDept(caller)) {
+            return res.status(403).json({
+                message: "Access denied: Department supervisors can only assign complaints within their own department.",
+                code: "UNAUTHORIZED_DEPARTMENT_ACCESS"
+            });
+        }
+
+        // Unavailable target staff only receive work for emergencies or with an explicit override reason
+        const availabilityBlock = await checkAvailabilityOverride(targetStaff, complaint, req.body);
+        if (availabilityBlock) return res.status(403).json(availabilityBlock);
 
         const now = new Date();
         const prevStaffId = complaint.assignedTo;
@@ -888,7 +884,7 @@ exports.recordDelay = async (req, res) => {
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found." });
 
-        if (complaint.assignedTo && String(complaint.assignedTo) !== String(req.user.id)) {
+        if (String(complaint.assignedTo || "") !== String(req.user.id)) {
             return res.status(403).json({ message: "Access denied: Complaint is not assigned to you." });
         }
 
@@ -939,41 +935,7 @@ exports.getComplaintTimeline = async (req, res) => {
         const complaint = await Complaint.findById(id);
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
-        // Prevent manual claims by unavailable employees unless emergency or explicit override reason
-        const isUnavailable = staff.isAvailable === false || ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"].includes(staff.availabilityStatus);
-        if (isUnavailable) {
-            const isEmergency = complaint.priority === "Emergency" || Boolean(req.body?.emergencyOverride && String(req.body?.overrideReason || "").trim());
-            if (!isEmergency) {
-                return res.status(403).json({
-                    message: `Claim blocked: Your availability status is '${staff.availabilityStatus || "OFF_DUTY"}'. Update availability or provide an authorized emergency override reason.`,
-                    code: "EMPLOYEE_UNAVAILABLE"
-                });
-            }
-            const AuditLog = require("../models/AuditLog");
-            await AuditLog.create({
-                action: "UNAVAILABLE_CLAIM_OVERRIDE",
-                performedBy: { id: staff._id, name: staff.name, role: staff.role, email: staff.email || "" },
-                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
-                details: {
-                    availabilityStatus: staff.availabilityStatus,
-                    priority: complaint.priority,
-                    overrideReason: String(req.body?.overrideReason || "Emergency priority response").trim()
-                }
-            }).catch(() => {});
-        }
-
-        // Anti-ragging isolation
-        if (complaint.isAntiRagging || complaint.isConfidential || (complaint.category && complaint.category.match(/ragging/i))) {
-            const isAuthorizedAdmin = ["MAIN_ADMIN", "INCHARGE"].includes(req.user?.role);
-            const isAntiRaggingSpecialist = (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING");
-            const isStudentOwner = String(complaint.studentId) === String(req.user.id);
-            if (!isAuthorizedAdmin && !isAntiRaggingSpecialist && !isStudentOwner) {
-                return res.status(403).json({
-                    message: "Access denied: Strictly confidential Anti-Ragging clearance required",
-                    code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
-                });
-            }
-        }
+        if (!canAccessComplaint(req.user, complaint)) return res.status(403).json(AR_DENIED_RESPONSE);
 
         // Student isolation: must be owner or roommate
         if (req.user.role === "STUDENT" && String(complaint.studentId) !== String(req.user.id)) {
@@ -983,9 +945,12 @@ exports.getComplaintTimeline = async (req, res) => {
             }
         }
 
-        // Staff isolation: If staff, must be assigned to them or supervisor
-        if (req.user.role === "STAFF" && String(complaint.assignedTo) !== String(req.user.id) && !req.user.isSupervisor) {
-            return res.status(403).json({ message: "Access denied: You can only view timeline for complaints assigned to you." });
+        // Staff isolation: assigned staff, or a supervisor of the complaint's department
+        if (req.user.role === "STAFF" && String(complaint.assignedTo) !== String(req.user.id)) {
+            const deptIds = [String(req.user.departmentId || ""), ...(req.user.authorizedDepartments || []).map(String)];
+            if (!req.user.isSupervisor || !complaint.departmentId || !deptIds.includes(String(complaint.departmentId))) {
+                return res.status(403).json({ message: "Access denied: You can only view timeline for complaints assigned to you." });
+            }
         }
 
         let events = await ComplaintEvent.find({ complaintId: complaint._id }).sort({ timestamp: 1 }).lean();

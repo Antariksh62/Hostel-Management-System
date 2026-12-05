@@ -1,4 +1,5 @@
-const Complaint = require("../models/Complaint");
+// Service monitoring never includes confidential Anti-Ragging complaints
+const Complaint = require("../utils/antiRaggingAccess").withConfidentialExcluded(require("../models/Complaint"));
 const Incident  = require("../models/Incident");
 const logger    = require("../utils/logger");
 

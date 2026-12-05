@@ -3,6 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const generateTokens = require("../utils/generateTokens");
+const { getEffectivePermissions } = require("../services/permissionService");
 
 // Read at call-time so dotenv is guaranteed to have run already
 const getJwtSecret = () => process.env.JWT_SECRET;
@@ -76,6 +77,7 @@ exports.login = async (req, res) => {
 
         // Create tokens
         const accessToken = await generateTokens(res, user);
+        const permissions = await getEffectivePermissions(user);
 
         res.json({
             token: accessToken,
@@ -101,6 +103,9 @@ exports.login = async (req, res) => {
                 phoneNumber: user.phoneNumber || user.mobileNumber || "",
                 isSupervisor: Boolean(user.isSupervisor),
                 dashboardPermissions: user.dashboardPermissions || [],
+                grantedPermissions: user.grantedPermissions || [],
+                revokedPermissions: user.revokedPermissions || [],
+                permissions,
                 preferredLanguage: user.preferredLanguage || "en",
                 isActive: user.isActive !== false
             }
@@ -146,6 +151,9 @@ exports.getMe = async (req, res) => {
                 phoneNumber: user.phoneNumber || user.mobileNumber || "",
                 isSupervisor: Boolean(user.isSupervisor),
                 dashboardPermissions: user.dashboardPermissions || [],
+                grantedPermissions: user.grantedPermissions || [],
+                revokedPermissions: user.revokedPermissions || [],
+                permissions: req.user.permissions || [],
                 preferredLanguage: user.preferredLanguage || "en",
                 isActive: user.isActive !== false
             }

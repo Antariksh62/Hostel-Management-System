@@ -43,12 +43,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { AuthContext } from "@/context/AuthContext";
 import api from "@/services/api";
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 
 const CATEGORIES_GENERAL = ["Electrical", "Plumbing", "Furniture", "Cleanliness", "Other"];
 
 export default function StaffPerformanceAnalytics() {
   const { user } = useContext(AuthContext);
   const isWarden = user?.role === "WARDEN";
+  const roomInventory = useRoomInventory();
 
   // Filter state
   const [selectedCategory, setSelectedCategory] = useState("ALL");
@@ -302,11 +304,9 @@ export default function StaffPerformanceAnalytics() {
               className="w-full text-xs rounded-md border border-border bg-background px-2.5 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="ALL">All Floors</option>
-              <option value="1">Floor 1 (101–117)</option>
-              <option value="2">Floor 2 (201–217)</option>
-              <option value="3">Floor 3 (301–317)</option>
-              <option value="4">Floor 4 (401–417)</option>
-              <option value="5">Floor 5 (501–509)</option>
+              {roomInventory.floors.map((f) => (
+                <option key={f.floor} value={String(f.floor)}>Floor {f.floor} ({f.first}–{f.last})</option>
+              ))}
             </select>
           </div>
 

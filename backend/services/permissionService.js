@@ -243,6 +243,16 @@ const PERMISSION_CATALOG = [
         isHighPrivilege: true
     },
     {
+        id: "rooms:manage_layout",
+        name: "Manage Hostel Layout",
+        category: "Room management",
+        action: "Configure",
+        description: "Add, re-configure, block for maintenance, and retire hostel rooms and their bed capacities",
+        scope: "Physical hostel layout",
+        consequences: "Changes how many students each room can hold and which rooms accept new allocations.",
+        isHighPrivilege: true
+    },
+    {
         id: "rooms:vacate",
         name: "Vacate & Checkout Rooms",
         category: "Room management",
@@ -831,7 +841,21 @@ async function getEffectivePermissions(user) {
 
     // Filter unregistered or obsolete permissions gracefully (Section 1 edge case 9)
     const upperCatalogIds = ALL_PERMISSION_IDS.map(id => id.toUpperCase());
-    return Array.from(effectiveSet).filter(p => upperCatalogIds.includes(p));
+    const effective = Array.from(effectiveSet).filter(p => upperCatalogIds.includes(p));
+
+    // Immutable guardrail: students never hold staff/management capabilities, whatever the matrix says
+    if (primaryRole === "STUDENT") {
+        const { STUDENT_ALLOWED_CAPABILITIES } = require("./accessPolicy");
+        return effective.filter(p => STUDENT_ALLOWED_CAPABILITIES.includes(p));
+    }
+    return effective;
+}
+
+function assertStudentCapability(role, cleanPerm) {
+    const { STUDENT_ALLOWED_CAPABILITIES } = require("./accessPolicy");
+    if (role === "STUDENT" && !STUDENT_ALLOWED_CAPABILITIES.includes(cleanPerm)) {
+        throw new Error(`Guardrail: students can never be granted '${cleanPerm}'. Allowed student capabilities: ${STUDENT_ALLOWED_CAPABILITIES.join(", ")}.`);
+    }
 }
 
 /**
@@ -1008,6 +1032,7 @@ async function setRolePermission(adminUser, role, permissionId, enabled, reason,
     if (cleanRole === "MAIN_ADMIN" && cleanPerm === "ROLES:MANAGE" && enabled === false) {
         throw new Error("Cannot revoke 'roles:manage' from the MAIN_ADMIN role (system integrity protection).");
     }
+    if (enabled) assertStudentCapability(cleanRole, cleanPerm);
 
     // Get current permissions and normalize to uppercase
     const currentPerms = await getRolePermissions(cleanRole);
@@ -1134,6 +1159,7 @@ async function setUserPermissionOverride(adminUser, targetUserId, permissionId, 
     if (!targetUser) {
         throw new Error("Target user account not found");
     }
+    if (cleanAction === "grant") assertStudentCapability(targetUser.role, cleanPerm);
 
     // Safety checks for Main Admin accounts
     if (targetUser.role === "MAIN_ADMIN" && cleanAction === "revoke") {

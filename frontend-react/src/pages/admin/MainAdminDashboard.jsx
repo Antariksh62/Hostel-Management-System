@@ -40,6 +40,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { AuthContext } from "@/context/AuthContext";
 import { useSocket } from "@/context/SocketContext";
 import api from "@/services/api";
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 import { toast } from "sonner";
 
 // Shared HOIDSS Shell & Intelligence components
@@ -68,6 +69,7 @@ import CategoryDetailView from "@/components/admin/CategoryDetailView";
 const ResidentManagement = React.lazy(() => import("@/pages/residents/ResidentManagement"));
 const StaffPerformanceAnalytics = React.lazy(() => import("@/components/analytics/StaffPerformanceAnalytics"));
 const StudentAdmissionModule = React.lazy(() => import("@/components/admissions/StudentAdmissionModule"));
+const RoomsLayoutManager = React.lazy(() => import("@/components/admin/RoomsLayoutManager"));
 
 const OPERATIONAL_CATEGORY_ICONS = {
   incharge: UserCheck,
@@ -127,6 +129,7 @@ function LoadingFallback({ message = "Loading module..." }) {
 }
 
 export default function MainAdminDashboard() {
+  const roomInventory = useRoomInventory();
   const { user, logout } = useContext(AuthContext);
   const queryClient = useQueryClient();
   const { socket } = useSocket();
@@ -250,7 +253,7 @@ export default function MainAdminDashboard() {
     isActive: true
   });
   const [resetPasswordForm, setResetPasswordForm] = useState({ id: "", name: "", newPassword: "" });
-  const [categoryForm, setCategoryForm] = useState({ name: "", departmentId: "", description: "", defaultPriority: "Medium", isConfidential: false });
+  const [categoryForm, setCategoryForm] = useState({ name: "", departmentId: "", description: "", defaultPriority: "Normal", isConfidential: false });
   const [instanceForm, setInstanceForm] = useState({ name: "", departmentId: "", templateId: "GENERAL_STAFF", activeModules: ["assigned_work", "work_history"] });
   const [transferForm, setTransferForm] = useState({ fromStaffId: "", toStaffId: "", reason: "" });
 
@@ -655,7 +658,7 @@ export default function MainAdminDashboard() {
     onSuccess: () => {
       toast.success("Category created successfully");
       setShowCreateCategory(false);
-      setCategoryForm({ name: "", departmentId: "", description: "", defaultPriority: "Medium", isConfidential: false });
+      setCategoryForm({ name: "", departmentId: "", description: "", defaultPriority: "Normal", isConfidential: false });
       queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
@@ -723,7 +726,7 @@ export default function MainAdminDashboard() {
       case "users":
         return "User & Administrative Access Management";
       case "residents":
-        return "Residents Directory & 77-Room Occupancy";
+        return "Residents Directory & Room Occupancy";
       case "staff":
         return "Staff Workload Oversight & Attribution";
       case "security":
@@ -1079,7 +1082,9 @@ export default function MainAdminDashboard() {
                           <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-teal-600">Rooms →</span>
                         </div>
                         <span className="text-xs font-bold text-foreground">Residents & Rooms</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">77 rooms · 154 beds</span>
+                        <span className="text-[11px] text-muted-foreground mt-0.5">
+                          {roomInventory.isLoaded ? `${roomInventory.totalRooms} rooms · ${roomInventory.totalBeds} beds` : "Room layout"}
+                        </span>
                       </button>
 
                       <button
@@ -1328,7 +1333,7 @@ export default function MainAdminDashboard() {
                       className="text-xs h-8 rounded-xl cursor-pointer"
                     >
                       <Layers className="size-3.5 mr-1.5" />
-                      {showSpatialHeatmap ? "Hide Spatial Heatmap" : "View 77-Room Spatial Heatmap"}
+                      {showSpatialHeatmap ? "Hide Spatial Heatmap" : "View Spatial Heatmap"}
                     </Button>
                     <button
                       type="button"
@@ -1819,7 +1824,7 @@ export default function MainAdminDashboard() {
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
                   <div className="flex items-center gap-2">
                     <UserCheck className="size-5 text-primary" />
-                    <span className="text-sm font-semibold">Residents Directory, Admissions &amp; 77-Room Occupancy (Max 2/Room)</span>
+                    <span className="text-sm font-semibold">Residents Directory, Admissions &amp; Room Layout</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <div className="inline-flex rounded-xl border border-border bg-muted/40 p-1">
@@ -1841,6 +1846,15 @@ export default function MainAdminDashboard() {
                       >
                         Admissions &amp; Import
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setResidentsSubTab("layout")}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                          residentsSubTab === "layout" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Rooms &amp; Layout
+                      </button>
                     </div>
                     <button
                       type="button"
@@ -1852,7 +1866,7 @@ export default function MainAdminDashboard() {
                   </div>
                 </div>
                 <Suspense fallback={<LoadingFallback message={residentsSubTab === "admissions" ? "Loading Student Admissions..." : "Loading Resident & Room Management..."} />}>
-                  {residentsSubTab === "admissions" ? <StudentAdmissionModule /> : <ResidentManagement />}
+                  {residentsSubTab === "admissions" ? <StudentAdmissionModule /> : residentsSubTab === "layout" ? <RoomsLayoutManager /> : <ResidentManagement />}
                 </Suspense>
               </div>
             )}
@@ -3153,7 +3167,7 @@ export default function MainAdminDashboard() {
                   className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                 >
                   <option value="Low">Low</option>
-                  <option value="Medium">Medium</option>
+                  <option value="Normal">Normal</option>
                   <option value="High">High</option>
                   <option value="Emergency">Emergency</option>
                 </select>

@@ -1,5 +1,6 @@
 import React from "react";
-import { HOSTEL_FLOORS, getRoomsForFloor } from "@/lib/hostelRoomsData";
+import { HOSTEL_FLOORS, getRoomsForFloor, isValidRoomId } from "@/lib/hostelRoomsData";
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 import { cn } from "@/lib/utils";
 import { Flame, ShieldAlert, Wifi } from "lucide-react";
 
@@ -23,9 +24,20 @@ export default function HostelFloorMap({
   focusedFloor = null,
   onFocusFloor = () => {},
 }) {
+  // Rooms Main Admin added beyond the architectural drawing (Rooms & Layout) are shown per floor
+  const inventory = useRoomInventory();
+  const extraByFloor = {};
+  for (const r of inventory.rooms) {
+    if (!isValidRoomId(r.roomNumber)) (extraByFloor[r.floor] = extraByFloor[r.floor] || []).push({ id: r.roomNumber, floor: r.floor });
+  }
+  const allFloors = [
+    ...HOSTEL_FLOORS,
+    ...Object.keys(extraByFloor).map(Number).filter((f) => !HOSTEL_FLOORS.some((h) => h.floor === f))
+      .sort((a, b) => a - b).map((f) => ({ floor: f, label: `Floor ${f}`, totalRooms: extraByFloor[f].length, extraOnly: true })),
+  ];
   const displayedFloors = focusedFloor
-    ? HOSTEL_FLOORS.filter((f) => f.floor === focusedFloor)
-    : HOSTEL_FLOORS;
+    ? allFloors.filter((f) => f.floor === focusedFloor)
+    : allFloors;
 
   return (
     <div className="space-y-6">
@@ -39,7 +51,7 @@ export default function HostelFloorMap({
             onClick={() => onFocusFloor(null)}
             className="text-xs font-medium text-primary hover:underline cursor-pointer"
           >
-            ← Return to All 5 Floors
+            ← Return to All Floors
           </button>
         </div>
       ) : null}
@@ -56,6 +68,7 @@ export default function HostelFloorMap({
           <FloorPanel
             key={floorMeta.floor}
             floorMeta={floorMeta}
+            extraRooms={extraByFloor[floorMeta.floor] || []}
             selectedService={selectedService}
             roomStats={roomStats}
             selectedRoom={selectedRoom}
@@ -71,8 +84,24 @@ export default function HostelFloorMap({
   );
 }
 
+function ExtraRoomsGrid({ rooms, selectedService, roomStats, selectedRoom, onSelectRoom }) {
+  if (!rooms.length) return null;
+  return (
+    <div className="mt-3 space-y-1.5">
+      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Additional rooms</p>
+      <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+        {rooms.map((room) => (
+          <RoomCell key={room.id} room={room} selectedService={selectedService} stats={roomStats[room.id]}
+            isSelected={selectedRoom === room.id} onSelect={() => onSelectRoom(room.id)} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function FloorPanel({
   floorMeta,
+  extraRooms = [],
   selectedService,
   roomStats,
   selectedRoom,
@@ -80,6 +109,17 @@ function FloorPanel({
   isFocused,
   onToggleFocus,
 }) {
+  if (floorMeta.extraOnly) {
+    return (
+      <div className="rounded-xl border border-border bg-card p-4">
+        <div className="flex items-center justify-between">
+          <span className="text-sm font-semibold">{floorMeta.label}</span>
+          <button type="button" onClick={onToggleFocus} className="text-xs text-primary hover:underline cursor-pointer">{isFocused ? "Show all" : "Focus"}</button>
+        </div>
+        <ExtraRoomsGrid rooms={extraRooms} selectedService={selectedService} roomStats={roomStats} selectedRoom={selectedRoom} onSelectRoom={onSelectRoom} />
+      </div>
+    );
+  }
   const rooms = getRoomsForFloor(floorMeta.floor);
   const prefix = String(floorMeta.floor);
   const pad = (n) => `${prefix}${String(n).padStart(2, "0")}`;
@@ -308,6 +348,7 @@ function FloorPanel({
             <p className="mt-0.5 text-[10px] text-muted-foreground">Architectural open lower elevation</p>
           </div>
         )}
+        <ExtraRoomsGrid rooms={extraRooms} selectedService={selectedService} roomStats={roomStats} selectedRoom={selectedRoom} onSelectRoom={onSelectRoom} />
         </div>
       </div>
     </div>

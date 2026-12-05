@@ -26,6 +26,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { AuthContext } from "@/context/AuthContext";
 import api from "@/services/api";
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 
 const BRANCHES = ["CE", "ENTC", "IT", "AIDS", "ECE"];
 const YEARS = ["FY", "SY", "TY"];
@@ -33,6 +34,7 @@ const YEARS = ["FY", "SY", "TY"];
 export default function ResidentReports() {
   const { user } = useContext(AuthContext);
   const isHeadWarden = user?.role === "HEADWARDEN";
+  const roomInventory = useRoomInventory();
 
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -165,7 +167,7 @@ export default function ResidentReports() {
             Floor-wise Resident Distribution
           </h4>
           <div className="space-y-2.5 pt-1">
-            {[1, 2, 3, 4, 5].map((fl) => {
+            {roomInventory.floors.map((f) => f.floor).map((fl) => {
               const count = floorDist[fl] || 0;
               const maxFloor = overview.totalResidents || 1;
               const pct = Math.round((count / maxFloor) * 100);
@@ -273,11 +275,9 @@ export default function ResidentReports() {
                 className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <option value="">All Floors</option>
-                <option value="1">Floor 1 (Rooms 101–117)</option>
-                <option value="2">Floor 2 (Rooms 201–217)</option>
-                <option value="3">Floor 3 (Rooms 301–317)</option>
-                <option value="4">Floor 4 (Rooms 401–417)</option>
-                <option value="5">Floor 5 (Rooms 501–509)</option>
+                {roomInventory.floors.map((f) => (
+                  <option key={f.floor} value={String(f.floor)}>Floor {f.floor} (Rooms {f.first}–{f.last})</option>
+                ))}
               </select>
             </div>
 

@@ -2,9 +2,10 @@ const mongoose = require("mongoose");
 const { User, Student } = require("../models/User");
 const Complaint = require("../models/Complaint");
 const ResidentAuditLog = require("../models/ResidentAuditLog");
-const { ALL_ROOMS, isValidRoom, getFloorFromRoom, getRoomsByFloor, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
+const { ALL_ROOMS, ROOMS_BY_FLOOR, isValidRoom, getFloorFromRoom, getRoomsByFloor, getConfiguredCapacity, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
 const { checkRoomCapacity, assignStudentRoomAtomic, calculateBatchProjections } = require("../services/roomOccupancyService");
 const logger = require("../utils/logger");
+const { hasAntiRaggingAccess, scopeConfidential } = require("../utils/antiRaggingAccess");
 
 // Helper to escape regex input
 function escapeRegex(text) {
@@ -269,10 +270,8 @@ exports.getResidentById = async (req, res) => {
         }).lean();
 
         // Query recent complaints submitted by the student (strictly anti-ragging isolated)
-        const isAntiRaggingAuthorized = ["MAIN_ADMIN", "INCHARGE"].includes(req.user?.role) ||
-            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING");
         const complaintFilter = { studentId: student._id };
-        if (!isAntiRaggingAuthorized) {
+        if (!hasAntiRaggingAccess(req.user)) {
             complaintFilter.isAntiRagging = { $ne: true };
             complaintFilter.isConfidential = { $ne: true };
             complaintFilter.category = { $nin: ["Anti-Ragging", "Anti Ragging", "Ragging"] };
@@ -546,7 +545,7 @@ exports.updateResidentRoom = async (req, res) => {
 
         const cleanRoom = String(newRoom).trim();
         if (!isValidRoom(cleanRoom)) {
-            return res.status(400).json({ message: `Room ${cleanRoom} is not a valid room in the 77-room inventory` });
+            return res.status(400).json({ message: `Room ${cleanRoom} is not a valid room in the hostel inventory` });
         }
 
         const previousRoom = student.doorNumber || "Unassigned";
@@ -557,7 +556,7 @@ exports.updateResidentRoom = async (req, res) => {
         const admin = await User.findById(req.user.id);
         const adminName = admin ? (admin.name || admin.email) : "Administrator";
 
-        // Concurrency-safe atomic reservation enforcing MAX_STUDENTS_PER_ROOM (2)
+        // Concurrency-safe atomic reservation enforcing the room's configured capacity
         const assignResult = await assignStudentRoomAtomic({
             studentId: student._id,
             newRoom: cleanRoom,
@@ -576,7 +575,7 @@ exports.updateResidentRoom = async (req, res) => {
             targetStudent: student._id,
             studentName: student.fullName || student.name || student.prn,
             studentPRN: student.prn,
-            details: { previousRoom, newRoom: cleanRoom, reason, maxCapacity: MAX_STUDENTS_PER_ROOM },
+            details: { previousRoom, newRoom: cleanRoom, reason, maxCapacity: getConfiguredCapacity(cleanRoom) },
             ipAddress: req.ip || req.connection?.remoteAddress || ""
         });
 
@@ -595,7 +594,7 @@ exports.updateResidentRoom = async (req, res) => {
             err.message.includes("valid room") ||
             err.message.includes("required")
         );
-        res.status(isClientError ? 400 : 500).json({
+        res.status(err.statusCode || (isClientError ? 400 : 500)).json({
             message: err.message || "Failed to update room assignment",
             error: err.message
         });
@@ -620,7 +619,7 @@ exports.getResidentComplaints = async (req, res) => {
             quickCategory: { $ne: "WIFI_NOT_WORKING" }
         };
 
-        const complaints = await Complaint.find(filter)
+        const complaints = await Complaint.find(scopeConfidential(filter, req.user))
             .populate("assignedTo", "name email role staffRole")
             .populate("incidentId", "incidentNumber title status")
             .sort({ createdAt: -1 })
@@ -697,23 +696,24 @@ exports.getRoomOccupancy = async (req, res) => {
         const overCapacityList = [];
         ALL_ROOMS.forEach(rNum => {
             const occ = occupancyMap[rNum] || [];
-            if (occ.length > MAX_STUDENTS_PER_ROOM) {
+            if (occ.length > getConfiguredCapacity(rNum)) {
                 overCapacityList.push({
                     roomNumber: rNum,
                     occupantCount: occ.length,
-                    maxCapacity: MAX_STUDENTS_PER_ROOM,
+                    maxCapacity: getConfiguredCapacity(rNum),
                     occupants: occ
                 });
             }
         });
 
         // Structure room cards by floor with capacity state
-        const targetFloors = floor ? [parseInt(floor, 10)] : [1, 2, 3, 4, 5];
-        const floorsData = targetFloors.filter(f => [1, 2, 3, 4, 5].includes(f)).map(f => {
+        const knownFloors = Object.keys(ROOMS_BY_FLOOR).map(Number).sort((a, b) => a - b);
+        const targetFloors = floor ? [parseInt(floor, 10)] : knownFloors;
+        const floorsData = targetFloors.filter(f => knownFloors.includes(f)).map(f => {
             const floorRooms = getRoomsByFloor(f).map(rNum => {
                 const occupants = occupancyMap[rNum] || [];
                 const count = occupants.length;
-                const maxCapacity = MAX_STUDENTS_PER_ROOM;
+                const maxCapacity = getConfiguredCapacity(rNum);
                 const availablePlaces = Math.max(0, maxCapacity - count);
                 const isFull = count >= maxCapacity;
                 const isOverCapacity = count > maxCapacity;
@@ -835,8 +835,8 @@ exports.getResidentReports = async (req, res) => {
             const cnt = roomCounts[r];
             if (cnt === 0) vacantRoomsCount++;
             else if (cnt === 1) singleOccupancyCount++;
-            else if (cnt === MAX_STUDENTS_PER_ROOM) fullRoomsCount++;
-            else if (cnt > MAX_STUDENTS_PER_ROOM) overCapacityRoomsCount++;
+            else if (cnt === getConfiguredCapacity(r)) fullRoomsCount++;
+            else if (cnt > getConfiguredCapacity(r)) overCapacityRoomsCount++;
         });
 
         res.json({
@@ -1052,10 +1052,10 @@ exports.previewImportResidentsCSV = async (req, res) => {
             if (!rawRoom) {
                 recordErrors.push("Missing required field: Room");
             } else if (!isValidRoom(rawRoom)) {
-                recordErrors.push(`Invalid room '${rawRoom}'. Must be in 77-room inventory (101–509)`);
+                recordErrors.push(`Invalid room '${rawRoom}'. Must be a room in the hostel inventory`);
             } else if (overCapacityRooms.has(rawRoom)) {
                 const proj = overCapacityRooms.get(rawRoom);
-                recordErrors.push(`Room ${rawRoom} would exceed maximum capacity of ${MAX_STUDENTS_PER_ROOM} students (existing: ${proj.existingOccupancy}, additions: +${proj.proposedAdditions}, removals: -${proj.proposedRemovals}, projected: ${proj.projectedOccupancy})`);
+                recordErrors.push(`Room ${rawRoom} would exceed maximum capacity of ${proj.maxCapacity} students (existing: ${proj.existingOccupancy}, additions: +${proj.proposedAdditions}, removals: -${proj.proposedRemovals}, projected: ${proj.projectedOccupancy})`);
             }
 
             // 4. Parent Contact Number Validation
@@ -1203,7 +1203,7 @@ exports.confirmImportResidentsCSV = async (req, res) => {
         if (!isBatchValid) {
             const conflictDetails = Array.from(overCapacityRooms.values()).map(o => `Room ${o.roomNumber} (projected: ${o.projectedOccupancy}/${o.maxCapacity})`).join(", ");
             return res.status(400).json({
-                message: `Import rejected: One or more rooms would exceed the maximum capacity of ${MAX_STUDENTS_PER_ROOM} students: ${conflictDetails}. Please correct the CSV and generate a new preview.`,
+                message: `Import rejected: One or more rooms would exceed their available capacity: ${conflictDetails}. Please correct the CSV and generate a new preview.`,
                 conflictingRooms: Array.from(overCapacityRooms.values())
             });
         }
@@ -1331,11 +1331,11 @@ exports.checkoutResident = async (req, res) => {
             });
         }
 
-        const openComplaints = await Complaint.find({
+        const openComplaints = await Complaint.find(scopeConfidential({
             studentId: student._id,
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
-        }).select("title status category createdAt").lean();
+        }, req.user)).select("title status category createdAt").lean();
 
         if (previewOnly) {
             return res.json({
@@ -1469,11 +1469,11 @@ exports.previewBulkTermTurnover = async (req, res) => {
             .select("name fullName prn email year doorNumber hostelAdmissionStatus academicTerm")
             .lean();
 
-        const openComplaints = await Complaint.find({
+        const openComplaints = await Complaint.find(scopeConfidential({
             studentId: { $in: students.map(s => s._id) },
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
-        }).select("studentId").lean();
+        }, req.user)).select("studentId").lean();
 
         const openByStudent = {};
         for (const c of openComplaints) {
@@ -1547,12 +1547,14 @@ exports.applyBulkTermTurnover = async (req, res) => {
                 student.departureDate = now;
                 student.checkoutReason = reason || "Bulk term check-out";
                 student.refreshTokenHash = null;
+                student.tokenInvalidBefore = now; // Revoke already-issued access JWTs immediately
                 await student.save();
                 try { disconnectUserSockets(student._id); } catch (_) {}
                 updatedCount++;
             } else if (action === "MARK_EXPIRED") {
                 student.hostelAdmissionStatus = "EXPIRED";
                 student.refreshTokenHash = null;
+                student.tokenInvalidBefore = now;
                 await student.save();
                 try { disconnectUserSockets(student._id); } catch (_) {}
                 updatedCount++;

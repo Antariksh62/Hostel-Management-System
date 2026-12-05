@@ -133,7 +133,7 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
                   {isLoading ? "Loading complaint..." : complaint?.title || "Complaint Detail"}
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-500">
-                  Category: <strong>{complaint?.category || "General"}</strong> · Priority: <strong>{complaint?.priority || "Medium"}</strong> · Submitted {createdAtDate ? createdAtDate.toLocaleString() : "—"}
+                  Category: <strong>{complaint?.category || "General"}</strong> · Priority: <strong>{complaint?.priority === "Medium" ? "Normal" : (complaint?.priority || "Normal")}</strong> · Submitted {createdAtDate ? createdAtDate.toLocaleString() : "—"}
                 </DialogDescription>
               </div>
 

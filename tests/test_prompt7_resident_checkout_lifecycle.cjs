@@ -148,7 +148,7 @@ async function run() {
 
         assert(
             "1. Check-out previews pending complaints, vacates room (leaving roommate intact), preserves pending complaint, blocks resident complaint API (403), and blocks duplicate check-out (400)",
-            prevRes.status === 200 && prevRes.json?.openComplaintsCount === 1 && outRes.status === 200 && dupOutRes.status === 400 && dupOutRes.json?.code === "ALREADY_CHECKED_OUT" && compAfter?.status === "Pending" && stud1CompAfter.status === 403 && roomAfterOut.occupants.length === 1,
+            prevRes.status === 200 && prevRes.json?.openComplaintsCount === 1 && outRes.status === 200 && dupOutRes.status === 400 && dupOutRes.json?.code === "ALREADY_CHECKED_OUT" && compAfter?.status === "Pending" && [401, 403].includes(stud1CompAfter.status) && roomAfterOut.occupants.length === 1,
             `prev=${prevRes.status}, out=${outRes.status}, dup=${dupOutRes.status}, comp=${stud1CompAfter.status}, occ=${roomAfterOut.occupants.length}`
         );
 

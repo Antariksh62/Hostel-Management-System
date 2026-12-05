@@ -324,7 +324,9 @@ async function notifyDepartmentStakeholders({
         }
 
         // 2. Anti-Ragging confidentiality boundary check
-        const isAntiRagging = Boolean(complaint?.isAntiRagging || dept?.code === "ANTI_RAGGING");
+        const { getDepartmentFlags } = require("../utils/departmentPolicy");
+        const { isConfidentialComplaint } = require("../utils/antiRaggingAccess");
+        const isAntiRagging = Boolean(isConfidentialComplaint(complaint) || (dept && getDepartmentFlags(dept).confidential));
 
         // 3. Collect recipient user IDs
         const recipientUserIds = new Set();
@@ -357,12 +359,13 @@ async function notifyDepartmentStakeholders({
             const activeUsers = await User.find({
                 _id: { $in: Array.from(recipientUserIds) },
                 isActive: true
-            }).select("_id role email dashboardPermissions grantedPermissions").lean();
+            }).select("_id role email dashboardPermissions grantedPermissions revokedPermissions").lean();
 
-            // Anti-Ragging guard: only users with explicit ANTI_RAGGING clearance can receive Anti-Ragging alerts
+            // Anti-Ragging guard: only users with Anti-Ragging access can receive Anti-Ragging alerts
             if (isAntiRagging) {
+                const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
                 activeRecipientIds = activeUsers
-                    .filter(u => u.role === "ANTI_RAGGING" || (u.dashboardPermissions || []).includes("ANTI_RAGGING") || (u.grantedPermissions || []).includes("ANTIRAGGING:VIEW"))
+                    .filter(hasAntiRaggingAccess)
                     .map(u => String(u._id));
             } else {
                 activeRecipientIds = activeUsers.map(u => String(u._id));

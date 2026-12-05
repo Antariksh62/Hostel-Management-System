@@ -12,6 +12,8 @@ const WorkloadPolicySchema = new mongoose.Schema({
             "ROUND_ROBIN",
             "PRIORITY_AWARE",
             "MANUAL_FALLBACK",
+            "MANUAL_TRIAGE",
+            "SHIFT_AWARE",
             "SKILL_WEIGHTED"
         ],
         default: "LOWEST_WORKLOAD"
@@ -46,6 +48,20 @@ const EscalationPolicySchema = new mongoose.Schema({
     reEscalationIntervalMinutes: { type: Number, default: 360 } // Repeat escalation every 6 hours
 }, { _id: false });
 
+const EscalationChainLevelSchema = new mongoose.Schema({
+    order: { type: Number, default: 1 },
+    afterMinutes: { type: Number, required: true, min: 5 },
+    condition: { type: String, enum: ["UNACKNOWLEDGED", "UNSTARTED", "UNRESOLVED", "REOPENED"], required: true },
+    actions: [{ type: String, enum: ["NOTIFY", "REASSIGN", "RAISE_PRIORITY"] }],
+    notifyRoles: [{ type: String, trim: true, uppercase: true }]
+}, { _id: false });
+
+const RoutingRuleSchema = new mongoose.Schema({
+    floors: [{ type: String, trim: true }],
+    category: { type: String, default: "", trim: true },
+    assignTo: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }
+}, { _id: false });
+
 const NotificationConfigSchema = new mongoose.Schema({
     notifySupervisor: {
         type: Boolean,
@@ -73,6 +89,16 @@ const NotificationConfigSchema = new mongoose.Schema({
         onReassignment: { type: Boolean, default: true },
         onResolution: { type: Boolean, default: true }
     }
+}, { _id: false });
+
+// Behaviour flags (see utils/departmentPolicy.js). No top-level default: absent flags resolve to system defaults.
+const DepartmentFlagsSchema = new mongoose.Schema({
+    confidential: { type: Boolean, default: false },
+    securityDesk: { type: Boolean, default: false },
+    networkService: { type: Boolean, default: false },
+    requiresRoom: { type: Boolean, default: true },
+    allowsNonResidents: { type: Boolean, default: false },
+    anonymousAllowed: { type: Boolean, default: false }
 }, { _id: false });
 
 const DepartmentSchema = new mongoose.Schema({
@@ -129,6 +155,13 @@ const DepartmentSchema = new mongoose.Schema({
     escalationPolicy: {
         type: EscalationPolicySchema,
         default: () => ({})
+    },
+    // When non-empty, replaces the default threshold checks with ordered levels
+    escalationChain: { type: [EscalationChainLevelSchema], default: undefined },
+    routingRules: { type: [RoutingRuleSchema], default: undefined },
+    businessHoursSla: { type: Boolean, default: false },
+    flags: {
+        type: DepartmentFlagsSchema
     },
     isActive: {
         type: Boolean,

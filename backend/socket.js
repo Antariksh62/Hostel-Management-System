@@ -111,17 +111,13 @@ const initSocket = (server) => {
                     }
                 }
 
-                const isRevokedAR = Array.isArray(liveUser.revokedPermissions) && liveUser.revokedPermissions.includes("ANTIRAGGING:VIEW");
                 if (Array.isArray(liveUser.dashboardPermissions)) {
                     for (const perm of liveUser.dashboardPermissions) {
-                        if (perm.toUpperCase() === "ANTI_RAGGING") {
-                            if (!isRevokedAR) socket.join("clearance:ANTI_RAGGING");
-                        } else {
-                            socket.join(`dept:${perm.toUpperCase()}`);
-                        }
+                        if (perm.toUpperCase() !== "ANTI_RAGGING") socket.join(`dept:${perm.toUpperCase()}`);
                     }
                 }
-                if (!isRevokedAR && (liveUser.role === "ANTI_RAGGING" || (Array.isArray(liveUser.grantedPermissions) && liveUser.grantedPermissions.includes("ANTIRAGGING:VIEW")))) {
+                const { hasAntiRaggingAccess } = require("./utils/antiRaggingAccess");
+                if (hasAntiRaggingAccess(liveUser)) {
                     socket.join("clearance:ANTI_RAGGING");
                 }
             }
@@ -355,8 +351,7 @@ const emitComplaintCreated = (complaint) => {
     if (studentIdStr) rooms.push(`user:${studentIdStr}`);
 
     if (isAntiRagging) {
-        // Strict privacy: Anti-Ragging emitted ONLY to authorized committee and Main Admin
-        rooms.push("role:MAIN_ADMIN");
+        // Strict privacy: Anti-Ragging emitted ONLY to users with Anti-Ragging access (incl. non-revoked Main Admins)
         rooms.push("clearance:ANTI_RAGGING");
     } else {
         if (isWifi) {
@@ -404,7 +399,6 @@ const emitComplaintStatusUpdated = (complaint) => {
     if (assignedStaffId) rooms.push(`user:${assignedStaffId}`);
 
     if (isAntiRagging) {
-        rooms.push("role:MAIN_ADMIN");
         rooms.push("clearance:ANTI_RAGGING");
     } else {
         if (isWifi) {
@@ -453,7 +447,6 @@ const emitComplaintAssigned = (complaint) => {
     if (assignedStaffId) rooms.push(`user:${assignedStaffId}`);
 
     if (isAntiRagging) {
-        rooms.push("role:MAIN_ADMIN");
         rooms.push("clearance:ANTI_RAGGING");
     } else {
         if (isWifi) {

@@ -35,14 +35,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import api from "@/services/api";
-
-const ALL_77_ROOMS = [
-  ...Array.from({ length: 17 }, (_, i) => String(101 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(201 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(301 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(401 + i)),
-  ...Array.from({ length: 9 }, (_, i) => String(501 + i)),
-];
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 
 export default function ResidentDetailDrawer({
   residentId,
@@ -50,6 +43,7 @@ export default function ResidentDetailDrawer({
   onClose,
 }) {
   const queryClient = useQueryClient();
+  const roomInventory = useRoomInventory();
   const [activeTab, setActiveTab] = useState("profile");
 
   // Contact unmasking state
@@ -376,7 +370,7 @@ export default function ResidentDetailDrawer({
                       {resident?.doorNumber ? `Room ${resident.doorNumber}` : "Unassigned"}
                     </h3>
                     <p className="text-xs text-muted-foreground mt-1">
-                      {resident?.doorNumber ? `Floor ${resident.floor} • Boys' Hostel 77-Room Inventory` : "Needs Room Allotment"}
+                      {resident?.doorNumber ? `Floor ${resident.floor} • Boys' Hostel` : "Needs Room Allotment"}
                     </p>
                   </div>
                   <Button onClick={handleOpenReassign} variant="default" size="sm" className="cursor-pointer">
@@ -744,16 +738,18 @@ export default function ResidentDetailDrawer({
 
             <div className="py-4 space-y-3">
               <div className="space-y-1">
-                <Label htmlFor="targetRoom" className="text-xs font-semibold">Select New Room (101–509)</Label>
+                <Label htmlFor="targetRoom" className="text-xs font-semibold">
+                  Select New Room{roomInventory.rangeLabel ? ` (${roomInventory.rangeLabel})` : ""}
+                </Label>
                 <select
                   id="targetRoom"
                   value={reassignForm.newRoom}
                   onChange={(e) => setReassignForm({ ...reassignForm, newRoom: e.target.value })}
                   className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
-                  <option value="">Select Room</option>
-                  {ALL_77_ROOMS.map((r) => (
-                    <option key={r} value={r}>Room {r}</option>
+                  <option value="">{roomInventory.isLoaded ? "Select Room" : "Loading rooms..."}</option>
+                  {roomInventory.rooms.map((r) => (
+                    <option key={r.roomNumber} value={r.roomNumber}>Room {r.roomNumber}</option>
                   ))}
                 </select>
               </div>

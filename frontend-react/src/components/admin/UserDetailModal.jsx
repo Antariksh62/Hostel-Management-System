@@ -15,18 +15,11 @@ import {
 import api from "@/services/api";
 import { toast } from "sonner";
 import PermissionConfirmModal from "./PermissionConfirmModal";
-
-// Authoritative 77 hostel rooms
-const VALID_77_ROOMS = new Set([
-  ...Array.from({ length: 17 }, (_, i) => String(101 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(201 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(301 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(401 + i)),
-  ...Array.from({ length: 9 }, (_, i) => String(501 + i)),
-]);
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 
 export default function UserDetailModal({ open, onOpenChange, userId, onUserUpdated, departments = [] }) {
   const { user: currentUser } = useContext(AuthContext);
+  const roomInventory = useRoomInventory();
   const [activeTab, setActiveTab] = useState("profile");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -174,8 +167,8 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
 
   const handleSaveEdit = async (e) => {
     e.preventDefault();
-    if (editForm.doorNumber && !VALID_77_ROOMS.has(editForm.doorNumber.trim())) {
-      return toast.error(`Room ${editForm.doorNumber} is not one of the authoritative 77 hostel rooms.`);
+    if (editForm.doorNumber && roomInventory.isLoaded && !roomInventory.isValidRoom(editForm.doorNumber)) {
+      return toast.error(`Room ${editForm.doorNumber} is not one of the ${roomInventory.totalRooms} hostel rooms.`);
     }
 
     setSaving(true);
@@ -484,7 +477,9 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
                             onChange={(e) => setEditForm({ ...editForm, doorNumber: e.target.value.trim() })}
                             className="h-8 text-xs mt-1 font-mono font-bold"
                           />
-                          <span className="text-[10px] text-slate-400">Validated against 77-room inventory (101-509).</span>
+                          <span className="text-[10px] text-slate-400">
+                            Validated against the {roomInventory.totalRooms || ""}-room inventory{roomInventory.rangeLabel ? ` (${roomInventory.rangeLabel})` : ""}.
+                          </span>
                         </div>
                         <div>
                           <label className="font-semibold text-slate-700 dark:text-slate-300">Roll Number</label>

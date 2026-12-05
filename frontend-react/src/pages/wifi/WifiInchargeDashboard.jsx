@@ -30,6 +30,7 @@ import { AuthContext } from "@/context/AuthContext";
 import { useSocket } from "@/context/SocketContext";
 import api from "@/services/api";
 import { cn } from "@/lib/utils";
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 
 /**
  * WifiInchargeDashboard
@@ -43,6 +44,7 @@ export default function WifiInchargeDashboard() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { socket } = useSocket();
+  const roomInventory = useRoomInventory();
 
   // Wi-Fi Incharge is strictly English-only
   useEffect(() => {
@@ -188,7 +190,7 @@ export default function WifiInchargeDashboard() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <PageHeader
             title="Wi-Fi Operations Dashboard"
-            description="Real-time connectivity monitoring, spatial heat map across all 77 rooms, and troubleshooting queue."
+            description="Real-time connectivity monitoring, spatial heat map across all hostel rooms, and troubleshooting queue."
           />
 
           <Button
@@ -304,11 +306,9 @@ export default function WifiInchargeDashboard() {
                 className="h-8.5 rounded-lg border border-border bg-background px-2.5 text-xs focus-visible:outline-none cursor-pointer"
               >
                 <option value="">All Floors</option>
-                <option value="1">Floor 1 (101–117)</option>
-                <option value="2">Floor 2 (201–217)</option>
-                <option value="3">Floor 3 (301–317)</option>
-                <option value="4">Floor 4 (401–417)</option>
-                <option value="5">Floor 5 (501–509)</option>
+                {roomInventory.floors.map((f) => (
+                  <option key={f.floor} value={String(f.floor)}>Floor {f.floor} ({f.first}–{f.last})</option>
+                ))}
               </select>
 
               {/* Status Filter */}

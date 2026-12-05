@@ -62,6 +62,8 @@ export default function StudentComplaints() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [attachments, setAttachments] = useState([]);
+  const [intakeCategories, setIntakeCategories] = useState([]);
+  const [customFields, setCustomFields] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [submissionKey, setSubmissionKey] = useState(generateSubmissionKey);
   const [showAntiRaggingConfirm, setShowAntiRaggingConfirm] = useState(false);
@@ -86,7 +88,10 @@ export default function StudentComplaints() {
       setShowAntiRaggingConfirm(false);
       setAntiRaggingConfirmInput("");
     }
+    setCustomFields({});
   };
+
+  const activeIntake = intakeCategories.find((c) => c.name === department);
 
   // Feedback State for selected complaint
   const [feedbackSatisfied, setFeedbackSatisfied] = useState(null);
@@ -121,6 +126,9 @@ export default function StudentComplaints() {
           );
         }
       })
+      .catch(() => { });
+    api.get("/complaints/categories")
+      .then((res) => setIntakeCategories(res.data?.categories || []))
       .catch(() => { });
   }, [fetchMyComplaints]);
 
@@ -229,7 +237,8 @@ export default function StudentComplaints() {
       } else {
         fd.append("department", department);
       }
-      fd.append("category", deptObj?.name || department);
+      fd.append("category", activeIntake?.name || deptObj?.name || department);
+      if (Object.keys(customFields).length) fd.append("customFields", JSON.stringify(customFields));
       fd.append("idempotencyKey", submissionKey);
       if (user?.doorNumber) {
         fd.append("doorNumber", user.doorNumber);
@@ -488,6 +497,31 @@ export default function StudentComplaints() {
                 className="w-full min-w-0 box-border resize-y"
               />
             </div>
+
+            {(activeIntake?.intakeSchema || []).map((field) => (
+              <div key={field.key} className="space-y-1.5 min-w-0 w-full">
+                <Label htmlFor={`intake-${field.key}`}>{field.label}{field.required ? " *" : ""}</Label>
+                {field.type === "select" ? (
+                  <Select value={customFields[field.key] || ""} onValueChange={(value) => setCustomFields((prev) => ({ ...prev, [field.key]: value }))}>
+                    <SelectTrigger id={`intake-${field.key}`} className="h-11 w-full"><SelectValue placeholder="Select" /></SelectTrigger>
+                    <SelectContent>
+                      {(field.options || []).map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id={`intake-${field.key}`}
+                    type={field.type === "number" ? "number" : "text"}
+                    required={Boolean(field.required)}
+                    value={customFields[field.key] || ""}
+                    onChange={(e) => setCustomFields((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  />
+                )}
+              </div>
+            ))}
+            {activeIntake?.workflow?.requireAfterPhoto && (
+              <p className="text-xs text-muted-foreground">Staff must attach an after photo before this complaint can be marked resolved.</p>
+            )}
 
             <div className="space-y-1.5 min-w-0 w-full">
               <Label>Photos or video (optional)</Label>

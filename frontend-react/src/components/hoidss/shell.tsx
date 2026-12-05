@@ -56,7 +56,6 @@ export const INCHARGE_NAV_ITEMS: NavItem[] = [
   { id: "residents", label: "Residents & Rooms", icon: UserCheck, desc: "Directory & room occupancy" },
   { id: "staff", label: "Staff Oversight", icon: Users, desc: "Workload & verified resolutions" },
   { id: "admissions", label: "Student Admissions & Eligibility", icon: GraduationCap, desc: "Roster, OTP access & bulk upload" },
-  { id: "wifi", label: "Wi-Fi Dashboard", icon: Wifi, desc: "Specialist networking portal", isExternal: true },
 ];
 
 export const MAIN_ADMIN_NAV_ITEMS: NavItem[] = [

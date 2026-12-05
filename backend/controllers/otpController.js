@@ -2,7 +2,7 @@ const nodemailer = require("nodemailer");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const { User, Student } = require("../models/User");
-const { isValidRoom, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
+const { isValidRoom } = require("../utils/hostelRooms");
 const { checkRoomCapacity, assignStudentRoomAtomic, atomicConvertRosterToRegistered } = require("../services/roomOccupancyService");
 const OTP = require("../models/OTP");
 const StudentRoster = require("../models/StudentRoster");
@@ -65,7 +65,36 @@ const getTransporter = async () => {
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-const generateOTP = () => Math.floor(100000 + Math.random() * 900000).toString();
+const generateOTP = () => require("crypto").randomInt(100000, 1000000).toString();
+
+const RESIDENCY_ENDED_STATUSES = ["CHECKED_OUT", "EXPIRED"];
+
+/**
+ * Two independent gates: an APPROVED roster grants hostel access; an allowed institutional
+ * email domain grants Anti-Ragging-only (non-resident) access. A roster never re-admits a
+ * student whose residency has ended — re-admission is an explicit administrative action.
+ */
+function resolveStudentEligibility({ email, roster, existingUser, settings }) {
+    const allowedDomains = (settings?.allowedStudentDomains?.length ? settings.allowedStudentDomains : ["ms.pict.edu"]).map(d => d.toLowerCase());
+    const isPictEmail = allowedDomains.some(d => email.endsWith("@" + d));
+    const residencyEnded = Boolean(existingUser && RESIDENCY_ENDED_STATUSES.includes(existingUser.hostelAdmissionStatus));
+    const isHostelResident = Boolean(roster && roster.admissionStatus === "APPROVED" && !residencyEnded);
+
+    let hostelAdmissionStatus;
+    if (isHostelResident) hostelAdmissionStatus = "ACTIVE";
+    else if (residencyEnded) hostelAdmissionStatus = existingUser.hostelAdmissionStatus;
+    else hostelAdmissionStatus = roster ? roster.admissionStatus : "NOT_ADMITTED";
+
+    return {
+        isPictEmail,
+        residencyEnded,
+        isHostelResident,
+        hostelAdmissionStatus,
+        allowed: isHostelResident || isPictEmail,
+        institution: roster?.institution || (isPictEmail ? "PICT" : "External"),
+        doorNumber: isHostelResident ? (roster?.doorNumber || null) : null
+    };
+}
 const extractPRN = (email) => email.toLowerCase().split("@")[0];
 
 const parsePRN = (prn) => {
@@ -94,18 +123,18 @@ exports.sendOTP = async (req, res) => {
 
         const { getSettings } = require("../services/settingsService");
         const settings = await getSettings();
-        const allowedDomains = (settings?.allowedStudentDomains?.length ? settings.allowedStudentDomains : ["ms.pict.edu"]).map(d => d.toLowerCase());
-        const isPictEmail = allowedDomains.some(d => email.endsWith("@" + d));
         const roster = await StudentRoster.findOne({ email });
 
-        // Eligibility Gate across Institutional Affiliation and Hostel Residency:
-        // Case 1: PICT student on approved hostel roster -> Eligible (Hostel Resident)
-        // Case 2: PICT student NOT on hostel roster -> Eligible (Institutional Non-Resident, Anti-Ragging access)
-        // Case 3: External student on approved hostel roster -> Eligible (Hostel Resident)
-        // Case 4: Neither PICT student nor approved hostel resident -> Blocked
-        if (!isPictEmail && (!roster || roster.admissionStatus !== "APPROVED")) {
+        // Case 1: approved roster (residency not ended) -> hostel resident
+        // Case 2: PICT email without hostel eligibility -> non-resident, Anti-Ragging only
+        // Case 3: neither -> blocked
+        const eligibility = resolveStudentEligibility({ email, roster, existingUser, settings });
+        if (!eligibility.allowed) {
             return res.status(403).json({
-                message: "Access restricted: Only verified PICT institutional students and approved hostel residents may access this portal."
+                message: eligibility.residencyEnded
+                    ? "Access restricted: Your hostel residency has ended. Please contact the hostel office for re-admission."
+                    : "Access restricted: Only verified PICT institutional students and approved hostel residents may access this portal.",
+                ...(eligibility.residencyEnded ? { code: "RESIDENCY_ENDED" } : {})
             });
         }
 
@@ -258,8 +287,6 @@ exports.verifyOTP = async (req, res) => {
         const prn = extractPRN(email);
         let user = await Student.findOne({ email });
 
-        const allowedDomains = (settings?.allowedStudentDomains?.length ? settings.allowedStudentDomains : ["ms.pict.edu"]).map(d => d.toLowerCase());
-        const isPictEmail = allowedDomains.some(d => email.endsWith("@" + d));
         const roster = await StudentRoster.findOne({ email });
 
         // Eligibility verification
@@ -269,16 +296,17 @@ exports.verifyOTP = async (req, res) => {
             });
         }
 
-        if (!isPictEmail && (!roster || roster.admissionStatus !== "APPROVED")) {
+        const eligibility = resolveStudentEligibility({ email, roster, existingUser: user, settings });
+        if (!eligibility.allowed) {
             return res.status(403).json({
-                message: "Login denied: External residents must have an active approved hostel admission record."
+                message: eligibility.residencyEnded
+                    ? "Login denied: Your hostel residency has ended. Please contact the hostel office for re-admission."
+                    : "Login denied: External residents must have an active approved hostel admission record.",
+                ...(eligibility.residencyEnded ? { code: "RESIDENCY_ENDED" } : {})
             });
         }
 
-        const isHostelResident = Boolean(roster && roster.admissionStatus === "APPROVED");
-        const institution = roster?.institution || (isPictEmail ? "PICT" : "External");
-        const hostelAdmissionStatus = isHostelResident ? "ACTIVE" : (roster ? roster.admissionStatus : "NOT_ADMITTED");
-        const doorNumber = isHostelResident ? (roster?.doorNumber || null) : null;
+        const { isPictEmail, isHostelResident, institution, hostelAdmissionStatus, doorNumber } = eligibility;
 
         if (!user) {
             // Concurrency protection: verify no user account was concurrently created
@@ -342,8 +370,18 @@ exports.verifyOTP = async (req, res) => {
             user.institution = user.institution || institution;
             user.isHostelResident = isHostelResident;
             user.hostelAdmissionStatus = hostelAdmissionStatus;
-            if (doorNumber) user.doorNumber = doorNumber;
+            // Room moves for existing residents go through the atomic room services; only fill an empty room here.
+            const needsRoom = Boolean(doorNumber && !user.doorNumber && isValidRoom(doorNumber));
+            if (needsRoom) user.doorNumber = doorNumber;
             await user.save();
+            if (needsRoom) {
+                const conv = await atomicConvertRosterToRegistered({ roomNumber: doorNumber, rosterId: roster?._id, studentId: user._id });
+                if (!conv.success) {
+                    user.doorNumber = null;
+                    await user.save();
+                    logger.warn(`verifyOTP: room ${doorNumber} unavailable for ${email}: ${conv.message || "capacity reached"}`);
+                }
+            }
             user = await Student.findById(user._id); // Refetch to ensure latest state
         }
 
@@ -491,7 +529,7 @@ exports.updateInfo = async (req, res) => {
             const cleanDoor = String(doorNumber).trim();
             if (cleanDoor) {
                 if (!isValidRoom(cleanDoor)) {
-                    return res.status(400).json({ message: `Room ${cleanDoor} is not a valid room in the 77-room inventory (101–509)` });
+                    return res.status(400).json({ message: `Room ${cleanDoor} is not a valid room in the hostel inventory` });
                 }
                 if (existing.doorNumber !== cleanDoor) {
                     const capCheck = await checkRoomCapacity(cleanDoor, req.user.id);

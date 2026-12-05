@@ -37,8 +37,10 @@ const ComplaintSchema = new mongoose.Schema({
     },
     priority: {
         type: String,
+        // Legacy "Medium" values stay readable; new writes are normalized to "Normal"
         enum: ["Emergency", "High", "Normal", "Low", "Urgent", "Medium"],
-        default: "Normal"
+        default: "Normal",
+        set: (v) => (v === "Medium" ? "Normal" : v)
     },
     complexity: {
         type: String,
@@ -132,6 +134,14 @@ const ComplaintSchema = new mongoose.Schema({
     }],
 
     // Explicit student confirmation record
+    customFields: { type: Map, of: String, default: undefined },
+    subStatus: { type: String, default: "" },
+    subStatuses: [{ type: String }],
+    requireAfterPhoto: { type: Boolean, default: false },
+    requiresStudentConfirmation: { type: Boolean, default: true },
+    autoCloseDays: { type: Number, default: null },
+    reopenLimit: { type: Number, default: null },
+
     studentConfirmation: {
         isSatisfied: { type: Boolean, default: null },
         confirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

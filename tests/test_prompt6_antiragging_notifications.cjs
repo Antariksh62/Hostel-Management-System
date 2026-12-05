@@ -87,11 +87,13 @@ async function run() {
         const passHash = await bcrypt.hash("TestPass@123", 10);
         const arDept = await Department.findOne({ code: "ANTI_RAGGING" });
 
+        // Main Admins have automatic Anti-Ragging access unless ANTIRAGGING:VIEW is explicitly revoked
         const mainAdmin = await User.create({
             name: `P6 Admin ${suffix}`,
             email: `p6.admin.${suffix}@pict.edu`,
             password: passHash,
             role: "MAIN_ADMIN",
+            revokedPermissions: ["ANTIRAGGING:VIEW"],
             isActive: true,
         });
         const incharge = await User.create({

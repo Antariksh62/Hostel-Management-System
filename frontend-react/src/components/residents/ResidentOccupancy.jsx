@@ -26,6 +26,7 @@ import {
 } from "@/lib/hostelRoomsData";
 import { cn } from "@/lib/utils";
 import api from "@/services/api";
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 
 /**
  * ResidentOccupancy
@@ -37,6 +38,7 @@ import api from "@/services/api";
  * without compressing or resizing the underlying 2-column floor map grid.
  */
 export default function ResidentOccupancy({ onSelectResident }) {
+  const roomInventory = useRoomInventory();
   const [selectedRoomNumber, setSelectedRoomNumber] = useState(null);
   const [focusedFloor, setFocusedFloor] = useState(null); // null = all floors
 
@@ -207,9 +209,9 @@ export default function ResidentOccupancy({ onSelectResident }) {
             }`}
           >
             <Layers className="size-3.5 shrink-0" />
-            <span>All 5 Floors</span>
+            <span>All Floors</span>
             <span className={`rounded px-1.5 py-0.2 text-[10px] ${focusedFloor === null ? "bg-primary-foreground/20 text-white" : "bg-muted text-muted-foreground"}`}>
-              77 rooms
+              {roomInventory.totalRooms || "—"} rooms
             </span>
           </button>
 

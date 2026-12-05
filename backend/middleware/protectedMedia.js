@@ -107,20 +107,11 @@ async function protectedMediaMiddleware(req, res, _next) {
             }).select("victimInfo assignedOfficer").lean()
         ]);
 
-        const isComplaintConfidential = complaint && (
-            complaint.isAntiRagging ||
-            complaint.isConfidential ||
-            (complaint.category && complaint.category.match(/ragging/i))
-        );
-        const isConfidential = Boolean(isComplaintConfidential || arCase);
+        const { hasAntiRaggingAccess, isConfidentialComplaint } = require("../utils/antiRaggingAccess");
+        const isConfidential = Boolean(isConfidentialComplaint(complaint) || arCase);
 
         if (isConfidential) {
-            const isRevokedAR = Array.isArray(user.revokedPermissions) && user.revokedPermissions.includes("ANTIRAGGING:VIEW");
-            const hasAntiRaggingClearance = !isRevokedAR && (
-                (user.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-                (user.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-                user.role === "ANTI_RAGGING"
-            );
+            const hasAntiRaggingClearance = hasAntiRaggingAccess(user);
 
             let isAuthorizedVictimOrStudent = false;
             if (complaint && complaint.studentId && String(complaint.studentId) === String(user._id)) {

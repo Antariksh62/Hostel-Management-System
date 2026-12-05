@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
-const Complaint = require("../models/Complaint");
+// Staff performance analytics never include confidential Anti-Ragging complaints
+const Complaint = require("../utils/antiRaggingAccess").withConfidentialExcluded(require("../models/Complaint"));
 const { User, Staff } = require("../models/User");
 const { getFloorFromRoom, getRoomsByFloor } = require("../utils/hostelRooms");
 

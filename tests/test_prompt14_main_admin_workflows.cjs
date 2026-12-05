@@ -32,10 +32,14 @@ async function runTest(name, fn) {
     const suffix = Date.now();
 
     await mongoose.connect(process.env.MONGO_URI || "mongodb://127.0.0.1:27017/hostelDB");
+    let restoreStepUp = null;
 
     try {
         const mainAdmin = await User.findOne({ role: "MAIN_ADMIN", isActive: true }).lean();
         assert.ok(mainAdmin, "Active MAIN_ADMIN required");
+        // Password resets require recent step-up MFA: simulate a completed verification, restored afterwards
+        restoreStepUp = { id: mainAdmin._id, value: mainAdmin.stepUpVerifiedAt || null };
+        await User.updateOne({ _id: mainAdmin._id }, { $set: { stepUpVerifiedAt: new Date() } });
         const token = jwt.sign(
             { id: mainAdmin._id, role: "MAIN_ADMIN", token_type: "access" },
             process.env.JWT_SECRET,
@@ -196,6 +200,7 @@ async function runTest(name, fn) {
             assert.strictEqual(updated.read, true);
         });
     } finally {
+        if (restoreStepUp) await User.updateOne({ _id: restoreStepUp.id }, { $set: { stepUpVerifiedAt: restoreStepUp.value } }).catch(() => {});
         if (createdUserIds.length > 0) await User.deleteMany({ _id: { $in: createdUserIds } }).catch(() => {});
         if (createdAnnouncementIds.length > 0) await Announcement.deleteMany({ _id: { $in: createdAnnouncementIds } }).catch(() => {});
         if (createdNotifIds.length > 0) await Notification.deleteMany({ _id: { $in: createdNotifIds } }).catch(() => {});

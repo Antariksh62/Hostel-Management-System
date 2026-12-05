@@ -220,8 +220,9 @@ async function run() {
             s.on("connect", () => { clearTimeout(t); s.disconnect(); resolve(false); });
             s.on("connect_error", () => { clearTimeout(t); s.disconnect(); resolve(true); });
         });
-        assert(postCheckoutComp.status === 403 && socketBlocked,
-            "4. Checked-out resident is blocked from resident-only complaint API (403) and Socket.IO");
+        // Checkout sets tokenInvalidBefore, so the pre-checkout token is rejected outright (401 SESSION_REVOKED)
+        assert([401, 403].includes(postCheckoutComp.status) && socketBlocked,
+            "4. Checked-out resident is blocked from resident-only complaint API (401/403) and Socket.IO");
 
         // 5. Bulk term turnover preview & apply (renew)
         const bulkPreview = await httpReq("POST", "/api/residents/term-turnover/preview", {

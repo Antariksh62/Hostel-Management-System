@@ -2,9 +2,29 @@ const express = require("express");
 const router = express.Router();
 const Room = require("../models/Room");
 const { Student } = require("../models/User");
-const { authMiddleware, wardenMiddleware, wardenOrStaffMiddleware, requirePermission } = require("../middleware/auth");
+const { authMiddleware, wardenMiddleware, wardenOrStaffMiddleware, wifiInchargeOrWardenMiddleware, requirePermission } = require("../middleware/auth");
 const { roomLimiter } = require("../middleware/rateLimiter");
-const { isValidRoom, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
+const { isValidRoom, MAX_STUDENTS_PER_ROOM, ROOMS_BY_FLOOR, ALL_ROOMS, getRoomMeta, getConfiguredCapacity } = require("../utils/hostelRooms");
+
+// ================= ROOM INVENTORY (single source of truth for every room/floor picker in the UI) =================
+router.get("/inventory", authMiddleware, wifiInchargeOrWardenMiddleware, (_req, res) => {
+    res.json({
+        success: true,
+        maxStudentsPerRoom: MAX_STUDENTS_PER_ROOM,
+        totalRooms: ALL_ROOMS.length,
+        totalBeds: ALL_ROOMS.reduce((sum, r) => sum + getConfiguredCapacity(r), 0),
+        floors: Object.entries(ROOMS_BY_FLOOR).map(([floor, rooms]) => ({
+            floor: Number(floor),
+            first: rooms[0],
+            last: rooms[rooms.length - 1],
+            rooms
+        })),
+        rooms: ALL_ROOMS.map((roomNumber) => {
+            const meta = getRoomMeta(roomNumber);
+            return { roomNumber, floor: meta.floor, block: meta.block, capacity: meta.capacity, roomType: meta.roomType, status: meta.status };
+        })
+    });
+});
 const { checkRoomCapacity, assignStudentRoomAtomic } = require("../services/roomOccupancyService");
 
 // ================= CREATE ROOM =================
@@ -14,7 +34,7 @@ router.post("/create", authMiddleware, requirePermission("rooms:allocate"), asyn
         const cleanRoom = String(roomNumber || "").trim();
 
         if (!cleanRoom || !isValidRoom(cleanRoom)) {
-            return res.status(400).json({ message: `Room ${cleanRoom} is not a valid room in the 77-room inventory (101–509)` });
+            return res.status(400).json({ message: `Room ${cleanRoom} is not a valid room in the hostel inventory` });
         }
 
         const existing = await Room.findOne({ roomNumber: cleanRoom });
@@ -22,7 +42,8 @@ router.post("/create", authMiddleware, requirePermission("rooms:allocate"), asyn
             return res.status(400).json({ message: `Room ${cleanRoom} already exists in registry` });
         }
 
-        const enforcedCapacity = Math.min(Number(capacity) || MAX_STUDENTS_PER_ROOM, MAX_STUDENTS_PER_ROOM);
+        // Capacity is owned by the room layout (Main Admin → Rooms & Layout); never above it
+        const enforcedCapacity = Math.min(Number(capacity) || getConfiguredCapacity(cleanRoom), getConfiguredCapacity(cleanRoom));
 
         const room = new Room({
             roomNumber: cleanRoom,
@@ -48,7 +69,7 @@ router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimite
 
         const cleanRoom = String(room).trim();
         if (!isValidRoom(cleanRoom)) {
-            return res.status(400).json({ message: `Room ${cleanRoom} is not a valid room in the 77-room inventory (101–509)` });
+            return res.status(400).json({ message: `Room ${cleanRoom} is not a valid room in the hostel inventory` });
         }
 
         // Locate student
@@ -65,19 +86,19 @@ router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimite
             return res.status(404).json({ message: `Student '${name}' not found` });
         }
 
-        // Strictly enforce MAX_STUDENTS_PER_ROOM = 2 via authoritative service
+        // Strictly enforce the room's configured capacity via authoritative service
         const capacityCheck = await checkRoomCapacity(cleanRoom, student._id);
         if (!capacityCheck.allowed) {
             return res.status(400).json({
                 message: capacityCheck.message,
                 currentCount: capacityCheck.currentCount,
-                maxCapacity: MAX_STUDENTS_PER_ROOM
+                maxCapacity: capacityCheck.maxCapacity ?? getConfiguredCapacity(cleanRoom)
             });
         }
 
         const adminName = req.user?.name || req.user?.email || "Administrator";
 
-        // Concurrency-safe atomic assignment enforcing MAX_STUDENTS_PER_ROOM = 2
+        // Concurrency-safe atomic assignment enforcing the room's configured capacity
         await assignStudentRoomAtomic({
             studentId: student._id,
             newRoom: cleanRoom,
@@ -94,11 +115,11 @@ router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimite
         if (!legacyRoom) {
             legacyRoom = new Room({
                 roomNumber: cleanRoom,
-                capacity: MAX_STUDENTS_PER_ROOM,
+                capacity: getConfiguredCapacity(cleanRoom),
                 occupants: occupantsList
             });
         } else {
-            legacyRoom.capacity = MAX_STUDENTS_PER_ROOM;
+            legacyRoom.capacity = getConfiguredCapacity(cleanRoom);
             legacyRoom.occupants = occupantsList;
         }
 
@@ -112,7 +133,7 @@ router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimite
             err.message.includes("required") ||
             err.message.includes("not found")
         );
-        res.status(isClientError ? 400 : 500).json({
+        res.status(err.statusCode || (isClientError ? 400 : 500)).json({
             message: err.message || "Failed to allocate room",
             error: err.message
         });
@@ -132,7 +153,7 @@ router.get("/", authMiddleware, wardenOrStaffMiddleware, async (req, res) => {
 // ================= DELETE ROOM =================
 router.delete("/:id", authMiddleware, wardenMiddleware, async (req, res) => {
     return res.status(403).json({
-        message: "Deleting rooms is disabled. The hostel operates with a fixed, immutable 77-room inventory (101-509)."
+        message: "Deleting rooms is disabled. Rooms are retired (never deleted) by the Main Administrator in Rooms & Layout to preserve history."
     });
 });
 

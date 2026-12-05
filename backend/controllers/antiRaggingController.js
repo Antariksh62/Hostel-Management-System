@@ -97,7 +97,8 @@ exports.getCaseById = async (req, res) => {
             const { User } = require("../models/User");
             const queries = [];
             if (caseRecord.victimInfo.prn) {
-                queries.push({ prn: new RegExp(`^${caseRecord.victimInfo.prn.trim()}$`, "i") });
+                const escapedPrn = caseRecord.victimInfo.prn.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                queries.push({ prn: new RegExp(`^${escapedPrn}$`, "i") });
             }
             if (caseRecord.victimInfo.contactNumber) {
                 queries.push({ mobileNumber: caseRecord.victimInfo.contactNumber.trim() });

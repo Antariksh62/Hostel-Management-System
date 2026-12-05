@@ -1,0 +1,28 @@
+---
+description: Hostel Hub role & clearance matrix — authoritative access invariant for every backend route, controller, socket emit, notification, and frontend route
+alwaysApply: true
+---
+
+# Hostel Hub Role & Clearance Matrix (invariant)
+
+Every change must preserve this matrix. Enforce it on the backend (route middleware + controller checks); the frontend guard in `App.jsx` must mirror it, never replace it.
+
+## Roles
+- **STUDENT** — OTP login only. Two independent gates, never interchangeable:
+  - **Hostel access** (room, maintenance complaints, hostel features) ⇐ `APPROVED` `StudentRoster` record.
+  - **Anti-Ragging reporting** ⇐ official `@ms.pict.edu` email (roster not required; roster alone never grants it).
+  - PICT email + no roster → login as non-resident, Anti-Ragging only. Neither gate → login denied.
+  Can see own profile/room, create complaints (explicit department + media), track, reopen/confirm via `POST /api/complaints/:id/feedback`. May view roommate's room complaints/media but NEVER the owner's phone, guardian, or emergency contacts. 403 on admin/incharge/staff/room-list routes and on other rooms' complaints/media. `CHECKED_OUT`, roster `REVOKED`/`REJECTED` → access, refresh, sockets AND re-login blocked immediately (set `tokenInvalidBefore`; checkout must also move the roster out of `APPROVED`).
+- **STAFF** (`isSupervisor` true/false) — only complaints in own `departmentId`/`authorizedDepartments`; claim/accept/start/resolve blocked when unavailable (`OFF_DUTY`, `ON_LEAVE`, `TEMPORARILY_UNAVAILABLE`, `INACTIVE`) or deactivated. Supervisors assign/view only within their authorized department(s). No admin endpoints.
+- **WIFI_INCHARGE** — `/wifi-dashboard`, `/api/complaints/wifi/*`, `/api/services/heat-map?service=wifi`; Wi-Fi complaints only.
+- **WARDEN** — `/admin-dashboard`; monitor/assign/reassign, rooms/residents only per effective permissions. 403 on Anti-Ragging, Security (unless SECURITY clearance), Main Admin governance/RBAC/settings.
+- **HEADWARDEN** — `/headwarden-dashboard`; admissions + roster CSV import/export/approval shared with INCHARGE and MAIN_ADMIN; staff performance, announcements. Automatic Security desk access. No Anti-Ragging without clearance.
+- **INCHARGE** — `/incharge-dashboard`; hostel-wide analytics, SLA, performance, heatmaps, Kanban, admissions/residents. Automatic Security desk access. No Anti-Ragging without clearance. Cannot modify MAIN_ADMIN/HEADWARDEN/INCHARGE/WARDEN accounts, assign the ANTI_RAGGING department/clearance, or change RBAC.
+- **MAIN_ADMIN** — `/main-admin-dashboard`; users, RBAC with per-user grants/revokes + audit, departments, categories, staff lifecycle, delegations, settings, announcements/alerts, Wi-Fi queue, Security desk, and automatic Anti-Ragging access (unless `ANTIRAGGING:VIEW` is in their `revokedPermissions`). Step-up MFA on high-impact actions. Never sets another MAIN_ADMIN's password on ANY route (`403 MAIN_ADMIN_PASSWORD_RESET_RESTRICTED`).
+
+## Clearances (`dashboardPermissions`)
+- **SECURITY** (or role `SECURITY`) — `/security-dashboard`, `/api/security/*`. Allowed: MAIN_ADMIN, INCHARGE, HEADWARDEN, or holders of this clearance.
+- **ANTI_RAGGING** (or role `ANTI_RAGGING`, or granted `ANTIRAGGING:VIEW`) — `/api/anti-ragging/*`, Anti-Ragging vault, confidential `/uploads/*` evidence. Allowed: MAIN_ADMIN (auto), clearance holders, and the reporting student for their own report. A revoked `ANTIRAGGING:VIEW` always wins.
+
+## Anti-Ragging confidentiality checklist
+Any code that reads, aggregates, mutates, emits, or notifies about complaints must exclude `isAntiRagging`/`isConfidential`/ragging-category records for users without Anti-Ragging access. This includes list/detail/timeline/room/analytics/"top complainers" endpoints, every mutation (status, assign, reassign, priority, notes, close, reopen, change-department), early-return paths that echo the document, socket rooms, and SLA/escalation notifications. Department membership or `staffRole` text never grants Anti-Ragging access.

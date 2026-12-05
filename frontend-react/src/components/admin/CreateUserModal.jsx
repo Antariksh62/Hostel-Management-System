@@ -11,17 +11,10 @@ import {
 } from "lucide-react";
 import api from "@/services/api";
 import { toast } from "sonner";
-
-// Authoritative 77 hostel rooms for boys' hostel
-const VALID_77_ROOMS = new Set([
-  ...Array.from({ length: 17 }, (_, i) => String(101 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(201 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(301 + i)),
-  ...Array.from({ length: 17 }, (_, i) => String(401 + i)),
-  ...Array.from({ length: 9 }, (_, i) => String(501 + i)),
-]);
+import { useRoomInventory } from "@/hooks/useRoomInventory";
 
 export default function CreateUserModal({ open, onOpenChange, onUserCreated, departments = [] }) {
+  const roomInventory = useRoomInventory();
   const [userType, setUserType] = useState("STUDENT");
   const [busy, setBusy] = useState(false);
 
@@ -87,7 +80,7 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
 
   // Validation
   const isValidEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.trim());
-  const isRoomValid = doorNumber.trim() ? VALID_77_ROOMS.has(doorNumber.trim()) : true;
+  const isRoomValid = doorNumber.trim() && roomInventory.isLoaded ? roomInventory.isValidRoom(doorNumber) : true;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -105,8 +98,9 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
     if (userType === "STUDENT") {
       if (!prn.trim()) return toast.error("Student PRN is required.");
       if (!doorNumber.trim()) return toast.error("Room number is required for student allocation.");
-      if (!VALID_77_ROOMS.has(doorNumber.trim())) {
-        return toast.error(`Invalid Room: Room ${doorNumber} is not in the authoritative 77-room hostel inventory.`);
+      if (!roomInventory.isLoaded) return toast.error("Room inventory is still loading. Please try again in a moment.");
+      if (!roomInventory.isValidRoom(doorNumber)) {
+        return toast.error(`Invalid Room: Room ${doorNumber} is not in the ${roomInventory.totalRooms}-room hostel inventory.`);
       }
     }
 
@@ -296,7 +290,7 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
                   3. Academic & Hostel Room Allocation
                 </h4>
                 <Badge variant="outline" className="text-[10px] bg-blue-100 text-blue-700 border-blue-300">
-                  77-Room Inventory Guard
+                  {roomInventory.isLoaded ? `${roomInventory.totalRooms}-Room Inventory Guard` : "Room Inventory Guard"}
                 </Badge>
               </div>
 
@@ -333,7 +327,7 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
                   />
                   {doorNumber && !isRoomValid && (
                     <span className="text-[10px] text-red-600 block mt-0.5 font-medium">
-                      Invalid room. Must be in 101–117, 201–217, 301–317, 401–417, 501–509.
+                      Invalid room. Must be in {roomInventory.floors.map((f) => `${f.first}–${f.last}`).join(", ")}.
                     </span>
                   )}
                 </div>

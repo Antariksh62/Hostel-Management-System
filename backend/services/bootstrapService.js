@@ -4,6 +4,7 @@ const { DashboardTemplate, DashboardInstance } = require("../models/DashboardIns
 const ComplaintCategory = require("../models/ComplaintCategory");
 const { User, MainAdmin } = require("../models/User");
 const Complaint = require("../models/Complaint");
+const { DEFAULT_FLAGS, SYSTEM_DEPARTMENT_FLAGS } = require("../utils/departmentPolicy");
 
 const INITIAL_DEPARTMENTS = [
     {
@@ -162,7 +163,7 @@ async function bootstrapDepartmentsAndTemplates() {
         for (const deptData of INITIAL_DEPARTMENTS) {
             await Department.updateOne(
                 { code: deptData.code },
-                { $setOnInsert: deptData },
+                { $setOnInsert: { ...deptData, flags: { ...DEFAULT_FLAGS, ...(SYSTEM_DEPARTMENT_FLAGS[deptData.code] || {}) } } },
                 { upsert: true }
             );
             const dept = await Department.findOne({ code: deptData.code });
@@ -198,13 +199,25 @@ async function bootstrapDepartmentsAndTemplates() {
                         code: catCode,
                         departmentId: dept._id,
                         description: `${catName} routed to ${deptData.name} Department`,
-                        defaultPriority: isConfidential ? "Emergency" : (catName.includes("Water not") ? "High" : "Medium"),
+                        defaultPriority: isConfidential ? "Emergency" : (catName.includes("Water not") ? "High" : "Normal"),
                         isConfidential,
                         isActive: true
                     });
                 }
             }
         }
+
+        // 3b. Idempotent migrations: behaviour flags for departments created before flags existed,
+        //     and legacy "Medium" category priority -> canonical "Normal"
+        const unflagged = await Department.find({ flags: { $exists: false } }, "code").lean();
+        for (const d of unflagged) {
+            await Department.updateOne(
+                { _id: d._id, flags: { $exists: false } },
+                { $set: { flags: { ...DEFAULT_FLAGS, ...(SYSTEM_DEPARTMENT_FLAGS[d.code] || {}) } } }
+            );
+        }
+        // Native update: the schema enum rejects "Medium", so a model query never matches the leftover rows.
+        await ComplaintCategory.collection.updateMany({ defaultPriority: "Medium" }, { $set: { defaultPriority: "Normal" } });
 
         // 4. Initial MAIN_ADMIN bootstrap (controlled provisioning only — never silently promote existing accounts or use default passwords)
         const existingMainAdminCount = await User.countDocuments({ role: "MAIN_ADMIN", isActive: true });
@@ -240,7 +253,12 @@ async function bootstrapDepartmentsAndTemplates() {
         // 5. Unlinked complaints (departmentId: null) are NOT auto-routed to Plumbing or guessed from text;
         // they remain safely in the administrative review queue.
 
-        // 6. Seed-only default staff accounts (never re-activate deactivated staff or overwrite admin edits)
+        // 6. Demo staff accounts with well-known passwords: explicit local opt-in only, never in production
+        const seedDemoStaff = process.env.NODE_ENV !== "production" && process.env.SEED_DEMO_STAFF === "true";
+        if (!seedDemoStaff) {
+            console.log("[BOOTSTRAP] ✅ System departments, categories and templates successfully synchronized (demo staff seeding disabled).");
+            return;
+        }
         const staffSeeds = [
             {
                 name: "Santosh Plumber",

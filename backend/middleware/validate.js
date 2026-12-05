@@ -68,7 +68,8 @@ const schemas = {
         quickCategory: Joi.string().valid("NO_WATER_SUPPLY", "NO_ELECTRICITY", "WIFI_NOT_WORKING").allow(null).optional(),
         doorNumber: Joi.string().trim().allow("", null).optional(),
         parentComplaintId: Joi.string().trim().allow(null, "").optional(),
-        idempotencyKey: Joi.string().trim().max(128).allow(null, "").optional()
+        idempotencyKey: Joi.string().trim().max(128).allow(null, "").optional(),
+        customFields: Joi.alternatives().try(Joi.object().unknown(true), Joi.string().max(4000)).optional()
     }),
 
     completeProfile: Joi.object({

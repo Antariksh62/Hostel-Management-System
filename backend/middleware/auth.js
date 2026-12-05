@@ -20,7 +20,7 @@ const authMiddleware = async (req, res, next) => {
 
         // Validate account active status if ID present
         if (decoded.id) {
-            const liveUser = await User.findById(decoded.id, "isActive role name departmentId authorizedDepartments isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions tokenInvalidBefore stepUpVerifiedAt").lean();
+            const liveUser = await User.findById(decoded.id, "isActive role name departmentId authorizedDepartments assignedFloors assignedBlocks isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions tokenInvalidBefore stepUpVerifiedAt").lean();
             if (liveUser) {
                 if (liveUser.isActive === false) {
                     return res.status(403).json({
@@ -39,6 +39,8 @@ const authMiddleware = async (req, res, next) => {
                 req.user.name = liveUser.name || req.user.name;
                 req.user.departmentId = liveUser.departmentId || null;
                 req.user.authorizedDepartments = liveUser.authorizedDepartments || [];
+                req.user.assignedFloors = liveUser.assignedFloors || [];
+                req.user.assignedBlocks = liveUser.assignedBlocks || [];
                 req.user.isSupervisor = Boolean(liveUser.isSupervisor);
                 req.user.dashboardPermissions = liveUser.dashboardPermissions || [];
                 req.user.exportPermissions = Boolean(liveUser.exportPermissions);
@@ -86,8 +88,6 @@ const authMiddleware = async (req, res, next) => {
     }
 };
 
-const ELEVATED = ["MAIN_ADMIN", "WARDEN", "HEADWARDEN", "INCHARGE"];
-
 const mainAdminOnlyMiddleware = (req, res, next) => {
     if (req.user && req.user.role === "MAIN_ADMIN") {
         next();
@@ -96,177 +96,32 @@ const mainAdminOnlyMiddleware = (req, res, next) => {
     }
 };
 
-const staffManagementMiddleware = (req, res, next) => {
-    if (req.user && ["MAIN_ADMIN", "INCHARGE"].includes(req.user.role)) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Main Administrator or Hostel In-Charge required to manage staff accounts" });
-    }
-};
+// Route-group gates (services/accessPolicy.js): system-role baseline + Main Admin-composed capabilities
+const { requireGate } = require("../services/accessPolicy");
+const staffManagementMiddleware = requireGate("STAFF_MANAGEMENT");
 
-/**
- * Anti-Ragging Strict Confidentiality Barrier (Section 4, 6 & 12).
- * Strictly accessible ONLY by:
- * 1. MAIN_ADMIN
- * 2. Specifically authorized Anti-Ragging committee members (role === 'ANTI_RAGGING')
- * 3. Users explicitly granted dashboardPermissions includes 'ANTI_RAGGING'
- * 4. Users explicitly granted 'ANTIRAGGING:VIEW' in grantedPermissions
- *
- * INCHARGE, HEADWARDEN, WARDEN, SECURITY, STAFF, STUDENT are ALL BLOCKED
- * unless they fall into one of the explicit grant categories above.
- * Role-derived permissions alone do NOT grant access.
- */
-const antiRaggingAccessMiddleware = async (req, res, next) => {
+/** Anti-Ragging confidentiality barrier — policy lives in utils/antiRaggingAccess.js. */
+const antiRaggingAccessMiddleware = (req, res, next) => {
     if (!req.user) {
         return res.status(401).json({ message: "Authentication required" });
     }
-
-    // Check if permission has been explicitly restricted for this user
-    if (Array.isArray(req.user.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW")) {
-        return res.status(403).json({
-            message: "Access denied: Anti-Ragging clearance explicitly restricted",
-            code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
-        });
-    }
-
-    // Strictly confidential: ONLY designated Anti-Ragging committee members or explicitly cleared users
-    // MAIN_ADMIN, INCHARGE, HEADWARDEN, WARDEN, SECURITY, STAFF, STUDENT do NOT have automatic investigator access.
-    const isAntiRaggingRole = req.user.role === "ANTI_RAGGING";
-    const hasExplicitDashboardGrant = (req.user.dashboardPermissions || []).includes("ANTI_RAGGING");
-    const hasExplicitPermGrant = (Array.isArray(req.user.grantedPermissions) && req.user.grantedPermissions.includes("ANTIRAGGING:VIEW"));
-
-    if (isAntiRaggingRole || hasExplicitDashboardGrant || hasExplicitPermGrant) {
-        next();
-    } else {
-        res.status(403).json({
-            message: "Access denied: Strictly confidential Anti-Ragging clearance required. General operational visibility does not grant access.",
-            code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
-        });
-    }
+    const { hasAntiRaggingAccess, AR_DENIED_RESPONSE } = require("../utils/antiRaggingAccess");
+    if (hasAntiRaggingAccess(req.user)) return next();
+    return res.status(403).json(AR_DENIED_RESPONSE);
 };
 
-/**
- * Security Management Authorization (Section 4 & 11).
- * Accessible by: MAIN_ADMIN, INCHARGE, HEADWARDEN, or authorized Security staff.
- * WARDEN, STUDENT, and ordinary staff are BLOCKED.
- */
-const securityAccessMiddleware = (req, res, next) => {
-    if (!req.user) {
-        return res.status(401).json({ message: "Authentication required" });
-    }
-
-    const isAuthorizedElevated = ["MAIN_ADMIN", "INCHARGE", "HEADWARDEN"].includes(req.user.role);
-    const isSecurityPersonnel = (req.user.dashboardPermissions || []).includes("SECURITY");
-
-    if (isAuthorizedElevated || isSecurityPersonnel) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Authorized Security clearance required" });
-    }
-};
-
-const wardenMiddleware = (req, res, next) => {
-    if (req.user && ELEVATED.includes(req.user.role)) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Wardens only" });
-    }
-};
-
-const wardenOrStaffMiddleware = (req, res, next) => {
-    if (req.user && (ELEVATED.includes(req.user.role) || req.user.role === "STAFF")) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Elevated rights required" });
-    }
-};
-
-const wifiInchargeOrWardenMiddleware = (req, res, next) => {
-    if (req.user && (ELEVATED.includes(req.user.role) || req.user.role === "WIFI_INCHARGE" || req.user.role === "STAFF")) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Wi-Fi In-Charge or Warden rights required" });
-    }
-};
-
-const wifiInchargeOnlyMiddleware = (req, res, next) => {
-    if (req.user && (req.user.role === "WIFI_INCHARGE" || req.user.role === "MAIN_ADMIN")) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Authorized Wi-Fi In-Charge or Main Admin only" });
-    }
-};
-
-/**
- * Resident Management Module authorization.
- * Allows MAIN_ADMIN, HEADWARDEN, WARDEN and INCHARGE roles.
- * Disallows STAFF, WIFI_INCHARGE, and STUDENT.
- */
-const residentAdminMiddleware = (req, res, next) => {
-    if (req.user && ["MAIN_ADMIN", "HEADWARDEN", "WARDEN", "INCHARGE"].includes(req.user.role)) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Authorized Head Warden, Warden, or In-Charge only" });
-    }
-};
-
-/**
- * Resident CSV Import and Export authorized management.
- * Allows HEADWARDEN, INCHARGE, and MAIN_ADMIN.
- * Disallows WARDEN, STAFF, WIFI_INCHARGE, and STUDENT.
- */
-const headWardenOnlyMiddleware = (req, res, next) => {
-    if (req.user && ["HEADWARDEN", "INCHARGE", "MAIN_ADMIN"].includes(req.user.role)) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Authorized Head Warden, Hostel In-Charge, or Main Admin permission required for CSV operations" });
-    }
-};
-
-/**
- * Legacy In-Charge only middleware (preserved for compatibility)
- */
-const inchargeOnlyMiddleware = (req, res, next) => {
-    if (req.user && ["INCHARGE", "MAIN_ADMIN"].includes(req.user.role)) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Authorized Hostel In-Charge access only" });
-    }
-};
-
-/**
- * Student Admission & Eligibility Management authorization.
- * Strictly equal authority for HEADWARDEN, INCHARGE, and MAIN_ADMIN.
- * Absolute restriction: WARDEN, WIFI_INCHARGE, STAFF, and STUDENT are blocked with HTTP 403.
- */
-const admissionAdminMiddleware = (req, res, next) => {
-    if (req.user && ["HEADWARDEN", "INCHARGE", "MAIN_ADMIN"].includes(req.user.role)) {
-        next();
-    } else {
-        res.status(403).json({
-            message: "Access denied: Authorized Head Warden or Hostel In-Charge permissions required for Student Admission administration"
-        });
-    }
-};
-
-const wardenOrSupervisorMiddleware = (req, res, next) => {
-    if (req.user && (ELEVATED.includes(req.user.role) || req.user.isSupervisor)) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Management or Supervisor rights required" });
-    }
-};
-
-/**
- * Access restricted to authorized management roles: MAIN_ADMIN, INCHARGE, HEADWARDEN
- */
-const managementOnlyMiddleware = (req, res, next) => {
-    if (req.user && ["MAIN_ADMIN", "INCHARGE", "HEADWARDEN"].includes(req.user.role)) {
-        next();
-    } else {
-        res.status(403).json({ message: "Access denied: Authorized management privileges required" });
-    }
-};
+const securityAccessMiddleware = requireGate("SECURITY_DESK");
+const wardenMiddleware = requireGate("WARDEN_OPS");
+const wardenOrStaffMiddleware = requireGate("WARDEN_OR_STAFF");
+const wifiInchargeOrWardenMiddleware = requireGate("SERVICE_MONITOR");
+const wifiInchargeOnlyMiddleware = requireGate("WIFI_QUEUE");
+const residentAdminMiddleware = requireGate("RESIDENT_ADMIN");
+const headWardenOnlyMiddleware = requireGate("RESIDENT_CSV");
+const inchargeOnlyMiddleware = requireGate("INCHARGE_PORTAL");
+const admissionAdminMiddleware = requireGate("ADMISSIONS");
+const wardenOrSupervisorMiddleware = requireGate("WARDEN_OR_SUPERVISOR");
+const managementOnlyMiddleware = requireGate("MANAGEMENT");
+const seniorManagementMiddleware = requireGate("SENIOR_ANALYTICS");
 
 /**
  * Centralized RBAC Permission enforcement middleware.
@@ -357,5 +212,6 @@ module.exports = {
     residentAdminMiddleware,
     headWardenOnlyMiddleware,
     inchargeOnlyMiddleware,
-    admissionAdminMiddleware
+    admissionAdminMiddleware,
+    seniorManagementMiddleware
 };

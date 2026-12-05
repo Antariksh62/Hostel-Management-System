@@ -6,6 +6,8 @@ const AuditLog = require("../models/AuditLog");
 const Notification = require("../models/Notification");
 const { broadcastNotification, createNotification, notifyDepartmentStakeholders } = require("./notificationService");
 const { getISTDayRange } = require("../utils/istTime");
+const { isConfidentialComplaint } = require("../utils/antiRaggingAccess");
+const { businessMinutesBetween } = require("../utils/operationalCalendar");
 const logger = require("../utils/logger");
 
 let isEvaluating = false;
@@ -14,7 +16,7 @@ let isEvaluating = false;
  * Evaluates open complaints against their department's escalation policy.
  * Idempotent, mutex-protected, and strictly ignores resolved complaints.
  */
-async function evaluateEscalations() {
+async function evaluateEscalations(options = {}) {
     if (isEvaluating) {
         logger.warn("[EscalationEngine] Skipped tick: Previous escalation evaluation still in progress.");
         return { skipped: true, reason: "CONCURRENT_EXECUTION_BLOCKED" };
@@ -28,10 +30,12 @@ async function evaluateEscalations() {
     try {
         const { getSettings } = require("./settingsService");
         const settings = await getSettings();
-        const openComplaints = await Complaint.find({
+        const openQuery = {
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
-        }).populate("departmentId assignedTo");
+        };
+        if (options.complaintId) openQuery._id = options.complaintId;
+        const openComplaints = await Complaint.find(openQuery).populate("departmentId assignedTo");
 
         for (const comp of openComplaints) {
             const dept = comp.departmentId;
@@ -48,6 +52,8 @@ async function evaluateEscalations() {
             let shouldEscalate = false;
             let triggerType = null;
             let reason = "";
+            let chainActions = null;
+            let chainRoles = null;
 
             const createdTime = new Date(comp.createdAt);
             const ageHours = (now - createdTime) / (1000 * 60 * 60);
@@ -150,6 +156,40 @@ async function evaluateEscalations() {
                 }
             }
 
+            // A configured chain replaces the default threshold checks. An empty chain keeps today's behaviour.
+            if (Array.isArray(dept?.escalationChain) && dept.escalationChain.length) {
+                shouldEscalate = false;
+                triggerType = null;
+                reason = "";
+                const sorted = [...dept.escalationChain].sort((a, b) => (a.order || 0) - (b.order || 0));
+                const level = sorted[comp.escalationLevel || 0];
+                if (level) {
+                    const anchor = level.condition === "UNACKNOWLEDGED"
+                        ? (comp.assignedAt || comp.createdAt)
+                        : (level.condition === "UNSTARTED" ? (comp.acceptedAt || comp.createdAt) : comp.createdAt);
+                    const elapsed = dept.businessHoursSla
+                        ? businessMinutesBetween(anchor, now, settings?.operationalCalendar)
+                        : (now - new Date(anchor)) / 60000;
+                    const conditionMet = level.condition === "UNRESOLVED"
+                        || (level.condition === "UNACKNOWLEDGED" && !comp.acceptedAt)
+                        || (level.condition === "UNSTARTED" && comp.acceptedAt && !comp.workStartedAt)
+                        || (level.condition === "REOPENED" && comp.status === "Reopened");
+                    if (conditionMet && elapsed >= Number(level.afterMinutes)) {
+                        const triggerMap = {
+                            UNACKNOWLEDGED: "UNACKNOWLEDGED_DEADLINE",
+                            UNSTARTED: "UNSTARTED_DEADLINE",
+                            UNRESOLVED: "UNRESOLVED_THRESHOLD",
+                            REOPENED: "REPEATEDLY_REOPENED"
+                        };
+                        shouldEscalate = true;
+                        triggerType = triggerMap[level.condition];
+                        reason = `Escalation chain level ${level.order || ((comp.escalationLevel || 0) + 1)}: ${level.condition} for ${Math.round(elapsed)} minutes (threshold ${level.afterMinutes})`;
+                        chainActions = Array.isArray(level.actions) && level.actions.length ? level.actions : ["NOTIFY"];
+                        chainRoles = Array.isArray(level.notifyRoles) ? level.notifyRoles.filter(Boolean) : null;
+                    }
+                }
+            }
+
             if (shouldEscalate) {
                 const reEscalationIntervalMinutes = policy.reEscalationIntervalMinutes || 360;
                 // Deduplication window check: Has this complaint already escalated within reEscalationIntervalMinutes?
@@ -175,7 +215,9 @@ async function evaluateEscalations() {
                 comp.escalationLevel = newLevel;
                 comp.lastEscalatedAt = now;
 
-                const configuredRoles = settings?.approvedNotificationRecipients?.escalationRoles;
+                const configuredRoles = (chainRoles && chainRoles.length)
+                    ? (chainRoles.includes("MAIN_ADMIN") ? chainRoles : [...chainRoles, "MAIN_ADMIN"])
+                    : settings?.approvedNotificationRecipients?.escalationRoles;
                 const notifiedRoles = Array.isArray(configuredRoles) && configuredRoles.length > 0
                     ? configuredRoles
                     : ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"];
@@ -187,7 +229,8 @@ async function evaluateEscalations() {
                 }
 
                 // Scoped notifications: Anti-Ragging escalations go ONLY to ANTI_RAGGING committee, never to WARDEN/HEADWARDEN/INCHARGE
-                const targetRoles = comp.isAntiRagging
+                const isConfidential = isConfidentialComplaint(comp);
+                const targetRoles = isConfidential
                     ? ["ANTI_RAGGING"]
                     : notifiedRoles;
 
@@ -252,7 +295,7 @@ async function evaluateEscalations() {
                 const eventChannel = triggerType === "UNACKNOWLEDGED_DEADLINE" ? "onAckDelay"
                     : (triggerType === "UNSTARTED_DEADLINE" ? "onStartDelay" : "onEscalation");
 
-                if (comp.isAntiRagging) {
+                if (isConfidential) {
                     await createNotification({
                         recipientRole: "ANTI_RAGGING",
                         title: `🚨 Confidential Anti-Ragging Escalation (Level ${newLevel})`,
@@ -275,6 +318,23 @@ async function evaluateEscalations() {
                         extraUserIds: comp.assignedTo ? [comp.assignedTo._id || comp.assignedTo] : [],
                         dedupKey: `escalation_${comp._id}_lvl${newLevel}`
                     }).catch(() => {});
+                }
+
+                if (chainActions?.includes("RAISE_PRIORITY")) {
+                    const ladder = ["Low", "Normal", "High", "Emergency"];
+                    const idx = ladder.indexOf(comp.priority || "Normal");
+                    if (idx >= 0 && idx < ladder.length - 1) {
+                        comp.priority = ladder[idx + 1];
+                        await comp.save();
+                    }
+                }
+                if (chainActions?.includes("REASSIGN") && !isConfidential) {
+                    const { reassignComplaint } = require("./workloadRoutingService");
+                    await reassignComplaint({
+                        complaintId: comp._id,
+                        reason: `Escalation chain level ${newLevel} reassignment`,
+                        actor: { name: "Escalation Chain", role: "SYSTEM" }
+                    }).catch((e) => logger.warn(`[EscalationEngine] Chain reassignment skipped for ${comp._id}: ${e.message}`));
                 }
 
                 escalatedResults.push({

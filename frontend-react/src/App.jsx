@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from '@/components/ui/sonner';
 import { AuthContext } from '@/context/AuthContext';
 import { SocketProvider } from '@/context/SocketContext';
+import { getHomeRoute, hasAntiRaggingAccess, hasSecurityAccess, hasCapability } from '@/lib/clearance';
+import StepUpDialog from '@/components/admin/StepUpDialog';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -49,27 +51,43 @@ const MainAdminDashboard = React.lazy(() => import('./pages/admin/MainAdminDashb
 const SecurityDashboard = React.lazy(() => import('./pages/security/SecurityDashboard'));
 const AntiRaggingDashboard = React.lazy(() => import('./pages/antiragging/AntiRaggingDashboard'));
 
-const PrivateRoute = ({ children, allowedRoles }) => {
+// `access` gates clearance-based portals (Security / Anti-Ragging) by user grants rather than role;
+// `capability` admits custom roles that Main Admin composed with the portal's capability
+const PrivateRoute = ({ children, allowedRoles, access, capability }) => {
     const { user, loading } = useContext(AuthContext);
 
     if (loading) return <div className="loader">Loading...</div>;
 
     if (!user) return <Navigate to="/" />;
 
+    if (access) {
+        return access(user) ? children : <Navigate to={getHomeRoute(user)} />;
+    }
+
     if (allowedRoles && !allowedRoles.includes(user.role)) {
         if (user.role === 'MAIN_ADMIN' && allowedRoles.some(r => ['HEADWARDEN', 'WARDEN', 'INCHARGE', 'STAFF', 'WIFI_INCHARGE'].includes(r))) {
             return children;
         }
-        if (user.role === 'MAIN_ADMIN') return <Navigate to="/main-admin-dashboard" />;
-        if (user.role === 'WIFI_INCHARGE') return <Navigate to="/wifi-dashboard" />;
-        if (user.role === 'HEADWARDEN') return <Navigate to="/headwarden-dashboard" />;
-        if (user.role === 'INCHARGE') return <Navigate to="/incharge-dashboard" />;
-        if (user.role === 'WARDEN')   return <Navigate to="/admin-dashboard" />;
-        if (user.role === 'STAFF')    return <Navigate to="/staff-dashboard" />;
-        return <Navigate to="/student-dashboard" />;
+        if (capability && hasCapability(user, capability)) return children;
+        return <Navigate to={getHomeRoute(user)} />;
     }
 
     return children;
+};
+
+const NoAccess = () => {
+    const { user, logout } = useContext(AuthContext);
+    return (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-900">
+            <div className="max-w-md text-center space-y-3">
+                <h1 className="text-lg font-bold text-slate-900 dark:text-white">No portal assigned yet</h1>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                    Your role ({user?.role}) does not include access to any dashboard. Please contact the Main Administrator.
+                </p>
+                <button type="button" onClick={logout} className="text-sm text-blue-600 hover:underline cursor-pointer">Sign out</button>
+            </div>
+        </div>
+    );
 };
 
 const App = () => {
@@ -77,18 +95,7 @@ const App = () => {
 
     if (loading) return <div className="loader">Loading...</div>;
 
-    const getDefaultRoute = () => {
-        if (!user) return '/';
-        if (user.role === 'MAIN_ADMIN') return '/main-admin-dashboard';
-        if (user.dashboardPermissions?.includes('SECURITY')) return '/security-dashboard';
-        if (user.dashboardPermissions?.includes('ANTI_RAGGING')) return '/anti-ragging-dashboard';
-        if (user.role === 'WIFI_INCHARGE') return '/wifi-dashboard';
-        if (user.role === 'HEADWARDEN') return '/headwarden-dashboard';
-        if (user.role === 'INCHARGE') return '/incharge-dashboard';
-        if (user.role === 'WARDEN')   return '/admin-dashboard';
-        if (user.role === 'STAFF')    return '/staff-dashboard';
-        return '/student-dashboard';
-    };
+    const getDefaultRoute = () => getHomeRoute(user);
 
     return (
         <QueryClientProvider client={queryClient}>
@@ -121,7 +128,7 @@ const App = () => {
 
                         {/* Head Warden Portal (EXCLUSIVE TO HEADWARDEN) */}
                         <Route path="/headwarden-dashboard" element={
-                            <PrivateRoute allowedRoles={['HEADWARDEN']}>
+                            <PrivateRoute allowedRoles={['HEADWARDEN']} capability="DASHBOARD:HEAD_WARDEN">
                                 <HeadWardenLayout />
                             </PrivateRoute>
                         }>
@@ -141,7 +148,7 @@ const App = () => {
 
                         {/* Warden & In-Charge Portal (Nested subroutes) */}
                         <Route path="/admin-dashboard" element={
-                            <PrivateRoute allowedRoles={['WARDEN', 'INCHARGE']}>
+                            <PrivateRoute allowedRoles={['WARDEN', 'INCHARGE']} capability="DASHBOARD:WARDEN">
                                 <WardenLayout />
                             </PrivateRoute>
                         }>
@@ -156,7 +163,7 @@ const App = () => {
 
                         {/* Staff Portal (Nested subroutes) */}
                         <Route path="/staff-dashboard" element={
-                            <PrivateRoute allowedRoles={['STAFF']}>
+                            <PrivateRoute allowedRoles={['STAFF']} capability="DASHBOARD:STAFF">
                                 <StaffLayout />
                             </PrivateRoute>
                         }>
@@ -174,19 +181,20 @@ const App = () => {
                         } />
 
                         <Route path="/security-dashboard" element={
-                            <PrivateRoute allowedRoles={['MAIN_ADMIN', 'INCHARGE', 'HEADWARDEN', 'STAFF']}>
+                            <PrivateRoute access={hasSecurityAccess}>
                                 <SecurityDashboard />
                             </PrivateRoute>
                         } />
 
                         <Route path="/anti-ragging-dashboard" element={
-                            <PrivateRoute allowedRoles={['MAIN_ADMIN', 'INCHARGE', 'STAFF']}>
+                            <PrivateRoute access={hasAntiRaggingAccess}>
                                 <AntiRaggingDashboard />
                             </PrivateRoute>
                         } />
 
+                        {/* Mirrors wifiInchargeOnlyMiddleware: WIFI_INCHARGE (+ MAIN_ADMIN via PrivateRoute) */}
                         <Route path="/wifi-dashboard" element={
-                            <PrivateRoute allowedRoles={['WIFI_INCHARGE', 'WARDEN', 'HEADWARDEN', 'INCHARGE']}>
+                            <PrivateRoute allowedRoles={['WIFI_INCHARGE']} capability="DASHBOARD:WIFI">
                                 <WifiInchargeDashboard />
                             </PrivateRoute>
                         } />
@@ -200,18 +208,21 @@ const App = () => {
 
                         {/* Incharge / HOIDSS Portal (PROTECTED) */}
                         <Route path="/incharge-dashboard" element={
-                            <PrivateRoute allowedRoles={['INCHARGE']}>
+                            <PrivateRoute allowedRoles={['INCHARGE']} capability="DASHBOARD:INCHARGE">
                                 <InchargeDashboard />
                             </PrivateRoute>
                         } />
                         <Route path="/incharge-dashboard/admissions" element={
-                            <PrivateRoute allowedRoles={['INCHARGE']}>
+                            <PrivateRoute allowedRoles={['INCHARGE']} capability="DASHBOARD:INCHARGE">
                                 <InchargeDashboard />
                             </PrivateRoute>
                         } />
+
+                        <Route path="/no-access" element={user ? <NoAccess /> : <Navigate to="/" />} />
                     </Routes>
                     </React.Suspense>
                     <Toaster richColors position="top-right" />
+                    {user?.role === 'MAIN_ADMIN' && <StepUpDialog />}
                 </Router>
             </SocketProvider>
         </QueryClientProvider>

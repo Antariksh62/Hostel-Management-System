@@ -1,5 +1,6 @@
 const logger = require("../utils/logger");
-const Complaint = require("../models/Complaint");
+// Staff analytics never include confidential Anti-Ragging complaints
+const Complaint = require("../utils/antiRaggingAccess").withConfidentialExcluded(require("../models/Complaint"));
 const {
     getOverallPerformanceAnalytics,
     getStaffPerformanceTable,

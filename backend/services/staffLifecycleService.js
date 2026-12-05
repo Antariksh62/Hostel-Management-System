@@ -6,6 +6,26 @@ const Complaint = require("../models/Complaint");
 const ComplaintEvent = require("../models/ComplaintEvent");
 const AuditLog = require("../models/AuditLog");
 const { broadcastNotification, notifyDepartmentStakeholders } = require("./notificationService");
+const { getDepartmentFlags } = require("../utils/departmentPolicy");
+
+function statusError(message, statusCode, code) {
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    if (code) err.code = code;
+    return err;
+}
+
+/** INCHARGE manages operational STAFF accounts only and can never place anyone into a confidential department. */
+async function assertInchargeScope(actor, staff, departmentIds = []) {
+    if (actor?.role !== "INCHARGE") return;
+    if (staff && staff.role !== "STAFF") {
+        throw statusError("Hostel In-Charge is only authorized to manage operational staff accounts.", 403, "INCHARGE_SCOPE_RESTRICTED");
+    }
+    const ids = departmentIds.filter(Boolean);
+    if (ids.length && await Department.exists({ _id: { $in: ids }, $or: [{ code: "ANTI_RAGGING" }, { "flags.confidential": true }] })) {
+        throw statusError("Hostel In-Charge cannot assign staff to a confidential (Anti-Ragging) department.", 403, "INCHARGE_SCOPE_RESTRICTED");
+    }
+}
 
 /**
  * Creates a new staff/employee account.
@@ -80,7 +100,7 @@ async function createStaffAccount({
         if (
             dashboardPermissions.includes("MAIN_ADMIN") ||
             dashboardPermissions.includes("ANTI_RAGGING") ||
-            deptDoc?.code === "ANTI_RAGGING"
+            (deptDoc && getDepartmentFlags(deptDoc).confidential)
         ) {
             throw new Error("Hostel In-Charge cannot assign administrative or Anti-Ragging privileges.");
         }
@@ -184,8 +204,12 @@ async function updateStaffAccount({
     if (!staff) throw new Error("Staff member not found");
 
     if (actor.role === "INCHARGE" && (staff.role === "HEADWARDEN" || staff.role === "MAIN_ADMIN")) {
-        throw new Error("Unauthorized to modify elevated administrative accounts.");
+        throw statusError("Unauthorized to modify elevated administrative accounts.", 403, "INCHARGE_SCOPE_RESTRICTED");
     }
+    await assertInchargeScope(actor, staff, [
+        ...(departmentId ? [departmentId] : []),
+        ...(Array.isArray(authorizedDepartments) ? authorizedDepartments : [])
+    ]);
 
     if (name) staff.name = name.trim();
     if (email) {
@@ -259,13 +283,23 @@ async function resetStaffPassword({ staffId, newPassword, actor }) {
     const staff = await User.findById(staffId);
     if (!staff) throw new Error("Staff member not found");
 
-    if (actor.role === "INCHARGE" && (staff.role === "HEADWARDEN" || staff.role === "MAIN_ADMIN")) {
-        throw new Error("Unauthorized to reset elevated administrator passwords.");
+    // Administrators must not directly set another Main Admin's password on any route
+    if (staff.role === "MAIN_ADMIN" && String(staff._id) !== String(actor.id || actor._id)) {
+        throw statusError(
+            "Security Protection: You cannot directly set another Main Administrator's password. They must use the secure OTP/self-service reset flow.",
+            403,
+            "MAIN_ADMIN_PASSWORD_RESET_RESTRICTED"
+        );
     }
+    if (actor.role === "INCHARGE" && (staff.role === "HEADWARDEN" || staff.role === "MAIN_ADMIN")) {
+        throw statusError("Unauthorized to reset elevated administrator passwords.", 403, "INCHARGE_SCOPE_RESTRICTED");
+    }
+    await assertInchargeScope(actor, staff);
 
     const salt = await bcrypt.genSalt(10);
     staff.password = await bcrypt.hash(newPassword, salt);
     staff.refreshTokenHash = null; // Revoke active refresh sessions on password reset
+    staff.tokenInvalidBefore = new Date(); // Revoke already-issued access JWTs immediately
     await staff.save();
 
     try {
@@ -533,8 +567,9 @@ async function transferStaffDepartment({
     if (!staff) throw new Error("Staff member not found.");
 
     if (actor.role === "INCHARGE" && (staff.role === "HEADWARDEN" || staff.role === "MAIN_ADMIN")) {
-        throw new Error("Unauthorized to modify elevated administrative accounts.");
+        throw statusError("Unauthorized to modify elevated administrative accounts.", 403, "INCHARGE_SCOPE_RESTRICTED");
     }
+    await assertInchargeScope(actor, staff, [targetDepartmentId]);
 
     const targetDept = await Department.findById(targetDepartmentId);
     if (!targetDept) throw new Error("Target department not found.");

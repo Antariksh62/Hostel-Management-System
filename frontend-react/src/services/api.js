@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { requestStepUp } from './stepUp';
 
 const api = axios.create({
     baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api',
@@ -81,6 +82,17 @@ api.interceptors.response.use(
         if (isRevoked) {
             clearSessionAndRedirect(error.response.data?.message || 'Your session has been revoked.');
             return Promise.reject(error);
+        }
+
+        // Sensitive Main Admin actions: verify a fresh second factor, then retry the original request once
+        if (status === 403 && code === 'STEPUP_MFA_REQUIRED' && originalRequest && !originalRequest._stepUpRetried) {
+            originalRequest._stepUpRetried = true;
+            try {
+                await requestStepUp();
+            } catch (_) {
+                return Promise.reject(error);
+            }
+            return api(originalRequest);
         }
 
         const requestUrl = String(originalRequest?.url || '');

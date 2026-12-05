@@ -1,4 +1,5 @@
-const Complaint    = require("../models/Complaint");
+// Operational analytics never include confidential Anti-Ragging complaints
+const Complaint    = require("../utils/antiRaggingAccess").withConfidentialExcluded(require("../models/Complaint"));
 const { User }     = require("../models/User");
 const Room         = require("../models/Room");
 const Announcement = require("../models/Announcement");

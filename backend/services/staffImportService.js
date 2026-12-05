@@ -212,7 +212,7 @@ async function validateAndNormalizeRows({ rawRows, mappings, defaultDepartmentId
             if (roleRaw !== "STAFF") {
                 errors.push("Hostel In-Charge can only import STAFF role accounts.");
             }
-            if (resolvedDept?.code === "ANTI_RAGGING") {
+            if (resolvedDept && require("../utils/departmentPolicy").getDepartmentFlags(resolvedDept).confidential) {
                 errors.push("Hostel In-Charge cannot import staff into Anti-Ragging.");
             }
         }

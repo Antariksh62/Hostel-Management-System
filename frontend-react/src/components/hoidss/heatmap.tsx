@@ -30,7 +30,7 @@ export function HeatmapBand() {
     <Band
       id="heatmap"
       question="Where is it happening?"
-      verdict="Boys' Hostel architectural floor heat map across all 77 rooms on 5 floors."
+      verdict="Boys' Hostel architectural floor heat map across all hostel rooms and floors."
       aside={
         <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">
           <Layers className="h-3.5 w-3.5" aria-hidden />

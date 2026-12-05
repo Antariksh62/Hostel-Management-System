@@ -34,6 +34,12 @@ const settingsUpdateSchema = Joi.object({
         auditRetentionDays: Joi.number().integer().min(365).max(3650),
         autoDeleteEnabled: Joi.boolean().valid(false) // Safety guard: automatic deletion requires explicit institutional approval and is disabled
     }),
+    operationalCalendar: Joi.object({
+        workingDays: Joi.array().items(Joi.number().integer().min(0).max(6)).min(1),
+        startMinutes: Joi.number().integer().min(0).max(1439),
+        endMinutes: Joi.number().integer().min(1).max(1440),
+        holidays: Joi.array().items(Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/)).max(366)
+    }),
     reason: Joi.string().trim().min(3).max(500).required()
 }).unknown(false);
 
@@ -96,7 +102,7 @@ async function updateSettings(rawBody, actorUser) {
     };
 
     for (const [k, v] of Object.entries(updates)) {
-        if (k === "approvedNotificationRecipients" || k === "dataRetentionPolicy") {
+        if (k === "approvedNotificationRecipients" || k === "dataRetentionPolicy" || k === "operationalCalendar") {
             setPayload[k] = { ...(current[k] || {}), ...v };
         } else {
             setPayload[k] = v;

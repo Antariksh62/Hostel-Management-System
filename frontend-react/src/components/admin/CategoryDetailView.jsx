@@ -634,7 +634,7 @@ export default function CategoryDetailView({
               <span className="text-2xl font-bold text-indigo-600 mt-1 block">
                 154 Beds
               </span>
-              <span className="text-[11px] text-muted-foreground">Max 2 students per room</span>
+              <span className="text-[11px] text-muted-foreground">Per-room capacity set in Rooms &amp; Layout</span>
             </div>
           </div>
 

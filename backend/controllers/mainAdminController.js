@@ -11,12 +11,14 @@ const staffLifecycleService = require("../services/staffLifecycleService");
 const staffImportService = require("../services/staffImportService");
 const { calculateEmployeeWorkload } = require("../services/workloadRoutingService");
 const { evaluateEscalations } = require("../services/escalationService");
-const { isValidRoom, ALL_ROOMS, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
+const { isValidRoom, ALL_ROOMS, getRoomCapacity } = require("../utils/hostelRooms");
 const { syncRoomOccupancy, assignStudentRoomAtomic, vacateStudentRoomAtomic } = require("../services/roomOccupancyService");
 const RoomOccupancy = require("../models/RoomOccupancy");
 const SecurityIncident = require("../models/SecurityIncident");
 const AntiRaggingCase = require("../models/AntiRaggingCase");
 const { disconnectUserSockets } = require("../socket");
+const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
+const { getDepartmentFlags, getConfidentialDepartmentIds, validateDepartmentPolicy, diffConfig } = require("../utils/departmentPolicy");
 
 // Helper to reliably identify test-generated or synthetic departments
 const isSyntheticDeptRecord = (d) => {
@@ -114,13 +116,9 @@ exports.getDepartmentById = async (req, res) => {
             .lean();
         if (!dept) return res.status(404).json({ message: "Department not found" });
 
-        // 🔒 Confidentiality Boundary: Anti-Ragging requires explicit ANTI_RAGGING clearance
-        if (dept.code === "ANTI_RAGGING") {
-            const hasAntiRaggingAccess = req.user.role === "MAIN_ADMIN" ||
-                (req.user.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-                (req.user.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-                req.user.role === "ANTI_RAGGING";
-            if (!hasAntiRaggingAccess) {
+        // 🔒 Confidentiality Boundary: confidential (Anti-Ragging) departments require Anti-Ragging access
+        if (getDepartmentFlags(dept).confidential) {
+            if (!hasAntiRaggingAccess(req.user)) {
                 return res.status(403).json({
                     message: "Access denied: Strictly confidential Anti-Ragging clearance required",
                     code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
@@ -287,6 +285,7 @@ exports.getDepartmentById = async (req, res) => {
             success: true,
             department: {
                 ...dept,
+                flags: getDepartmentFlags(dept),
                 metrics: {
                     totalAssigned,
                     pending,
@@ -318,13 +317,9 @@ exports.getDepartmentHistory = async (req, res) => {
         const dept = await Department.findById(id).select("name code").lean();
         if (!dept) return res.status(404).json({ message: "Department not found" });
 
-        // 🔒 Confidentiality Boundary: Anti-Ragging requires explicit ANTI_RAGGING clearance
-        if (dept.code === "ANTI_RAGGING") {
-            const hasAntiRaggingAccess = req.user.role === "MAIN_ADMIN" ||
-                (req.user.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-                (req.user.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-                req.user.role === "ANTI_RAGGING";
-            if (!hasAntiRaggingAccess) {
+        // 🔒 Confidentiality Boundary: confidential (Anti-Ragging) departments require Anti-Ragging access
+        if (getDepartmentFlags(dept).confidential) {
+            if (!hasAntiRaggingAccess(req.user)) {
                 return res.status(403).json({
                     message: "Access denied: Strictly confidential Anti-Ragging clearance required",
                     code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
@@ -390,7 +385,7 @@ exports.getDepartmentHistory = async (req, res) => {
 
 exports.createDepartment = async (req, res) => {
     try {
-        const { name, code, description, template, modules, complaintCategories, supervisor, notificationRecipients, notificationConfig, workloadPolicy, escalationPolicy, isActive, isDraft, lifecycleStatus } = req.body;
+        const { name, code, description, template, modules, complaintCategories, supervisor, notificationRecipients, notificationConfig, workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla, isActive, isDraft, lifecycleStatus } = req.body;
         if (!name || !code) {
             return res.status(400).json({ message: "Department name and uppercase code are required." });
         }
@@ -401,11 +396,17 @@ exports.createDepartment = async (req, res) => {
             return res.status(400).json({ message: `Department with name '${name}' or code '${cleanCode}' already exists.` });
         }
 
+        const policyErrors = validateDepartmentPolicy({ workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla });
+        if (policyErrors.length) {
+            return res.status(400).json({ message: policyErrors.join(" "), code: "INVALID_POLICY_CONFIGURATION", errors: policyErrors });
+        }
+
         const draftMode = Boolean(isDraft) || String(lifecycleStatus || "").toUpperCase() === "DRAFT";
         const effectiveActive = draftMode ? false : (isActive !== undefined ? Boolean(isActive) : true);
         const effectiveLifecycle = draftMode ? "DRAFT" : (effectiveActive ? "ACTIVE" : "DRAFT");
 
         const department = await Department.create({
+            flags: { ...getDepartmentFlags({ code: cleanCode }), ...(flags || {}) },
             name: name.trim(),
             code: cleanCode,
             description: description || "",
@@ -417,6 +418,9 @@ exports.createDepartment = async (req, res) => {
             notificationConfig: notificationConfig || {},
             workloadPolicy: workloadPolicy || {},
             escalationPolicy: escalationPolicy || {},
+            escalationChain: Array.isArray(escalationChain) ? escalationChain : undefined,
+            routingRules: Array.isArray(routingRules) ? routingRules : undefined,
+            businessHoursSla: Boolean(businessHoursSla),
             isActive: effectiveActive,
             lifecycleStatus: effectiveLifecycle,
             createdBy: req.user.id
@@ -485,7 +489,7 @@ exports.createDepartment = async (req, res) => {
 exports.updateDepartment = async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, description, supervisor, notificationRecipients, notificationConfig, modules, complaintCategories, workloadPolicy, escalationPolicy, isActive, confirmStatusChange, reason } = req.body;
+        const { name, description, supervisor, notificationRecipients, notificationConfig, modules, complaintCategories, workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla, isActive, confirmStatusChange, reason } = req.body;
 
         const dept = await Department.findById(id);
         if (!dept) return res.status(404).json({ message: "Department not found" });
@@ -498,14 +502,25 @@ exports.updateDepartment = async (req, res) => {
             });
         }
 
-        const previousSnapshot = {
+        // Validate every policy/flag change against code-owned limits before mutating anything
+        const policyErrors = validateDepartmentPolicy({ workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla }, dept);
+        if (policyErrors.length) {
+            return res.status(400).json({ message: policyErrors.join(" "), code: "INVALID_POLICY_CONFIGURATION", errors: policyErrors });
+        }
+
+        const snapshotConfig = () => ({
             name: dept.name,
+            description: dept.description,
             isActive: dept.isActive,
             supervisor: dept.supervisor ? String(dept.supervisor) : null,
+            flags: getDepartmentFlags(dept),
             workloadPolicy: dept.workloadPolicy?.toObject?.() || dept.workloadPolicy,
             escalationPolicy: dept.escalationPolicy?.toObject?.() || dept.escalationPolicy,
+            notificationConfig: dept.notificationConfig?.toObject?.() || dept.notificationConfig,
+            notificationRecipients: (dept.notificationRecipients || []).map(String),
             complaintCategories: [...(dept.complaintCategories || [])]
-        };
+        });
+        const previousSnapshot = snapshotConfig();
 
         // Pre-validate category ownership before mutating anything
         if (Array.isArray(complaintCategories)) {
@@ -598,24 +613,26 @@ exports.updateDepartment = async (req, res) => {
         }
 
         if (workloadPolicy !== undefined && typeof workloadPolicy === "object") {
-            if (workloadPolicy.maxActiveJobsPerEmployee !== undefined && Number(workloadPolicy.maxActiveJobsPerEmployee) < 1) {
-                return res.status(400).json({ message: "maxActiveJobsPerEmployee must be at least 1.", code: "INVALID_POLICY_CONFIGURATION" });
-            }
-            if (workloadPolicy.ackDeadlineMinutes !== undefined && Number(workloadPolicy.ackDeadlineMinutes) < 5) {
-                return res.status(400).json({ message: "ackDeadlineMinutes must be at least 5 minutes.", code: "INVALID_POLICY_CONFIGURATION" });
-            }
-            dept.workloadPolicy = { ...dept.workloadPolicy?.toObject?.() || {}, ...workloadPolicy };
+            const currentWl = dept.workloadPolicy?.toObject?.() || {};
+            dept.workloadPolicy = {
+                ...currentWl,
+                ...workloadPolicy,
+                ...(workloadPolicy.slaMinutes ? { slaMinutes: { ...(currentWl.slaMinutes || {}), ...workloadPolicy.slaMinutes } } : {})
+            };
+        }
+
+        const previousFlags = getDepartmentFlags(dept);
+        if (flags !== undefined && typeof flags === "object") {
+            dept.flags = { ...previousFlags, ...flags };
         }
 
         if (escalationPolicy !== undefined && typeof escalationPolicy === "object") {
-            if (escalationPolicy.unresolvedThresholdHours !== undefined && Number(escalationPolicy.unresolvedThresholdHours) < 1) {
-                return res.status(400).json({ message: "unresolvedThresholdHours must be at least 1 hour.", code: "INVALID_POLICY_CONFIGURATION" });
-            }
-            if (escalationPolicy.ackDeadlineMinutes !== undefined && Number(escalationPolicy.ackDeadlineMinutes) < 5) {
-                return res.status(400).json({ message: "ackDeadlineMinutes must be at least 5 minutes.", code: "INVALID_POLICY_CONFIGURATION" });
-            }
             const currentEsc = dept.escalationPolicy?.toObject?.() || {};
-            const mergedEsc = { ...currentEsc, ...escalationPolicy };
+            const mergedEsc = {
+                ...currentEsc,
+                ...escalationPolicy,
+                ...(escalationPolicy.priorityThresholdsHours ? { priorityThresholdsHours: { ...(currentEsc.priorityThresholdsHours || {}), ...escalationPolicy.priorityThresholdsHours } } : {})
+            };
 
             // Keep single authoritative SLA clocks synchronized
             if (escalationPolicy.unresolvedThresholdHours !== undefined) {
@@ -643,6 +660,10 @@ exports.updateDepartment = async (req, res) => {
             dept.escalationPolicy = mergedEsc;
         }
 
+        if (escalationChain !== undefined) dept.escalationChain = Array.isArray(escalationChain) ? escalationChain : [];
+        if (routingRules !== undefined) dept.routingRules = Array.isArray(routingRules) ? routingRules : [];
+        if (businessHoursSla !== undefined) dept.businessHoursSla = Boolean(businessHoursSla);
+
         if (isActive !== undefined) {
             const nextActive = Boolean(isActive);
             const prevActive = dept.isActive !== false;
@@ -661,21 +682,21 @@ exports.updateDepartment = async (req, res) => {
 
         await dept.save();
 
+        // Newly-confidential departments: existing complaints immediately fall under the confidentiality barrier
+        if (!previousFlags.confidential && getDepartmentFlags(dept).confidential) {
+            await Complaint.updateMany({ departmentId: dept._id }, { $set: { isConfidential: true } });
+        }
+
+        const newSnapshot = snapshotConfig();
         await AuditLog.create({
             action: "DEPARTMENT_UPDATED",
             performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
             target: { id: dept._id, model: "Department", identifier: dept.name },
             details: {
                 reason: reason || "Department configuration updated",
+                changes: diffConfig(previousSnapshot, newSnapshot),
                 previousValue: previousSnapshot,
-                newValue: {
-                    name: dept.name,
-                    isActive: dept.isActive,
-                    supervisor: dept.supervisor ? String(dept.supervisor) : null,
-                    workloadPolicy: dept.workloadPolicy?.toObject?.() || dept.workloadPolicy,
-                    escalationPolicy: dept.escalationPolicy?.toObject?.() || dept.escalationPolicy,
-                    complaintCategories: [...(dept.complaintCategories || [])]
-                }
+                newValue: newSnapshot
             }
         });
 
@@ -1141,11 +1162,9 @@ exports.getAllStaff = async (req, res) => {
         const query = { role: { $in: ["STAFF", "WIFI_INCHARGE"] } };
         // If Incharge, filter to operational departments only
         if (req.user.role === "INCHARGE") {
-            const antiRaggingDept = await Department.findOne({ code: "ANTI_RAGGING" });
-            if (antiRaggingDept) {
-                query.departmentId = { $ne: antiRaggingDept._id };
-                query.dashboardPermissions = { $ne: "ANTI_RAGGING" };
-            }
+            const confidentialDeptIds = await getConfidentialDepartmentIds();
+            query.departmentId = { $nin: confidentialDeptIds };
+            query.dashboardPermissions = { $ne: "ANTI_RAGGING" };
         }
 
         const staffList = await User.find(query)
@@ -1219,11 +1238,9 @@ exports.searchStaff = async (req, res) => {
         else if (status === "inactive") query.isActive = false;
 
         if (req.user.role === "INCHARGE") {
-            const antiRaggingDept = await Department.findOne({ code: "ANTI_RAGGING" }).lean();
-            if (antiRaggingDept) {
-                query.departmentId = { $ne: antiRaggingDept._id };
-                query.dashboardPermissions = { $ne: "ANTI_RAGGING" };
-            }
+            const confidentialDeptIds = await getConfidentialDepartmentIds();
+            query.departmentId = { $nin: confidentialDeptIds };
+            query.dashboardPermissions = { $ne: "ANTI_RAGGING" };
         }
 
         if (filterDepartmentId && filterDepartmentId !== "all") {
@@ -1379,7 +1396,7 @@ exports.updateStaff = async (req, res) => {
 
         res.json({ success: true, staff: result });
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.statusCode || 400).json({ message: err.message, ...(err.code ? { code: err.code } : {}) });
     }
 };
 
@@ -1397,7 +1414,7 @@ exports.resetStaffPassword = async (req, res) => {
 
         res.json({ success: true, ...result });
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.statusCode || 400).json({ message: err.message, ...(err.code ? { code: err.code } : {}) });
     }
 };
 
@@ -1480,7 +1497,7 @@ exports.transferStaffDepartment = async (req, res) => {
 
         res.json({ success: true, ...result });
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.statusCode || 400).json({ message: err.message, ...(err.code ? { code: err.code } : {}) });
     }
 };
 
@@ -1721,7 +1738,7 @@ exports.createCategory = async (req, res) => {
             code,
             departmentId,
             description: description || "",
-            defaultPriority: defaultPriority || "Medium",
+            defaultPriority: defaultPriority || "Normal",
             isConfidential: Boolean(isConfidential),
             routingKeywords: Array.isArray(routingKeywords) ? routingKeywords : []
         });
@@ -1742,7 +1759,7 @@ exports.createCategory = async (req, res) => {
 exports.updateCategory = async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, departmentId, description, defaultPriority, isConfidential, isActive, routingKeywords, reason } = req.body;
+        const { name, departmentId, description, defaultPriority, isConfidential, isActive, routingKeywords, intakeSchema, workflow, reason } = req.body;
 
         const category = await ComplaintCategory.findById(id);
         if (!category) return res.status(404).json({ message: "Category not found" });
@@ -1769,6 +1786,21 @@ exports.updateCategory = async (req, res) => {
         if (isConfidential !== undefined) category.isConfidential = Boolean(isConfidential);
         if (isActive !== undefined) category.isActive = Boolean(isActive);
         if (routingKeywords !== undefined) category.routingKeywords = routingKeywords;
+        if (intakeSchema !== undefined || workflow !== undefined) {
+            const { validateIntakeConfig } = require("../utils/intakeWorkflow");
+            const intakeErrors = validateIntakeConfig(
+                intakeSchema !== undefined ? intakeSchema : category.intakeSchema,
+                workflow !== undefined ? workflow : category.workflow
+            );
+            if (intakeErrors.length) {
+                return res.status(400).json({ message: intakeErrors.join(" "), code: "INVALID_INTAKE", errors: intakeErrors });
+            }
+            if (intakeSchema !== undefined) category.intakeSchema = intakeSchema;
+            if (workflow !== undefined) {
+                const current = category.workflow?.toObject?.() || category.workflow || {};
+                category.workflow = { ...current, ...workflow };
+            }
+        }
 
         await category.save();
 
@@ -2467,7 +2499,7 @@ exports.getOperationalCategoryDetail = async (req, res) => {
                             studentName: c.studentId?.fullName || c.studentId?.name || "Student",
                             studentPrn: c.studentId?.prn || "N/A",
                             studentEmail: c.studentId?.email || "",
-                            priority: c.priority || "Medium",
+                            priority: c.priority || "Normal",
                             status: c.status,
                             assignedEmployee: c.assignedTo?.name || "Unassigned",
                             assignedEmployeeId: c.assignedTo?._id || null,
@@ -2534,12 +2566,7 @@ exports.getOperationalCategoryDetail = async (req, res) => {
 
         // 5. Anti-Ragging (Strictly Confidential Clearance Check)
         if (key === "anti_ragging") {
-            const hasAntiRaggingAccess = req.user.role === "MAIN_ADMIN" ||
-                (req.user.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-                (req.user.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-                req.user.role === "ANTI_RAGGING";
-
-            if (!hasAntiRaggingAccess) {
+            if (!hasAntiRaggingAccess(req.user)) {
                 return res.status(403).json({
                     message: "Access denied: Strictly confidential Anti-Ragging clearance required",
                     code: "ANTI_RAGGING_CONFIDENTIALITY_BOUNDARY"
@@ -2904,10 +2931,10 @@ exports.createUser = async (req, res) => {
             }
             const cleanRoom = doorNumber.trim();
             if (!isValidRoom(cleanRoom)) {
-                return res.status(400).json({ message: `Invalid room '${cleanRoom}'. Must be one of the authoritative 77 hostel rooms (101-117, 201-217, 301-317, 401-417, 501-509).` });
+                return res.status(400).json({ message: `Invalid room '${cleanRoom}'. Must be a room in the hostel inventory.` });
             }
 
-            // Concurrency-safe atomic reservation on RoomOccupancy (Max 2 students per room)
+            // Concurrency-safe atomic reservation on RoomOccupancy (room's configured capacity)
             await RoomOccupancy.updateOne(
                 { roomNumber: cleanRoom },
                 { $setOnInsert: { roomNumber: cleanRoom, occupantCount: 0, occupants: [], rosterReservations: [], isOverCapacity: false } },
@@ -2917,7 +2944,7 @@ exports.createUser = async (req, res) => {
             const reservation = await RoomOccupancy.findOneAndUpdate(
                 {
                     roomNumber: cleanRoom,
-                    occupantCount: { $lt: MAX_STUDENTS_PER_ROOM }
+                    occupantCount: { $lt: getRoomCapacity(cleanRoom) }
                 },
                 {
                     $inc: { occupantCount: 1 },
@@ -2927,7 +2954,7 @@ exports.createUser = async (req, res) => {
             );
 
             if (!reservation) {
-                return res.status(400).json({ message: `Room ${cleanRoom} is at maximum capacity (${MAX_STUDENTS_PER_ROOM} students). Cannot over-allocate room.` });
+                return res.status(400).json({ message: `Room ${cleanRoom} has no available capacity (blocked or full). Cannot over-allocate room.` });
             }
 
             const student = new Student({
@@ -3671,7 +3698,7 @@ exports.getDepartmentComplaintAnalytics = async (req, res) => {
                             title: c.title,
                             status: c.status,
                             lifecycleState: c.lifecycleState,
-                            priority: c.priority || "Medium",
+                            priority: c.priority || "Normal",
                             doorNumber: c.doorNumber || c.studentId?.doorNumber || "General",
                             studentName: c.studentId?.fullName || c.studentId?.name || "Student",
                             assignedTo: c.assignedTo?.name || "Unassigned",

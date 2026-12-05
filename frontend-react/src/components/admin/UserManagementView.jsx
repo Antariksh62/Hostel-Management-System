@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import api from "@/services/api";
 import RolePermissionMatrixView from "./RolePermissionMatrixView";
 import PermissionAuditTrailView from "./PermissionAuditTrailView";
+import AccessClearancesView from "./AccessClearancesView";
 
 function formatDeptName(name) {
   if (!name) return "General";
@@ -173,12 +174,27 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
           <History className="w-4 h-4" />
           <span>Permission Change History</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubView("access")}
+          className={`pb-3 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
+            activeSubView === "access"
+              ? "border-primary text-primary"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Lock className="w-4 h-4" />
+          <span>Access & Clearances</span>
+        </button>
       </div>
 
       {activeSubView === "rbac" ? (
         <RolePermissionMatrixView />
       ) : activeSubView === "audit" ? (
         <PermissionAuditTrailView />
+      ) : activeSubView === "access" ? (
+        <AccessClearancesView />
       ) : (
         <>
           {/* Category Tabs */}

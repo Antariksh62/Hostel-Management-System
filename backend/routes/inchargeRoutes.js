@@ -11,15 +11,10 @@ const {
     getKanban, getOperationalDashboard
 } = require("../controllers/inchargeDashboardController");
 
-const { authMiddleware } = require("../middleware/auth");
+const { authMiddleware, seniorManagementMiddleware } = require("../middleware/auth");
 
-// INCHARGE, HEADWARDEN, or MAIN_ADMIN
-const seniorOnly = (req, res, next) => {
-    if (req.user && ["INCHARGE", "HEADWARDEN", "MAIN_ADMIN"].includes(req.user.role)) return next();
-    return res.status(403).json({ message: "Access denied: Senior management only" });
-};
-
-router.use(authMiddleware, seniorOnly);
+// INCHARGE, HEADWARDEN, MAIN_ADMIN, or a role/user granted senior analytics capabilities
+router.use(authMiddleware, seniorManagementMiddleware);
 
 // ─── Operational Dashboard ────────────────────────────────────────────────────
 router.get("/operational-dashboard", getOperationalDashboard);

@@ -3,6 +3,20 @@ const mongoose = require("mongoose");
 // 1. The Base Schema (Fields everyone has)
 const options = { discriminatorKey: 'role', timestamps: true };
 
+// Audited SECURITY / ANTI_RAGGING clearance grants (dashboardPermissions holds the live flag)
+const ClearanceGrantSchema = new mongoose.Schema({
+    clearance: { type: String, enum: ["SECURITY", "ANTI_RAGGING"], required: true },
+    reason: { type: String, required: true, trim: true, maxlength: 500 },
+    grantedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    grantedAt: { type: Date, default: Date.now },
+    expiresAt: { type: Date, default: null },
+    lastCertifiedAt: { type: Date, default: null },
+    certifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    revokedAt: { type: Date, default: null },
+    revokedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    revokeReason: { type: String, default: "" }
+}, { _id: true });
+
 const UserSchema = new mongoose.Schema({
     name: { type: String },
     email: { type: String, required: true, unique: true },
@@ -51,6 +65,10 @@ const UserSchema = new mongoose.Schema({
         type: String,
         default: ""
     },
+    lastAssignedAt: {
+        type: Date,
+        default: null
+    },
     departmentId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Department",
@@ -73,6 +91,7 @@ const UserSchema = new mongoose.Schema({
         uppercase: true,
         trim: true
     }],
+    clearanceGrants: [ClearanceGrantSchema],
     dashboardInstances: [{
         type: mongoose.Schema.Types.ObjectId,
         ref: "DashboardInstance"

@@ -30,7 +30,7 @@ export default function WardenRooms() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <PageHeader
           title="Rooms & Floor Heat Map"
-          description="Boys' Hostel architectural floor map across all 77 rooms with live maintenance indicators."
+          description="Boys' Hostel architectural floor map across all hostel rooms with live maintenance indicators."
         />
 
         {/* Legend */}

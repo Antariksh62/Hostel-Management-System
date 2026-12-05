@@ -5,9 +5,32 @@ const { User, Staff } = require("../models/User");
 const Complaint = require("../models/Complaint");
 const ComplaintEvent = require("../models/ComplaintEvent");
 const AuditLog = require("../models/AuditLog");
-const { broadcastNotification, notifyDepartmentStakeholders } = require("./notificationService");
+const { broadcastNotification, notifyDepartmentStakeholders, createNotification } = require("./notificationService");
+const { isConfidentialComplaint, canAccessComplaint } = require("../utils/antiRaggingAccess");
+const { getDepartmentFlags } = require("../utils/departmentPolicy");
+const { addBusinessMinutes, shiftCovers } = require("../utils/operationalCalendar");
 
 const inFlightAssignments = new Map();
+const OVERSIGHT_ROLES = ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"];
+
+/** SLA/ack alerts: confidential complaints only ever reach Anti-Ragging-cleared recipients, with no title or details. */
+function notifyOversight(comp, { type, title, message }) {
+    if (isConfidentialComplaint(comp)) {
+        const ref = String(comp._id).slice(-6).toUpperCase();
+        return Promise.all(["ANTI_RAGGING", "MAIN_ADMIN"].map(role => createNotification({
+            recipientRole: role,
+            title: "Confidential Anti-Ragging SLA Alert",
+            message: `A confidential Anti-Ragging report (#${ref}) requires committee attention.`,
+            category: "ANTI_RAGGING",
+            priority: "URGENT",
+            entityType: "complaint",
+            entityId: String(comp._id),
+            metadata: { isConfidential: true, type },
+            dedupKey: `${type}_${comp._id}_${role}`
+        }))).catch(() => { });
+    }
+    return broadcastNotification({ roles: OVERSIGHT_ROLES, type, title, message, link: "/admin-dashboard?tab=complaints" }).catch(() => { });
+}
 
 function stemsMatch(a, b) {
     if (!a || !b) return false;
@@ -55,7 +78,7 @@ function normalizePriority(p) {
 /**
  * Calculates deadline intervals based on department SLA policy and priority
  */
-function calculateDeadlines(department, priority = "Normal", baseTime = new Date()) {
+function calculateDeadlines(department, priority = "Normal", baseTime = new Date(), calendar = null) {
     const norm = normalizePriority(priority);
     const policy = department?.workloadPolicy || {};
     const escPolicy = department?.escalationPolicy || {};
@@ -78,13 +101,40 @@ function calculateDeadlines(department, priority = "Normal", baseTime = new Date
     else if (norm === "High") ackMinutes = Math.min(ackMinutes, 45);
 
     const nowMs = baseTime.getTime();
+    const due = (mins) => (department?.businessHoursSla && calendar)
+        ? addBusinessMinutes(baseTime, mins, calendar)
+        : new Date(nowMs + mins * 60 * 1000);
     return {
         priority: norm,
         slaMinutes,
         ackDeadlineMinutes: ackMinutes,
-        slaDueAt: new Date(nowMs + slaMinutes * 60 * 1000),
-        ackDeadline: new Date(nowMs + ackMinutes * 60 * 1000)
+        slaDueAt: due(slaMinutes),
+        ackDeadline: due(ackMinutes)
     };
+}
+
+async function resolveDeadlines(department, priority, baseTime) {
+    let calendar = null;
+    if (department?.businessHoursSla) {
+        const { getSettings } = require("./settingsService");
+        calendar = (await getSettings())?.operationalCalendar;
+    }
+    return calculateDeadlines(department, priority, baseTime, calendar);
+}
+
+/** First routing rule whose floor and category match. Empty floors/category means "any". */
+function matchRoutingRule(rules, complaint) {
+    if (!Array.isArray(rules) || !rules.length) return null;
+    const floor = String(complaint?.floor || "");
+    const door = String(complaint?.doorNumber || "");
+    const category = String(complaint?.category || "").trim().toLowerCase();
+    return rules.find((rule) => {
+        if (!rule?.assignTo) return false;
+        const floors = (rule.floors || []).map((f) => String(f).trim()).filter(Boolean);
+        const floorOk = !floors.length || floors.includes(floor) || floors.includes(door) || floors.some((f) => door.startsWith(f));
+        const cat = String(rule.category || "").trim().toLowerCase();
+        return floorOk && (!cat || cat === category);
+    }) || null;
 }
 
 /**
@@ -231,16 +281,17 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
     }
 
     complaint.departmentId = department._id;
-    if (department.code === "ANTI_RAGGING") {
+    const deptFlags = getDepartmentFlags(department);
+    if (deptFlags.confidential) {
         complaint.isConfidential = true;
         complaint.isAntiRagging = true;
     }
-    if (department.code === "SECURITY") {
+    if (deptFlags.securityDesk) {
         complaint.isSecurity = true;
     }
 
     const now = new Date();
-    const deadlines = calculateDeadlines(department, complaint.priority, now);
+    const deadlines = await resolveDeadlines(department, complaint.priority, now);
 
     complaint.priority = deadlines.priority;
     complaint.routedAt = now;
@@ -282,7 +333,8 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
 
     // 2. Automatic Assignment Strategy Check
     const strategy = department.workloadPolicy?.balancingStrategy || "LOWEST_WORKLOAD";
-    const autoAssign = department.workloadPolicy?.autoAssignIndividual !== false && strategy !== "MANUAL_FALLBACK";
+    const manualQueue = strategy === "MANUAL_FALLBACK" || strategy === "MANUAL_TRIAGE";
+    const autoAssign = department.workloadPolicy?.autoAssignIndividual !== false && !manualQueue;
 
     if (!autoAssign) {
         complaint.assignedTo = null;
@@ -322,17 +374,17 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         ]
     };
 
-    if (department.code === "ANTI_RAGGING") {
+    if (deptFlags.confidential) {
         query.dashboardPermissions = "ANTI_RAGGING";
-    }
-    if (department.code === "SECURITY") {
+    } else if (deptFlags.securityDesk) {
         query.dashboardPermissions = "SECURITY";
     }
-    if (department.code === "WIFI") {
+    if (deptFlags.networkService) {
         query.$or.push({ role: "WIFI_INCHARGE" });
     }
 
-    const eligibleEmployees = await User.find(query);
+    // Confidential complaints are only ever routed to staff whose Anti-Ragging access is not revoked
+    const eligibleEmployees = (await User.find(query)).filter(e => canAccessComplaint(e, complaint));
 
     // 4. Handle Empty Staff Queue (Preserve complaint safely in department unassigned pool)
     if (eligibleEmployees.length === 0) {
@@ -434,17 +486,27 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         };
     }
 
-    // 6. Strategy-Based Selection
+    // 6. Strategy-Based Selection. A matching routing rule wins over the strategy.
     let chosenCandidate;
-    if (strategy === "ROUND_ROBIN") {
+    const routingRule = matchRoutingRule(department.routingRules, complaint);
+    if (routingRule) {
+        const forced = candidates.find((c) => String(c.employee._id) === String(routingRule.assignTo));
+        if (forced) chosenCandidate = forced.employee;
+    }
+    if (!chosenCandidate && strategy === "SHIFT_AWARE") {
+        const onShift = candidates.filter((c) => shiftCovers(c.employee.shift, now));
+        const pool = onShift.length ? onShift : candidates;
+        pool.sort((a, b) => a.score - b.score || a.activeCount - b.activeCount);
+        chosenCandidate = pool[0].employee;
+    } else if (!chosenCandidate && strategy === "ROUND_ROBIN") {
         // Round-robin: least recently assigned first, then stable ID
         candidates.sort((a, b) => new Date(a.lastAssignedAt) - new Date(b.lastAssignedAt) || String(a.employee._id).localeCompare(String(b.employee._id)));
         chosenCandidate = candidates[0].employee;
-    } else if (strategy === "PRIORITY_AWARE" && (complaint.priority === "Emergency" || complaint.priority === "High")) {
+    } else if (!chosenCandidate && strategy === "PRIORITY_AWARE" && (complaint.priority === "Emergency" || complaint.priority === "High")) {
         // Priority-aware: lowest active emergency jobs, lowest pending jobs, lowest score
         candidates.sort((a, b) => a.emergencyCount - b.emergencyCount || a.pendingCount - b.pendingCount || a.score - b.score);
         chosenCandidate = candidates[0].employee;
-    } else if (strategy === "SKILL_WEIGHTED") {
+    } else if (!chosenCandidate && strategy === "SKILL_WEIGHTED") {
         // Skill-weighted: exact designation/role match preference, then lowest load
         const targetWord = (complaint.title + " " + (complaint.category || "")).toLowerCase();
         candidates.sort((a, b) => {
@@ -454,7 +516,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
             return a.score - b.score || a.activeCount - b.activeCount;
         });
         chosenCandidate = candidates[0].employee;
-    } else {
+    } else if (!chosenCandidate) {
         // Default: LOWEST_WORKLOAD / LEAST_ACTIVE_LOAD
         candidates.sort((a, b) => a.score - b.score || a.activeCount - b.activeCount || String(a.employee._id).localeCompare(String(b.employee._id)));
         chosenCandidate = candidates[0].employee;
@@ -576,13 +638,18 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
         if (!targetStaff || !["STAFF", "WIFI_INCHARGE"].includes(targetStaff.role)) {
             throw new Error("Target user is not a valid staff member.");
         }
+        if (!canAccessComplaint(targetStaff, complaint)) {
+            const err = new Error("Cannot reassign a confidential Anti-Ragging complaint to a staff member without Anti-Ragging clearance.");
+            err.statusCode = 400;
+            throw err;
+        }
     } else {
         // Automatic selection of next best eligible candidate in department excluding current staff
         const currentStaffId = complaint.assignedTo;
         const dept = await Department.findById(complaint.departmentId);
         if (!dept) throw new Error("Complaint department not found");
 
-        const eligible = await User.find({
+        const eligible = (await User.find({
             role: { $in: ["STAFF", "WIFI_INCHARGE"] },
             isActive: true,
             isAvailable: { $ne: false },
@@ -593,7 +660,7 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
                 { authorizedDepartments: dept._id },
                 { dashboardPermissions: dept.code }
             ]
-        });
+        })).filter(e => canAccessComplaint(e, complaint));
 
         if (eligible.length === 0) {
             // Unassign safely
@@ -628,7 +695,7 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
     const now = new Date();
 
     const deptDoc = await Department.findById(complaint.departmentId);
-    const deadlines = calculateDeadlines(deptDoc, complaint.priority, now);
+    const deadlines = await resolveDeadlines(deptDoc, complaint.priority, now);
 
     complaint.assignedTo = targetStaff._id;
     complaint.assignedAt = now;
@@ -717,14 +784,21 @@ async function checkOverdueAcknowledgements() {
 
     let count = 0;
     for (const comp of overdueList) {
-        comp.ackOverdue = true;
-        comp.statusHistory.push({
-            status: comp.status,
-            note: `Assignment acknowledgement deadline breached. Staff ${comp.assignedTo?.name || 'Assigned Staff'} did not acknowledge within deadline.`,
-            timestamp: now,
-            actor: "SLA Monitor"
-        });
-        await comp.save();
+        const flagged = await Complaint.updateOne(
+            { _id: comp._id, ackOverdue: { $ne: true } },
+            {
+                $set: { ackOverdue: true },
+                $push: {
+                    statusHistory: {
+                        status: comp.status,
+                        note: `Assignment acknowledgement deadline breached. Staff ${comp.assignedTo?.name || 'Assigned Staff'} did not acknowledge within deadline.`,
+                        timestamp: now,
+                        actor: "SLA Monitor"
+                    }
+                }
+            }
+        );
+        if (!flagged.modifiedCount) continue;
 
         await ComplaintEvent.create({
             complaintId: comp._id,
@@ -733,13 +807,11 @@ async function checkOverdueAcknowledgements() {
             note: `Assignment acknowledgement deadline breached by staff ${comp.assignedTo?.name || 'Assigned Staff'}. Alert dispatched.`
         });
 
-        broadcastNotification({
-            roles: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"],
+        notifyOversight(comp, {
             type: "ACK_DEADLINE_BREACHED",
             title: `Acknowledgement Overdue: #${comp._id.toString().slice(-6)}`,
-            message: `Staff ${comp.assignedTo?.name} has not acknowledged complaint "${comp.title}" within deadline.`,
-            link: `/admin-dashboard?tab=complaints`
-        }).catch(() => { });
+            message: `Staff ${comp.assignedTo?.name} has not acknowledged complaint "${comp.title}" within deadline.`
+        });
 
         count++;
 
@@ -760,7 +832,9 @@ async function checkOverdueAcknowledgements() {
 }
 
 /**
- * Scans active complaints and flags breached resolution SLAs
+ * Scans active complaints and flags breached resolution SLAs.
+ * Escalation levels are owned exclusively by escalationService.evaluateEscalations; this scan only
+ * records the breach once (atomically) so a breached complaint is never escalated twice.
  */
 async function checkSLABreaches() {
     const now = new Date();
@@ -769,35 +843,32 @@ async function checkSLABreaches() {
         lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] },
         slaDueAt: { $lt: now },
         slaBreached: { $ne: true }
-    }).populate("departmentId assignedTo");
+    }).populate("departmentId", "name");
 
     let count = 0;
     for (const comp of breached) {
-        comp.slaBreached = true;
-        comp.escalationLevel = (comp.escalationLevel || 0) + 1;
-        comp.lastEscalatedAt = now;
-        comp.statusHistory.push({
-            status: comp.status,
-            note: `Resolution SLA deadline breached. Escalated to level ${comp.escalationLevel}.`,
-            timestamp: now,
-            actor: "SLA Monitor"
-        });
-        await comp.save();
+        const note = "Resolution SLA deadline breached. Flagged for escalation review.";
+        const flagged = await Complaint.updateOne(
+            { _id: comp._id, slaBreached: { $ne: true } },
+            {
+                $set: { slaBreached: true },
+                $push: { statusHistory: { status: comp.status, note, timestamp: now, actor: "SLA Monitor" } }
+            }
+        );
+        if (!flagged.modifiedCount) continue;
 
         await ComplaintEvent.create({
             complaintId: comp._id,
             eventType: "ESCALATED",
             actor: { name: "SLA Monitor", role: "SYSTEM" },
-            note: `Resolution SLA deadline breached. Escalated to level ${comp.escalationLevel}.`
+            note
         });
 
-        broadcastNotification({
-            roles: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"],
+        notifyOversight(comp, {
             type: "SLA_BREACHED",
             title: `SLA Breached: Complaint #${comp._id.toString().slice(-6)}`,
-            message: `Complaint "${comp.title}" in ${comp.departmentId?.name || 'Department'} has exceeded resolution deadline.`,
-            link: `/admin-dashboard?tab=complaints`
-        }).catch(() => { });
+            message: `Complaint "${comp.title}" in ${comp.departmentId?.name || 'Department'} has exceeded resolution deadline.`
+        });
 
         count++;
     }
@@ -811,5 +882,7 @@ module.exports = {
     checkOverdueAcknowledgements,
     checkSLABreaches,
     calculateDeadlines,
+    resolveDeadlines,
+    matchRoutingRule,
     normalizePriority
 };
