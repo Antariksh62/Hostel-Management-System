@@ -9,6 +9,7 @@ const { broadcastNotification, notifyDepartmentStakeholders, createNotification 
 const { isConfidentialComplaint, canAccessComplaint } = require("../utils/antiRaggingAccess");
 const { getDepartmentFlags } = require("../utils/departmentPolicy");
 const { addBusinessMinutes, shiftCovers } = require("../utils/operationalCalendar");
+const { escapeRegex } = require("../utils/sanitize");
 
 const inFlightAssignments = new Map();
 const OVERSIGHT_ROLES = ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"];
@@ -212,7 +213,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
             department = await Department.findOne({
                 $or: [
                     { code: deptClean.toUpperCase() },
-                    { name: { $regex: new RegExp(`^${deptClean}$`, "i") } }
+                    { name: { $regex: new RegExp(`^${escapeRegex(deptClean)}$`, "i") } }
                 ],
                 isActive: true
             });

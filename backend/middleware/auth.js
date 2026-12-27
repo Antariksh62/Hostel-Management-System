@@ -18,9 +18,13 @@ const authMiddleware = async (req, res, next) => {
         }
         req.user = decoded; // Contains id, role, email
 
-        // Validate account active status if ID present
+        // Validate account active status & fetch role/residency fields in a single DB query
+        let liveUser = null;
         if (decoded.id) {
-            const liveUser = await User.findById(decoded.id, "isActive role name departmentId authorizedDepartments assignedFloors assignedBlocks isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions tokenInvalidBefore stepUpVerifiedAt").lean();
+            liveUser = await User.findById(
+                decoded.id,
+                "isActive role name email departmentId authorizedDepartments assignedFloors assignedBlocks isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions tokenInvalidBefore stepUpVerifiedAt institution isHostelResident hostelAdmissionStatus doorNumber profileComplete"
+            ).lean();
             if (liveUser) {
                 if (liveUser.isActive === false) {
                     return res.status(403).json({
@@ -56,14 +60,13 @@ const authMiddleware = async (req, res, next) => {
         // For STUDENT requests, determine institutional affiliation and hostel residency status.
         if (decoded.role === "STUDENT") {
             let email = decoded.email ? decoded.email.toLowerCase() : null;
-            const studentDoc = await User.findById(decoded.id).lean();
-            if (studentDoc) {
-                email = studentDoc.email || email;
-                req.user.institution = studentDoc.institution || (email && email.endsWith("@ms.pict.edu") ? "PICT" : "EXTERNAL");
-                req.user.isHostelResident = Boolean(studentDoc.isHostelResident);
-                req.user.hostelAdmissionStatus = studentDoc.hostelAdmissionStatus || (req.user.isHostelResident ? "ACTIVE" : "NOT_ADMITTED");
-                req.user.doorNumber = studentDoc.doorNumber || null;
-                req.user.profileComplete = Boolean(studentDoc.profileComplete);
+            if (liveUser) {
+                email = liveUser.email || email;
+                req.user.institution = liveUser.institution || (email && email.endsWith("@ms.pict.edu") ? "PICT" : "EXTERNAL");
+                req.user.isHostelResident = Boolean(liveUser.isHostelResident);
+                req.user.hostelAdmissionStatus = liveUser.hostelAdmissionStatus || (req.user.isHostelResident ? "ACTIVE" : "NOT_ADMITTED");
+                req.user.doorNumber = liveUser.doorNumber || null;
+                req.user.profileComplete = Boolean(liveUser.profileComplete);
             }
 
             // For hostel residents, verify active approved eligibility on the StudentRoster.

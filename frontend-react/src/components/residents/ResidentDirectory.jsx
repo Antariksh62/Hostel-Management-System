@@ -44,7 +44,7 @@ export default function ResidentDirectory({ onSelectResident }) {
   }, [searchInput]);
 
   // Query resident directory
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [
       "residents-directory",
       page,
@@ -242,6 +242,16 @@ export default function ResidentDirectory({ onSelectResident }) {
                   <td colSpan={8} className="py-16 text-center text-muted-foreground">
                     <Loader2 className="size-6 animate-spin mx-auto mb-2 text-primary" />
                     Loading resident directory...
+                  </td>
+                </tr>
+              ) : isError ? (
+                <tr>
+                  <td colSpan={8} className="py-16 text-center text-destructive">
+                    <p className="text-sm font-semibold">Failed to load resident directory</p>
+                    <p className="text-xs text-muted-foreground mt-1">{error?.response?.data?.message || "Please check your connection and try again."}</p>
+                    <Button variant="outline" size="sm" onClick={() => refetch()} className="mt-3">
+                      Try again
+                    </Button>
                   </td>
                 </tr>
               ) : residents.length === 0 ? (

@@ -480,42 +480,44 @@ export default function Login() {
             ) : null}
           </div>
 
-          <div className="mt-4 p-4 rounded-xl border border-dashed border-border/80 bg-muted/30 text-xs">
-            <p className="font-semibold text-muted-foreground mb-2">Quick Sign-in Credentials (Click to Autofill):</p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => quickFill("admin", "admin@pict.edu", "Admin@123")}
-                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
-              >
-                Admin (admin@pict.edu / Admin@123)
-              </button>
-              <button
-                type="button"
-                onClick={() => quickFill("incharge", "incharge@pict.edu", "Admin@123")}
-                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
-              >
-                Incharge (incharge@pict.edu / Admin@123)
-              </button>
-              <button
-                type="button"
-                onClick={() => quickFill("warden", "warden@pict.edu", "Admin@123")}
-                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
-              >
-                Warden (warden@pict.edu / Admin@123)
-              </button>
-              <button
-                type="button"
-                onClick={() => quickFill("staff", "staff@pict.edu", "Admin@123")}
-                className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
-              >
-                Staff (staff@pict.edu / Admin@123)
-              </button>
+          {import.meta.env.DEV && (
+            <div className="mt-4 p-4 rounded-xl border border-dashed border-border/80 bg-muted/30 text-xs">
+              <p className="font-semibold text-muted-foreground mb-2">Quick Sign-in Credentials (Click to Autofill):</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => quickFill("admin", "admin@pict.edu", "Admin@123")}
+                  className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+                >
+                  Admin (admin@pict.edu / Admin@123)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => quickFill("incharge", "incharge@pict.edu", "Admin@123")}
+                  className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+                >
+                  Incharge (incharge@pict.edu / Admin@123)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => quickFill("warden", "warden@pict.edu", "Admin@123")}
+                  className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+                >
+                  Warden (warden@pict.edu / Admin@123)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => quickFill("staff", "staff@pict.edu", "Admin@123")}
+                  className="px-2.5 py-1 rounded-md bg-background border border-border hover:bg-muted font-medium text-foreground cursor-pointer transition-colors"
+                >
+                  Staff (staff@pict.edu / Admin@123)
+                </button>
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-2">
+                Default Password (Admin / Incharge / Warden / Staff): <code className="bg-muted px-1 py-0.5 rounded">Admin@123</code> · Student: Passwordless OTP via <code className="bg-muted px-1 py-0.5 rounded">@ms.pict.edu</code>
+              </p>
             </div>
-            <p className="text-[11px] text-muted-foreground mt-2">
-              Default Password (Admin / Incharge / Warden / Staff): <code className="bg-muted px-1 py-0.5 rounded">Admin@123</code> · Student: Passwordless OTP via <code className="bg-muted px-1 py-0.5 rounded">@ms.pict.edu</code>
-            </p>
-          </div>
+          )}
         </div>
       </main>
     </div>

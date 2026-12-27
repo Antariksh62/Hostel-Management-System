@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import api from "@/services/api";
+import { useDebounce } from "@/hooks/useDebounce";
 import SlaBadge from "./SlaBadge";
 
 const CATEGORY_ICONS = {
@@ -47,16 +48,17 @@ export default function CategoryDetailView({
 }) {
   const [complaintStatusFilter, setComplaintStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearch = useDebounce(searchQuery.trim(), 300);
 
   const IconComponent = CATEGORY_ICONS[categoryKey] || Building2;
   const colorTheme = CATEGORY_COLORS[categoryKey] || "text-primary bg-primary/10 border-primary/20";
 
   // Fetch category detail from backend
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ["category-detail", categoryKey, complaintStatusFilter, searchQuery],
+    queryKey: ["category-detail", categoryKey, complaintStatusFilter, debouncedSearch],
     queryFn: () => {
       let url = `/admin/operational-categories/${categoryKey}?status=${complaintStatusFilter}`;
-      if (searchQuery) url += `&search=${encodeURIComponent(searchQuery)}`;
+      if (debouncedSearch) url += `&search=${encodeURIComponent(debouncedSearch)}`;
       return api.get(url).then((r) => r.data?.category || null);
     },
     enabled: Boolean(categoryKey)
@@ -166,11 +168,11 @@ export default function CategoryDetailView({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => onManageDepartment && onManageDepartment(data.department.id)}
+              onClick={() => onManageDepartment && onManageDepartment(data.department.id, "settings")}
               className="cursor-pointer rounded-xl h-8 text-xs border-border"
             >
               <Building2 className="w-3.5 h-3.5 mr-1.5" />
-              Department Settings
+              Configure Access & SLA
             </Button>
           )}
           <Button
@@ -190,6 +192,58 @@ export default function CategoryDetailView({
       {/* ========================================================================= */}
       {isMaintenanceDept && (
         <div className="space-y-6">
+          {/* Dashboard Modules & Role Access Summary */}
+          <div className="p-4 rounded-2xl border border-border bg-card shadow-soft flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-muted-foreground">Enabled Modules:</span>
+              {(data.department?.modules || ["assigned_work", "work_history"]).map((m) => (
+                <Badge key={m} variant="secondary" className="text-[10px] font-mono">{m}</Badge>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-muted-foreground">Allowed Roles:</span>
+              {(data.department?.accessRoles || ["STAFF"]).map((r) => (
+                <Badge key={r} variant="outline" className="text-[10px] font-semibold">{r}</Badge>
+              ))}
+            </div>
+          </div>
+
+          {/* Actionable Insights ("What Needs Attention & How") */}
+          {Array.isArray(data.insights) && data.insights.length > 0 && (
+            <div className="rounded-2xl border border-amber-300/70 dark:border-amber-900 bg-amber-50/40 dark:bg-amber-950/20 p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                <span>Action Required ({data.insights.length})</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {data.insights.map((ins) => (
+                  <div key={ins.code} className="p-3 rounded-xl border border-border bg-card flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className={`font-bold ${ins.severity === "critical" ? "text-red-600" : "text-amber-700 dark:text-amber-300"}`}>
+                        {ins.title}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">{ins.detail}</p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-[11px] rounded-lg shrink-0 cursor-pointer"
+                      onClick={() => {
+                        if (ins.actionType === "FILTER_OVERDUE") setComplaintStatusFilter("Overdue");
+                        else if (ins.actionType === "FILTER_PENDING") setComplaintStatusFilter("Pending");
+                        else if (ins.actionType === "SETTINGS" && onManageDepartment && data.department?.id) {
+                          onManageDepartment(data.department.id, "settings");
+                        }
+                      }}
+                    >
+                      {ins.actionType === "FILTER_OVERDUE" ? "View Overdue" : ins.actionType === "FILTER_PENDING" ? "Assign Queue" : "Configure"}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Department Workload & SLA Breakdown (Interactive click-to-filter counts) */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">

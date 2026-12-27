@@ -1,17 +1,41 @@
 import React, { useContext } from "react";
 import { Outlet, useNavigate } from "react-router-dom";
-import { Activity, BarChart3, ClipboardList, DoorOpen, LayoutDashboard, UserCheck, Users } from "lucide-react";
+import { Activity, BarChart3, Building2, ClipboardList, DoorOpen, LayoutDashboard, UserCheck, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 
 import { AppShell } from "@/components/hms/app-shell";
 import { Button } from "@/components/ui/button";
 import AdminNotificationBell from "@/components/notifications/AdminNotificationBell";
 import { AuthContext } from "@/context/AuthContext";
+import api from "@/services/api";
 
 export default function WardenLayout() {
   const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
   const { t } = useTranslation();
+
+  const { data: departments = [] } = useQuery({
+    queryKey: ["warden-allotted-departments", user?.role],
+    queryFn: () =>
+      api.get("/admin/departments?operationalOnly=true")
+        .then((r) => (Array.isArray(r.data) ? r.data : (r.data?.departments || [])))
+        .catch(() => []),
+    staleTime: 30000
+  });
+
+  const allottedDeptNavs = departments
+    .filter((d) =>
+      d.isActive !== false &&
+      !d.isSystem &&
+      Array.isArray(d.accessRoles) &&
+      d.accessRoles.includes(user?.role || "WARDEN")
+    )
+    .map((d) => ({
+      to: `/admin-dashboard/complaints?department=${encodeURIComponent(d.name)}`,
+      label: d.name,
+      icon: Building2
+    }));
 
   return (
     <AppShell
@@ -23,6 +47,7 @@ export default function WardenLayout() {
         { to: "/admin-dashboard", label: t("nav.overview", "Overview"), icon: LayoutDashboard },
         { to: "/admin-dashboard/services", label: t("nav.service_monitor", "Service Monitor"), icon: Activity },
         { to: "/admin-dashboard/complaints", label: t("nav.complaints", "Complaints"), icon: ClipboardList },
+        ...allottedDeptNavs,
         { to: "/admin-dashboard/residents", label: t("nav.residents", "Residents"), icon: Users },
         { to: "/admin-dashboard/rooms", label: t("nav.rooms", "Rooms"), icon: DoorOpen },
         { to: "/admin-dashboard/staff", label: t("nav.staff", "Staff"), icon: UserCheck },

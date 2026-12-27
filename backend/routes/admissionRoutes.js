@@ -3,6 +3,7 @@ const router = express.Router();
 const multer = require("multer");
 const path = require("path");
 const { authMiddleware, admissionAdminMiddleware } = require("../middleware/auth");
+const { exportLimiter } = require("../middleware/rateLimiter");
 const admissionController = require("../controllers/admissionController");
 
 // Memory storage for Excel/CSV parsing
@@ -46,7 +47,7 @@ router.post("/restore", admissionController.restoreEligibility);
 // ─── Audit & Batches ─────────────────────────────────────────────────────────
 router.get("/batches", admissionController.getBatches);
 router.get("/audit-history", admissionController.getAuditHistory);
-router.get("/export", admissionController.exportRoster);
+router.get("/export", exportLimiter, admissionController.exportRoster);
 
 module.exports = router;
 

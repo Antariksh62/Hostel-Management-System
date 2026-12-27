@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { CheckCircle2, XCircle, Search, ShieldCheck, Loader2, KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/services/api";
+import { useDebounce } from "@/hooks/useDebounce";
 
 const STATUS_STYLE = {
   ACTIVE: "bg-emerald-50 text-emerald-700 border-emerald-200",
@@ -17,13 +18,14 @@ const STATUS_STYLE = {
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }) : "—");
 
-/** Debounce-free user search against /admin/users; returns the selected user via onSelect. */
+/** Debounced user search against /admin/users; returns the selected user via onSelect. */
 function UserPicker({ label, selected, onSelect }) {
   const [query, setQuery] = useState("");
+  const debouncedQuery = useDebounce(query.trim(), 300);
   const { data, isFetching } = useQuery({
-    queryKey: ["access-user-search", query],
-    queryFn: () => api.get(`/admin/users?page=1&limit=8&category=all&search=${encodeURIComponent(query.trim())}`).then((r) => r.data?.users || []),
-    enabled: query.trim().length >= 2
+    queryKey: ["access-user-search", debouncedQuery],
+    queryFn: () => api.get(`/admin/users?page=1&limit=8&category=all&search=${encodeURIComponent(debouncedQuery)}`).then((r) => r.data?.users || []),
+    enabled: debouncedQuery.length >= 2
   });
   return (
     <div className="space-y-1">

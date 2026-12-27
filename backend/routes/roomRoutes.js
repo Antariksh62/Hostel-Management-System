@@ -4,6 +4,7 @@ const Room = require("../models/Room");
 const { Student } = require("../models/User");
 const { authMiddleware, wardenMiddleware, wardenOrStaffMiddleware, wifiInchargeOrWardenMiddleware, requirePermission } = require("../middleware/auth");
 const { roomLimiter } = require("../middleware/rateLimiter");
+const { validate, schemas } = require("../middleware/validate");
 const { isValidRoom, MAX_STUDENTS_PER_ROOM, ROOMS_BY_FLOOR, ALL_ROOMS, getRoomMeta, getConfiguredCapacity } = require("../utils/hostelRooms");
 
 // ================= ROOM INVENTORY (single source of truth for every room/floor picker in the UI) =================
@@ -28,7 +29,7 @@ router.get("/inventory", authMiddleware, wifiInchargeOrWardenMiddleware, (_req, 
 const { checkRoomCapacity, assignStudentRoomAtomic } = require("../services/roomOccupancyService");
 
 // ================= CREATE ROOM =================
-router.post("/create", authMiddleware, requirePermission("rooms:allocate"), async (req, res) => {
+router.post("/create", authMiddleware, requirePermission("rooms:allocate"), validate(schemas.createRoom), async (req, res) => {
     try {
         const { roomNumber, capacity } = req.body;
         const cleanRoom = String(roomNumber || "").trim();
@@ -60,7 +61,7 @@ router.post("/create", authMiddleware, requirePermission("rooms:allocate"), asyn
 });
 
 // ================= ALLOCATE ROOM =================
-router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimiter, async (req, res) => {
+router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimiter, validate(schemas.allocateRoom), async (req, res) => {
     try {
         const { name, room } = req.body;
         if (!name || !room) {

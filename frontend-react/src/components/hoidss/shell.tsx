@@ -59,16 +59,16 @@ export const INCHARGE_NAV_ITEMS: NavItem[] = [
 ];
 
 export const MAIN_ADMIN_NAV_ITEMS: NavItem[] = [
-  { id: "overview", label: "Control Center", icon: Gauge, desc: "Operational categories & executive brief" },
-  { id: "monitoring", label: "Complaints & Live Feed", icon: ClipboardList, desc: "Live feed, heatmap & SLA triage" },
-  { id: "departments", label: "Departments", icon: Building2, desc: "Configure departments & lifecycle" },
-  { id: "users", label: "User & Access Management", icon: Users, desc: "Incharge, Wardens, Staff & permissions" },
-  { id: "residents", label: "Residents & Rooms", icon: UserCheck, desc: "Directory, admissions & 77-room occupancy" },
-  { id: "staff", label: "Staff Oversight", icon: Wrench, desc: "Workload balancing & resolution analytics" },
+  { id: "overview", label: "Control Center", icon: Gauge, desc: "Live pulse & all dashboards hub" },
+  { id: "monitoring", label: "Complaints & Heat Map", icon: ClipboardList, desc: "Live feed, heatmap & SLA triage" },
+  { id: "analytics", label: "Analytics & Health", icon: TrendingUp, desc: "Trends, scorecards & background jobs" },
+  { id: "departments", label: "Departments", icon: Building2, desc: "Departments, modules & routing" },
+  { id: "users", label: "User & Access", icon: Users, desc: "Users, custom roles & permissions" },
+  { id: "residents", label: "Residents & Rooms", icon: UserCheck, desc: "Directory, admissions & occupancy" },
+  { id: "staff", label: "Staff Oversight", icon: Wrench, desc: "Workload, transfers & delegations" },
   { id: "security", label: "Security Watch", icon: Shield, desc: "Campus patrols & perimeter incidents" },
   { id: "antiragging", label: "Anti-Ragging Vault", icon: Lock, desc: "Confidential cell & hearings" },
-  { id: "audit", label: "Audit Logs", icon: FileText, desc: "Administrative & security audit trail" },
-  { id: "wifi", label: "Wi-Fi Operations", icon: Wifi, desc: "Specialist networking queue & heatmap", isExternal: true },
+  { id: "audit", label: "System & Audit", icon: FileText, desc: "Rules, approvals, broadcasts & audit logs" },
 ];
 
 export function HostelSidebar({
@@ -142,7 +142,9 @@ export function HostelSidebar({
         {!collapsed && (
           <div className="mx-4 mb-4 shrink-0 rounded-2xl border border-sidebar-border bg-sidebar-accent/60 p-4">
             <p className="text-sm font-semibold leading-5">{HOSTEL.name}</p>
-            <p className="mt-1 text-xs text-muted-foreground font-medium">{HOSTEL.shift}</p>
+            <p className="mt-1 text-xs text-muted-foreground font-medium">
+              {`Today · ${new Date().toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}`}
+            </p>
           </div>
         )}
 
@@ -297,6 +299,8 @@ export function TopBar({
         return "Staff Oversight & Resolution Attribution";
       case "admissions":
         return "Student Admissions & Eligibility Management";
+      case "analytics":
+        return "Analytics, Scorecards & System Health";
       case "users":
         return "User & Access Management";
       case "security":

@@ -30,6 +30,7 @@ const {
     AR_DENIED_RESPONSE
 } = require("../utils/antiRaggingAccess");
 const { getDepartmentFlags, getConfidentialDepartmentIds } = require("../utils/departmentPolicy");
+const { escapeRegex } = require("../utils/sanitize");
 
 const { getUserScope, roomInScope, isSystemRole } = require("../services/accessPolicy");
 
@@ -150,7 +151,7 @@ exports.createComplaint = async (req, res) => {
                 selectedDeptDoc = await Department.findOne({
                     $or: [
                         { code: String(requestedDept).toUpperCase() },
-                        { name: new RegExp(`^${requestedDept}$`, "i") }
+                        { name: new RegExp(`^${escapeRegex(requestedDept)}$`, "i") }
                     ]
                 });
             }
@@ -465,6 +466,28 @@ exports.createComplaint = async (req, res) => {
         }
 
         resolveSubmission(newComplaint);
+
+        // Record complaint creation in immutable AuditLog (sanitize confidential Anti-Ragging details)
+        AuditLog.create({
+            action: "COMPLAINT_CREATED",
+            performedBy: {
+                id: req.user.id,
+                name: student?.fullName || student?.name || "Student",
+                role: req.user.role || "STUDENT",
+                email: student?.email || req.user.email || ""
+            },
+            target: {
+                id: newComplaint._id,
+                model: isAntiRagging ? "AntiRaggingCase" : "Complaint",
+                identifier: isAntiRagging ? "Confidential Anti-Ragging Report" : newComplaint.title
+            },
+            details: {
+                category: resolvedCategory,
+                isConfidential: Boolean(isAntiRagging),
+                ...(isAntiRagging ? {} : { doorNumber: newComplaint.doorNumber }),
+                outcome: "SUCCESS"
+            }
+        }).catch(e => console.error("AuditLog COMPLAINT_CREATED error:", e.message));
 
         // ─── 5. Workload Routing & Async Side Effects ─────────────────────────
         try {
@@ -782,11 +805,13 @@ exports.getAllComplaints = async (req, res) => {
         }
 
         if (search) {
-            filter.$or = [
-                // Patch: Force string type to prevent regex object injection
-                { title: { $regex: String(search), $options: "i" } },
-                { description: { $regex: String(search), $options: "i" } }
-            ];
+            const safeSearch = escapeRegex(String(search).trim());
+            if (safeSearch) {
+                filter.$or = [
+                    { title: { $regex: safeSearch, $options: "i" } },
+                    { description: { $regex: safeSearch, $options: "i" } }
+                ];
+            }
         }
 
         // 🔒 Mandatory Privacy Barrier: Anti-Ragging / confidential departments strictly isolated
@@ -849,14 +874,15 @@ exports.getAllComplaints = async (req, res) => {
         // Student search optimization using indexed student ID lookup
         if (student) {
             const { Student } = require("../models/User");
-            const matchingStudents = await Student.find({
+            const safeStudent = escapeRegex(String(student).trim());
+            const matchingStudents = safeStudent ? await Student.find({
                 $or: [
-                    { name: { $regex: String(student), $options: "i" } },
-                    { fullName: { $regex: String(student), $options: "i" } },
-                    { rollNumber: { $regex: String(student), $options: "i" } },
-                    { prn: { $regex: String(student), $options: "i" } }
+                    { name: { $regex: safeStudent, $options: "i" } },
+                    { fullName: { $regex: safeStudent, $options: "i" } },
+                    { rollNumber: { $regex: safeStudent, $options: "i" } },
+                    { prn: { $regex: safeStudent, $options: "i" } }
                 ]
-            }).select("_id").lean();
+            }).select("_id").lean() : [];
             const studentIds = matchingStudents.map(s => s._id);
             filter.studentId = { $in: studentIds };
         }
@@ -2076,19 +2102,22 @@ exports.getWifiQueue = async (req, res) => {
         }
 
         if (floor) {
-            filter.doorNumber = { $regex: `^${floor}` };
+            filter.doorNumber = { $regex: `^${escapeRegex(String(floor).trim())}` };
         }
 
         if (search) {
-            filter.$and = [
-                {
-                    $or: [
-                        { title: { $regex: String(search), $options: "i" } },
-                        { description: { $regex: String(search), $options: "i" } },
-                        { doorNumber: { $regex: String(search), $options: "i" } }
-                    ]
-                }
-            ];
+            const safeSearch = escapeRegex(String(search).trim());
+            if (safeSearch) {
+                filter.$and = [
+                    {
+                        $or: [
+                            { title: { $regex: safeSearch, $options: "i" } },
+                            { description: { $regex: safeSearch, $options: "i" } },
+                            { doorNumber: { $regex: safeSearch, $options: "i" } }
+                        ]
+                    }
+                ];
+            }
         }
 
         const total = await Complaint.countDocuments(filter);

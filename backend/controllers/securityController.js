@@ -29,15 +29,17 @@ exports.getAllIncidents = async (req, res) => {
             ];
         }
 
-        if (status && status !== "all") filter.status = status;
-        if (severity && severity !== "all") filter.severity = severity;
+        if (status && status !== "all") filter.status = String(status);
+        if (severity && severity !== "all") filter.severity = String(severity);
 
-        const skip = (Number(page) - 1) * Number(limit);
+        const pageNum = Math.max(1, parseInt(page, 10) || 1);
+        const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+        const skip = (pageNum - 1) * limitNum;
         const incidents = await SecurityIncident.find(filter)
             .populate("assignedTo", "name email staffRole")
             .sort({ createdAt: -1 })
             .skip(skip)
-            .limit(Number(limit))
+            .limit(limitNum)
             .lean();
 
         const total = await SecurityIncident.countDocuments(filter);
@@ -45,8 +47,8 @@ exports.getAllIncidents = async (req, res) => {
         res.json({
             success: true,
             total,
-            page: Number(page),
-            pages: Math.ceil(total / Number(limit)),
+            page: pageNum,
+            pages: Math.ceil(total / limitNum),
             incidents
         });
     } catch (err) {

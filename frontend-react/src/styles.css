@@ -255,6 +255,13 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  /* Match 80% browser-zoom density at 100% zoom on laptop/desktop viewports */
+  @media (min-width: 768px) {
+    html {
+      font-size: 80%;
+    }
+  }
+
   body {
     background-color: var(--color-canvas);
     color: var(--color-foreground);

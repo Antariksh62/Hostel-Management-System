@@ -35,6 +35,22 @@ export const AuthProvider = ({ children }) => {
 
     const [loading] = useState(false);
 
+    useEffect(() => {
+        const token = sessionStorage.getItem("token");
+        if (!token) return;
+        let cancelled = false;
+        api.get('/auth/me')
+            .then((res) => {
+                if (cancelled || !res.data?.user) return;
+                sessionStorage.setItem('user', JSON.stringify(res.data.user));
+                setUser(res.data.user);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
     // 🔥 WARDEN / STAFF LOGIN (email + password)
     const login = async (email, password) => {
         const res = await api.post('/auth/login', { email, password });
@@ -87,10 +103,9 @@ export const AuthProvider = ({ children }) => {
 
     // 🔥 LOGOUT
     const logout = useCallback(async () => {
-        try {
-            await api.post('/auth/logout');
-        } catch (_) {
-            // Best-effort server revocation even if network/token already expired
+        const token = sessionStorage.getItem('token');
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('hms:logout'));
         }
         sessionStorage.removeItem('token');
         sessionStorage.removeItem('user');
@@ -98,6 +113,13 @@ export const AuthProvider = ({ children }) => {
         localStorage.removeItem('user');
         delete api.defaults.headers.Authorization;
         setUser(null);
+        try {
+            if (token) {
+                await api.post('/auth/logout', {}, { headers: { Authorization: `Bearer ${token}` } });
+            }
+        } catch (_) {
+            // Best-effort server revocation even if network/token already expired
+        }
     }, []);
 
     return (

@@ -297,6 +297,7 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
                                     <img
                                       src={fileUrl}
                                       alt={`Attachment ${idx + 1}`}
+                                      loading="lazy"
                                       className="w-full h-full object-cover transition-transform group-hover:scale-105"
                                     />
                                     <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">

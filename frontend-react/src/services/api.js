@@ -4,6 +4,7 @@ import { requestStepUp } from './stepUp';
 const api = axios.create({
     baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api',
     withCredentials: true,
+    timeout: 20000,
 });
 
 const AUTH_SKIP_REFRESH_PATHS = [
@@ -58,6 +59,13 @@ api.interceptors.request.use(
             if (token) {
                 config.headers.Authorization = `Bearer ${token}`;
             }
+        }
+        if (!config.headers['X-Request-Id'] && typeof crypto !== 'undefined' && crypto.randomUUID) {
+            config.headers['X-Request-Id'] = crypto.randomUUID();
+        }
+        // Allow longer upload window for multipart evidence/spreadsheet payloads
+        if (config.data instanceof FormData && (!config.timeout || config.timeout < 120000)) {
+            config.timeout = 120000;
         }
         return config;
     },

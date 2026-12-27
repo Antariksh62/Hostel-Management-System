@@ -13,6 +13,14 @@ validateEnvironment();
 
 const app = express();
 
+// Trust reverse proxy headers when explicitly configured or in production behind Nginx/ALB
+if (process.env.TRUST_PROXY !== undefined) {
+    const tp = process.env.TRUST_PROXY;
+    app.set("trust proxy", tp === "true" ? 1 : (tp === "false" ? false : (Number(tp) || tp)));
+} else if (process.env.NODE_ENV === "production") {
+    app.set("trust proxy", 1);
+}
+
 app.use(helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" }
 }));
@@ -38,12 +46,11 @@ app.use(cors({
     credentials: true
 }));
 
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true, limit: "10mb" }));
-app.use(cookieParser());
+const crypto = require("crypto");
+const { runWithRequestContext } = require("./utils/requestContext");
+const { nosqlSanitizerMiddleware } = require("./utils/sanitize");
 
 // ─── Request Correlation & Structured Access Logging ──────────────────────────
-const crypto = require("crypto");
 app.use((req, res, next) => {
     const requestId = req.headers["x-request-id"] || crypto.randomUUID();
     req.id = requestId;
@@ -64,8 +71,13 @@ app.use((req, res, next) => {
             });
         }
     });
-    next();
+    runWithRequestContext({ requestId }, () => next());
 });
+
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.use(cookieParser());
+app.use(nosqlSanitizerMiddleware);
 
 // ─── Health Check Endpoints (Enriched Observability) ──────────────────────────
 const { getSocketDiagnostics } = require("./socket");
@@ -143,41 +155,72 @@ app.use("/api/department-staff", departmentStaffRoutes);
 const protectedMedia = require("./middleware/protectedMedia");
 app.use("/uploads", protectedMedia);
 
+// ─── Unmatched API 404 Handler ───────────────────────────────────────────────
+app.use("/api", (req, res) => {
+    res.status(404).json({
+        message: "API endpoint not found",
+        code: "ROUTE_NOT_FOUND",
+        requestId: req.id || "N/A"
+    });
+});
+
 // ─── Global Error Handler with Request Correlation & Upload Diagnostics ──────
 app.use((err, req, res, _next) => {
     const reqId = req.id || "N/A";
+    if (err.type === "entity.parse.failed" || (err instanceof SyntaxError && err.status === 400 && "body" in err)) {
+        logger.warn(`[RequestDiagnostics] Malformed JSON body (reqId=${reqId})`);
+        return res.status(400).json({ message: "Invalid JSON request body", code: "INVALID_JSON", requestId: reqId });
+    }
+    if (err.message?.includes("CORS policy violation")) {
+        logger.warn(`[SecurityDiagnostics] CORS blocked origin=${req.headers?.origin || "unknown"} (reqId=${reqId})`);
+        return res.status(403).json({ message: err.message, code: "CORS_FORBIDDEN", requestId: reqId });
+    }
+    if (err.name === "CastError") {
+        logger.warn(`[ValidationDiagnostics] Mongoose CastError on ${err.path || "id"} (reqId=${reqId})`);
+        return res.status(400).json({ message: "Invalid identifier format", code: "INVALID_OBJECT_ID", requestId: reqId });
+    }
+    if (err.name === "ValidationError") {
+        logger.warn(`[ValidationDiagnostics] Mongoose ValidationError: ${err.message} (reqId=${reqId})`);
+        return res.status(400).json({ message: err.message, code: "VALIDATION_ERROR", requestId: reqId });
+    }
     if (err.code === "LIMIT_FILE_SIZE") {
         logger.warn(`[UploadDiagnostics] LIMIT_FILE_SIZE exceeded (reqId=${reqId})`);
-        return res.status(400).json({ message: "File too large. Maximum size is 10 MB for images and 50 MB for videos." });
+        return res.status(400).json({ message: "File too large. Maximum size is 10 MB for images and 50 MB for videos.", requestId: reqId });
     }
     if (err.code === "LIMIT_FILE_COUNT") {
         logger.warn(`[UploadDiagnostics] LIMIT_FILE_COUNT exceeded (reqId=${reqId})`);
-        return res.status(400).json({ message: "Too many files. Maximum is 5 images + 1 video." });
+        return res.status(400).json({ message: "Too many files. Maximum is 5 images + 1 video.", requestId: reqId });
     }
     if (err.code === "ENOSPC") {
         logger.error(`[StorageDiagnostics] Storage full (ENOSPC) (reqId=${reqId})`);
-        return res.status(507).json({ message: "Storage full. Unable to process media upload." });
+        return res.status(507).json({ message: "Storage full. Unable to process media upload.", requestId: reqId });
     }
     if (err.code === "EACCES" || err.code === "EROFS") {
         logger.error(`[StorageDiagnostics] Storage write permission error (${err.code}) (reqId=${reqId})`);
-        return res.status(500).json({ message: "Storage write permission error. Unable to save media." });
+        return res.status(500).json({ message: "Storage write permission error. Unable to save media.", requestId: reqId });
     }
     if (err.message?.includes("File type not allowed") || err.message?.includes("Legacy binary .xls")) {
         logger.warn(`[UploadDiagnostics] File type not allowed: ${err.message} (reqId=${reqId})`);
-        return res.status(400).json({ message: err.message });
+        return res.status(400).json({ message: err.message, requestId: reqId });
     }
     logger.error(`Unhandled error on ${req.method} ${req.originalUrl || req.url} (reqId=${reqId}):`, {
         message: err.message,
         stack: err.stack,
         requestId: reqId
     });
-    res.status(500).json({ message: "Internal server error" });
+    res.status(err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500).json({
+        message: err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.message : "Internal server error",
+        requestId: reqId
+    });
 });
 
 const http = require("http");
 const { initSocket, getIO } = require("./socket");
 
 const server = http.createServer(app);
+server.requestTimeout = Number(process.env.HTTP_REQUEST_TIMEOUT_MS || 60000);
+server.headersTimeout = Number(process.env.HTTP_HEADERS_TIMEOUT_MS || 20000);
+server.keepAliveTimeout = Number(process.env.HTTP_KEEPALIVE_TIMEOUT_MS || 65000);
 initSocket(server);
 
 // ─── MongoDB & Retention Service ──────────────────────────────────────────────

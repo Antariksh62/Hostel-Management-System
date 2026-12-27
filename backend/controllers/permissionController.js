@@ -12,6 +12,7 @@ const {
 } = require("../services/permissionService");
 const PermissionAudit = require("../models/PermissionAudit");
 const { User } = require("../models/User");
+const { escapeRegex } = require("../utils/sanitize");
 
 /**
  * GET /api/admin/permissions/matrix
@@ -239,7 +240,7 @@ exports.getPermissionAuditLogs = async (req, res) => {
             query.targetRole = String(req.query.role).toUpperCase().trim();
         }
         if (req.query.search) {
-            const regex = new RegExp(req.query.search.trim(), "i");
+            const regex = new RegExp(escapeRegex(req.query.search.trim()), "i");
             query.$or = [
                 { permission: regex },
                 { adminName: regex },

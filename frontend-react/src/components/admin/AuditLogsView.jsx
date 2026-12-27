@@ -16,6 +16,7 @@ import {
   Copy, Check, FileText, Shield, ArrowRight, CornerDownRight
 } from "lucide-react";
 import api from "@/services/api";
+import { useDebounce } from "@/hooks/useDebounce";
 import { toast } from "sonner";
 
 function redactSensitiveDetails(details) {
@@ -152,6 +153,7 @@ export function formatDetailsDescription(log) {
 
 export default function AuditLogsView({ onTargetClick }) {
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebounce(search.trim(), 300);
   const [actionFilter, setActionFilter] = useState("all");
   const [roleFilter, setRoleFilter] = useState("all");
   const [page, setPage] = useState(1);
@@ -160,10 +162,10 @@ export default function AuditLogsView({ onTargetClick }) {
   const [copied, setCopied] = useState(false);
 
   const { data: logsData, isLoading, refetch } = useQuery({
-    queryKey: ["admin-audit-logs", search, actionFilter, roleFilter, page],
+    queryKey: ["admin-audit-logs", debouncedSearch, actionFilter, roleFilter, page],
     queryFn: () => {
       let url = `/admin/audit-logs?page=${page}&limit=50`;
-      if (search.trim()) url += `&search=${encodeURIComponent(search.trim())}`;
+      if (debouncedSearch) url += `&search=${encodeURIComponent(debouncedSearch)}`;
       if (actionFilter !== "all") url += `&action=${actionFilter}`;
       if (roleFilter !== "all") url += `&actorRole=${roleFilter}`;
       return api.get(url).then(r => r.data);

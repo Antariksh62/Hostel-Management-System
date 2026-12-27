@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, Droplets, Inbox, Layers, Loader2, Zap } from "l
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import { EmptyState, PageHeader } from "@/components/hms/app-shell";
+import { EmptyState, ErrorState, PageHeader } from "@/components/hms/app-shell";
 import { ComplaintCard } from "@/components/hms/complaint-card";
 import { ComplaintHeader, ComplaintMeta, DetailSection, ResolutionSummary } from "@/components/hms/complaint-detail";
 import { ComplaintTimeline } from "@/components/hms/complaint-timeline";
@@ -56,12 +56,13 @@ export default function WardenComplaints() {
   const urlStatus = searchParams.get("status");
   const urlTime = searchParams.get("time");
   const urlCategory = searchParams.get("category");
+  const urlDept = searchParams.get("department");
   const urlOverdue = searchParams.get("overdue") === "true";
 
   const [statusFilter, setStatusFilter] = useState(urlStatus || "all");
   const [timeFilter, setTimeFilter] = useState(urlTime || "all");
   const [categoryFilter, setCategoryFilter] = useState(urlCategory || "all");
-  const [departmentFilter, setDepartmentFilter] = useState("all");
+  const [departmentFilter, setDepartmentFilter] = useState(urlDept || "all");
   const [overdueOnly, setOverdueOnly] = useState(urlOverdue);
   const [customMonth, setCustomMonth] = useState("");
   const [selected, setSelected] = useState(null);
@@ -90,6 +91,13 @@ export default function WardenComplaints() {
       setCategoryFilter("all");
     }
 
+    const dep = searchParams.get("department");
+    if (dep && dep !== departmentFilter) {
+      setDepartmentFilter(dep);
+    } else if (!dep && departmentFilter !== "all") {
+      setDepartmentFilter("all");
+    }
+
     const ov = searchParams.get("overdue") === "true";
     if (ov !== overdueOnly) {
       setOverdueOnly(ov);
@@ -97,7 +105,7 @@ export default function WardenComplaints() {
   }, [searchParams]);
 
   // Query all complaints
-  const { data: complaints = [], isLoading: cLoading } = useQuery({
+  const { data: complaints = [], isLoading: cLoading, isError: cError, error: cErrorObj, refetch: refetchComplaints } = useQuery({
     queryKey: ["warden-complaints"],
     queryFn: () => api.get("/complaints/all").then((r) => r.data || []),
   });
@@ -130,15 +138,41 @@ export default function WardenComplaints() {
     };
   }, [socket, queryClient]);
 
-  // Assign staff handler
+  // Assign staff handler (optimistic UI with rollback on error)
   async function handleAssign(complaintId, staffId) {
+    const assignedPerson = staffList.find((s) => (s._id || s.id) === staffId);
+    await queryClient.cancelQueries({ queryKey: ["warden-complaints"] });
+    const previousComplaints = queryClient.getQueryData(["warden-complaints"]);
+
+    queryClient.setQueryData(["warden-complaints"], (old = []) =>
+      old.map((c) =>
+        (c._id || c.id) === complaintId
+          ? {
+              ...c,
+              assignedTo: assignedPerson || staffId,
+              status: c.status === "Pending" ? "In Progress" : c.status,
+              lifecycleState: "ASSIGNED",
+            }
+          : c
+      )
+    );
+
+    const targetComplaint = (previousComplaints || []).find((c) => (c._id || c.id) === complaintId);
+    const expectedVersion = targetComplaint?.__v;
+
     try {
-      await api.patch(`/complaints/${complaintId}/assign`, { staffId });
-      const assignedPerson = staffList.find((s) => (s._id || s.id) === staffId);
+      await api.patch(`/complaints/${complaintId}/assign`, {
+        staffId,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
       toast.success(`Assigned to ${assignedPerson?.name || "staff"}`);
-      queryClient.invalidateQueries({ queryKey: ["warden-complaints"] });
     } catch (err) {
+      if (previousComplaints !== undefined) {
+        queryClient.setQueryData(["warden-complaints"], previousComplaints);
+      }
       toast.error(err.response?.data?.message || "Failed to assign staff.");
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ["warden-complaints"] });
     }
   }
 
@@ -502,6 +536,12 @@ export default function WardenComplaints() {
         <div className="flex justify-center py-16 text-muted-foreground">
           <Loader2 className="size-6 animate-spin" />
         </div>
+      ) : cError ? (
+        <ErrorState
+          title="Could not load complaints"
+          description={cErrorObj?.response?.data?.message || "Failed to fetch complaints from the server."}
+          onRetry={() => refetchComplaints()}
+        />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Inbox}

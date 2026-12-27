@@ -77,6 +77,43 @@ const roomLimiter = rateLimit({
     }
 });
 
+// ─── Complaint Submission: 30 complaints per 15 min per user in prod ──────────
+const complaintCreateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: process.env.NODE_ENV === "production" ? 30 : 500,
+    keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : req.ip),
+    validate: false,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        message: "Too many complaint submissions in a short period. Please wait a few minutes before submitting again."
+    }
+});
+
+// ─── Token Refresh: 60 requests per 15 min per IP ─────────────────────────────
+const refreshLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: process.env.NODE_ENV === "production" ? 60 : 500,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        message: "Too many session refresh requests. Please sign in again later."
+    }
+});
+
+// ─── Data Export Endpoints: 20 exports per 15 min per user ────────────────────
+const exportLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: process.env.NODE_ENV === "production" ? 20 : 200,
+    keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : req.ip),
+    validate: false,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        message: "Too many export requests. Please wait before exporting again."
+    }
+});
+
 module.exports = {
     otpSendLimiter,
     otpSendEmailLimiter,
@@ -84,5 +121,8 @@ module.exports = {
     otpVerifyLimiter,
     loginLimiter,
     registerLimiter,
-    roomLimiter
+    roomLimiter,
+    complaintCreateLimiter,
+    refreshLimiter,
+    exportLimiter
 };

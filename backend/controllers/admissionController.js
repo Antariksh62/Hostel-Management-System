@@ -2,6 +2,7 @@ const StudentRoster = require("../models/StudentRoster");
 const AdmissionImportBatch = require("../models/AdmissionImportBatch");
 const admissionService = require("../services/admissionService");
 const logger = require("../utils/logger");
+const { escapeRegex } = require("../utils/sanitize");
 
 /**
  * Upload workbook & get worksheet names
@@ -205,7 +206,7 @@ exports.getRoster = async (req, res) => {
         }
 
         if (search && search.trim()) {
-            const s = search.trim();
+            const s = escapeRegex(search.trim());
             const rgx = new RegExp(s, "i");
             query.$or = [
                 { name: rgx },
@@ -219,7 +220,7 @@ exports.getRoster = async (req, res) => {
         }
 
         const pageNum = Math.max(1, parseInt(page, 10) || 1);
-        const limitNum = Math.max(1, parseInt(limit, 10) || 25);
+        const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 25));
         const skip = (pageNum - 1) * limitNum;
 
         const [records, total, stats] = await Promise.all([

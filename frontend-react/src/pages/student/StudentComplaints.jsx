@@ -2,7 +2,7 @@ import React, { useContext, useEffect, useState, useCallback } from "react";
 import { ClipboardList, Plus, Loader2, CheckCircle2, AlertCircle, Shield } from "lucide-react";
 import { toast } from "sonner";
 
-import { EmptyState, PageHeader } from "@/components/hms/app-shell";
+import { EmptyState, ErrorState, PageHeader } from "@/components/hms/app-shell";
 import { ComplaintCard } from "@/components/hms/complaint-card";
 import { MediaGallery } from "@/components/hms/media-gallery";
 import { MediaUploader } from "@/components/hms/media-uploader";
@@ -51,6 +51,7 @@ export default function StudentComplaints() {
 
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState(null);
   const [openNew, setOpenNew] = useState(false);
   const [selected, setSelected] = useState(null);
 
@@ -101,10 +102,12 @@ export default function StudentComplaints() {
 
   const fetchMyComplaints = useCallback(async () => {
     try {
+      setFetchError(null);
       const res = await api.get("/complaints/my-complaints");
       setComplaints(res.data || []);
     } catch (err) {
       console.error("Failed to fetch complaints:", err);
+      setFetchError(err.response?.data?.message || "Could not load your complaints. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -400,6 +403,15 @@ export default function StudentComplaints() {
         <div className="flex justify-center py-16 text-muted-foreground">
           <Loader2 className="size-6 animate-spin" />
         </div>
+      ) : fetchError && complaints.length === 0 ? (
+        <ErrorState
+          title="Could not load complaints"
+          description={fetchError}
+          onRetry={() => {
+            setLoading(true);
+            fetchMyComplaints();
+          }}
+        />
       ) : complaints.length === 0 ? (
         <EmptyState
           icon={ClipboardList}

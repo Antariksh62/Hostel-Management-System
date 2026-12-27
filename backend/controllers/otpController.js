@@ -15,11 +15,23 @@ const OTP_EXPIRY_MS = 10 * 60 * 1000;       // 10 minutes
 const RESEND_COOLDOWN_S = process.env.NODE_ENV === "production" ? 60 : 2;                    // Cooldown between sends (relaxed in dev)
 const MAX_ATTEMPTS = 5;
 
-// ─── Nodemailer transporter ───────────────────────────────────────────────────
+// ─── Nodemailer transporter with lightweight failure cooldown ─────────────────
 let _transporter = null;
 let _usingEthereal = false;
+let _smtpConsecutiveFailures = 0;
+let _smtpCooldownUntil = 0;
+const SMTP_FAILURE_THRESHOLD = 3;
+const SMTP_COOLDOWN_MS = 60 * 1000;
+
+const resetTransporter = () => {
+    _transporter = null;
+    _usingEthereal = false;
+};
 
 const getTransporter = async () => {
+    if (_smtpCooldownUntil > Date.now()) {
+        return null;
+    }
     if (_transporter) return _transporter;
 
     const user = process.env.EMAIL_USER;
@@ -34,16 +46,28 @@ const getTransporter = async () => {
                 auth: { user, pass },
                 tls: { rejectUnauthorized: false },
                 connectionTimeout: 4000,
-                greetingTimeout: 4000
+                greetingTimeout: 4000,
+                socketTimeout: 8000
             });
             await gmailTransport.verify();
             logger.info("✅ Gmail SMTP verified — real emails will be delivered to students");
             _transporter = gmailTransport;
             _usingEthereal = false;
+            _smtpConsecutiveFailures = 0;
+            _smtpCooldownUntil = 0;
             return _transporter;
         } catch (err) {
             logger.warn("⚠️  Gmail SMTP verification failed (will fallback to dev test account): " + err.message);
         }
+    }
+
+    if (process.env.NODE_ENV === "production") {
+        _smtpConsecutiveFailures++;
+        if (_smtpConsecutiveFailures >= SMTP_FAILURE_THRESHOLD) {
+            _smtpCooldownUntil = Date.now() + SMTP_COOLDOWN_MS;
+            logger.warn(`[SMTP] Cooldown active for ${SMTP_COOLDOWN_MS / 1000}s after ${_smtpConsecutiveFailures} consecutive failures.`);
+        }
+        return null;
     }
 
     try {
@@ -53,14 +77,50 @@ const getTransporter = async () => {
             port: 587,
             secure: false,
             auth: { user: testAccount.user, pass: testAccount.pass },
-            connectionTimeout: 4000
+            connectionTimeout: 4000,
+            greetingTimeout: 4000,
+            socketTimeout: 8000
         });
         _usingEthereal = true;
+        _smtpConsecutiveFailures = 0;
+        _smtpCooldownUntil = 0;
         logger.info("📧 Ethereal test SMTP active: " + testAccount.user);
         return _transporter;
     } catch (testErr) {
+        _smtpConsecutiveFailures++;
+        if (_smtpConsecutiveFailures >= SMTP_FAILURE_THRESHOLD) {
+            _smtpCooldownUntil = Date.now() + SMTP_COOLDOWN_MS;
+            logger.warn(`[SMTP] Cooldown active for ${SMTP_COOLDOWN_MS / 1000}s after ${_smtpConsecutiveFailures} consecutive failures.`);
+        }
         logger.warn("⚠️  Ethereal SMTP fallback failed: " + testErr.message + " (OTP will still be generated and printed to console)");
         return null;
+    }
+};
+
+const sendMailWithCooldown = async (mailOptions) => {
+    if (_smtpCooldownUntil > Date.now()) {
+        return { delivered: false, previewUrl: null, skippedCooldown: true };
+    }
+    const transport = await getTransporter();
+    if (!transport) {
+        return { delivered: false, previewUrl: null };
+    }
+    try {
+        const info = await transport.sendMail(mailOptions);
+        _smtpConsecutiveFailures = 0;
+        _smtpCooldownUntil = 0;
+        return {
+            delivered: true,
+            previewUrl: _usingEthereal ? nodemailer.getTestMessageUrl(info) : null
+        };
+    } catch (err) {
+        resetTransporter();
+        _smtpConsecutiveFailures++;
+        if (_smtpConsecutiveFailures >= SMTP_FAILURE_THRESHOLD) {
+            _smtpCooldownUntil = Date.now() + SMTP_COOLDOWN_MS;
+            logger.warn(`[SMTP] Entering ${SMTP_COOLDOWN_MS / 1000}s cooldown after ${_smtpConsecutiveFailures} send failures: ${err.message}`);
+        }
+        throw err;
     }
 };
 
@@ -206,17 +266,14 @@ exports.sendOTP = async (req, res) => {
         let emailDelivered = false;
         let etherealPreview = null;
         try {
-            const transport = await getTransporter();
-            if (transport) {
-                const info = await transport.sendMail({
-                    from: `"PICT Hostel Management" <${process.env.EMAIL_USER || "hostel@pict.edu"}>`,
-                    to: email,
-                    subject: "Your OTP for PICT Hostel Login",
-                    html: `<h2>Your OTP is: ${rawOTP}</h2>`
-                });
-                emailDelivered = true;
-                etherealPreview = nodemailer.getTestMessageUrl(info);
-            }
+            const mailRes = await sendMailWithCooldown({
+                from: `"PICT Hostel Management" <${process.env.EMAIL_USER || "hostel@pict.edu"}>`,
+                to: email,
+                subject: "Your OTP for PICT Hostel Login",
+                html: `<h2>Your OTP is: ${rawOTP}</h2>`
+            });
+            emailDelivered = mailRes.delivered;
+            etherealPreview = mailRes.previewUrl;
         } catch (mailErr) {
             logger.warn(`⚠️  Email delivery failed (OTP still valid): ${mailErr.message}`);
         }
@@ -637,15 +694,12 @@ exports.requestAdminStepUpOTP = async (req, res) => {
         );
 
         try {
-            const transport = await getTransporter();
-            if (transport) {
-                await transport.sendMail({
-                    from: `"PICT Hostel Security" <${process.env.EMAIL_USER || "hostel@pict.edu"}>`,
-                    to: user.email,
-                    subject: "Main Admin Step-Up Verification OTP",
-                    html: `<h2>Your Step-Up Verification OTP is: ${rawOTP}</h2><p>Valid for ${settings?.otpExpiryMinutes ?? 10} minutes.</p>`
-                });
-            }
+            await sendMailWithCooldown({
+                from: `"PICT Hostel Security" <${process.env.EMAIL_USER || "hostel@pict.edu"}>`,
+                to: user.email,
+                subject: "Main Admin Step-Up Verification OTP",
+                html: `<h2>Your Step-Up Verification OTP is: ${rawOTP}</h2><p>Valid for ${settings?.otpExpiryMinutes ?? 10} minutes.</p>`
+            });
         } catch (mailErr) {
             logger.warn("Step-up OTP email dispatch warning: " + mailErr.message);
         }

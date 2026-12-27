@@ -6,6 +6,7 @@ import { AuthContext } from '@/context/AuthContext';
 import { SocketProvider } from '@/context/SocketContext';
 import { getHomeRoute, hasAntiRaggingAccess, hasSecurityAccess, hasCapability } from '@/lib/clearance';
 import StepUpDialog from '@/components/admin/StepUpDialog';
+import ErrorBoundary from '@/components/common/ErrorBoundary';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -15,6 +16,13 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('hms:logout', () => {
+    queryClient.cancelQueries();
+    queryClient.clear();
+  });
+}
 
 // Authentication Pages
 import Login from './pages/Login';
@@ -98,6 +106,7 @@ const App = () => {
     const getDefaultRoute = () => getHomeRoute(user);
 
     return (
+        <ErrorBoundary>
         <QueryClientProvider client={queryClient}>
             <SocketProvider>
                 <Router>
@@ -226,6 +235,7 @@ const App = () => {
                 </Router>
             </SocketProvider>
         </QueryClientProvider>
+        </ErrorBoundary>
     );
 };
 

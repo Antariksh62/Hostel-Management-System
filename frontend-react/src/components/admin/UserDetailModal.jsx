@@ -33,6 +33,8 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
     role: "",
     departmentId: "",
     dashboardPermissions: [],
+    assignedFloorsText: "",
+    assignedBlocksText: "",
     designation: "",
     staffRole: "",
     employeeId: "",
@@ -48,6 +50,7 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
     emergencyName: "",
     emergencyPhone: ""
   });
+  const [availableRoles, setAvailableRoles] = useState([]);
 
   // Action states
   const [showResetPw, setShowResetPw] = useState(false);
@@ -137,6 +140,8 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
           role: u.role || "",
           departmentId: u.departmentId?._id || u.departmentId || "",
           dashboardPermissions: u.dashboardPermissions || [],
+          assignedFloorsText: Array.isArray(u.assignedFloors) ? u.assignedFloors.join(", ") : "",
+          assignedBlocksText: Array.isArray(u.assignedBlocks) ? u.assignedBlocks.join(", ") : "",
           designation: u.designation || "",
           staffRole: u.staffRole || "Technician",
           employeeId: u.employeeId || "",
@@ -163,6 +168,18 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
   useEffect(() => {
     fetchDossier();
     fetchUserPermissions();
+    if (open) {
+      api.get("/admin/permissions/matrix")
+        .then((res) => {
+          const recs = res.data?.customRoleRecords || [];
+          const sys = (res.data?.systemRoles || []).filter((r) => r !== "STUDENT");
+          setAvailableRoles([
+            ...sys.map((r) => ({ role: r, label: r, isCustom: false })),
+            ...recs.map((c) => ({ role: c.role, label: `${c.displayName || c.role} (Custom)`, isCustom: true }))
+          ]);
+        })
+        .catch(() => {});
+    }
   }, [userId, open]);
 
   const handleSaveEdit = async (e) => {
@@ -173,9 +190,18 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
 
     setSaving(true);
     try {
-      const res = await api.patch(`/admin/users/${userId}`, editForm);
+      const { assignedFloorsText, assignedBlocksText, ...restForm } = editForm;
+      const payload = {
+        ...restForm,
+        ...(userDossier?.role !== "STUDENT" ? {
+          assignedFloors: assignedFloorsText ? assignedFloorsText.split(",").map(s => s.trim()).filter(Boolean) : [],
+          assignedBlocks: assignedBlocksText ? assignedBlocksText.split(",").map(s => s.trim()).filter(Boolean) : []
+        } : {})
+      };
+      const res = await api.patch(`/admin/users/${userId}`, payload);
       toast.success(res.data?.message || "User profile updated successfully!");
       fetchDossier();
+      fetchUserPermissions();
       if (onUserUpdated) onUserUpdated();
     } catch (err) {
       toast.error(err.response?.data?.message || err.message || "Failed to update profile.");
@@ -492,6 +518,49 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
                       </>
                     )}
 
+                    {/* Role & Scope for Non-Student Accounts */}
+                    {u.role !== "STUDENT" && (
+                      <>
+                        <div>
+                          <label className="font-semibold text-slate-700 dark:text-slate-300">Assigned Role</label>
+                          <select
+                            value={editForm.role}
+                            disabled={String(u._id) === String(currentUser?.id || currentUser?._id)}
+                            onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
+                            className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent mt-1 disabled:opacity-60"
+                          >
+                            {availableRoles.length > 0 ? (
+                              availableRoles.map((r) => (
+                                <option key={r.role} value={r.role}>{r.label}</option>
+                              ))
+                            ) : (
+                              <option value={editForm.role}>{editForm.role}</option>
+                            )}
+                          </select>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="font-semibold text-slate-700 dark:text-slate-300">Assigned Floors</label>
+                            <Input
+                              placeholder="e.g. 1, 2 (blank = all)"
+                              value={editForm.assignedFloorsText}
+                              onChange={(e) => setEditForm({ ...editForm, assignedFloorsText: e.target.value })}
+                              className="h-8 text-xs mt-1"
+                            />
+                          </div>
+                          <div>
+                            <label className="font-semibold text-slate-700 dark:text-slate-300">Assigned Blocks</label>
+                            <Input
+                              placeholder="e.g. A, B (blank = all)"
+                              value={editForm.assignedBlocksText}
+                              onChange={(e) => setEditForm({ ...editForm, assignedBlocksText: e.target.value })}
+                              className="h-8 text-xs mt-1"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+
                     {/* Staff specific edit fields */}
                     {["STAFF", "WIFI_INCHARGE"].includes(u.role) && (
                       <>
@@ -516,21 +585,27 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
                   </div>
 
                   {/* Dashboard Permissions Checklist */}
-                  {["STAFF", "WIFI_INCHARGE"].includes(u.role) && (
+                  {(["STAFF", "WIFI_INCHARGE"].includes(u.role) || (u.role !== "STUDENT" && u.role !== "MAIN_ADMIN" && availableRoles.some(r => r.role === u.role && r.isCustom))) && (
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
                       <label className="font-semibold text-xs text-slate-700 dark:text-slate-300">
                         Operational Dashboard Clearances:
                       </label>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {[
-                          { code: "PLUMBING", label: "Plumbing Desk" },
-                          { code: "ELECTRICAL", label: "Electrical Desk" },
-                          { code: "WORKSHOP", label: "Workshop & Carpentry" },
-                          { code: "CLEANING", label: "Cleaning & Waste" },
-                          { code: "WIFI", label: "Wi-Fi Operations" },
-                          { code: "SECURITY", label: "Security Watch Desk" },
-                          { code: "ANTI_RAGGING", label: "Anti-Ragging Squad (Confidential)" }
-                        ].map(p => {
+                        {(operationalDepts.length > 0
+                          ? operationalDepts.map(d => ({
+                              code: d.code,
+                              label: d.code === "ANTI_RAGGING" ? `${d.name} (Confidential)` : d.name
+                            }))
+                          : [
+                              { code: "PLUMBING", label: "Plumbing Desk" },
+                              { code: "ELECTRICAL", label: "Electrical Desk" },
+                              { code: "WORKSHOP", label: "Workshop & Carpentry" },
+                              { code: "CLEANING", label: "Cleaning & Waste" },
+                              { code: "WIFI", label: "Wi-Fi Operations" },
+                              { code: "SECURITY", label: "Security Watch Desk" },
+                              { code: "ANTI_RAGGING", label: "Anti-Ragging Squad (Confidential)" }
+                            ]
+                        ).map(p => {
                           const isChecked = editForm.dashboardPermissions.includes(p.code);
                           return (
                             <label

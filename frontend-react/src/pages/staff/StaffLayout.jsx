@@ -26,6 +26,22 @@ export default function StaffLayout() {
   const deptCode = deptInfo?.department?.code || user?.departmentCode || "";
   const isSupervisor = Boolean(deptInfo?.isSupervisor || user?.isSupervisor);
   const designation = user?.designation || user?.staffRole || "Technician";
+  const activeModules = Array.isArray(deptInfo?.department?.modules) && deptInfo.department.modules.length > 0
+    ? deptInfo.department.modules
+    : null;
+
+  const navItems = [
+    ...(!activeModules || activeModules.includes("assigned_work")
+      ? [{ to: "/staff-dashboard", label: t("nav.my_work", "My work"), icon: Wrench }]
+      : []),
+    ...(!activeModules || activeModules.includes("heatmap")
+      ? [{ to: "/staff-dashboard/heatmap", label: t("nav.service_monitor", "Floor Heat Map"), icon: Activity }]
+      : []),
+    ...(!activeModules || activeModules.includes("work_history")
+      ? [{ to: "/staff-dashboard/history", label: t("nav.history", "History"), icon: History }]
+      : []),
+    { to: "/staff-dashboard/profile", label: t("nav.profile", "Profile"), icon: User },
+  ];
 
   return (
     <AppShell
@@ -33,12 +49,7 @@ export default function StaffLayout() {
       roleLabel={`${deptName} Department${isSupervisor ? " • Supervisor" : ""}`}
       userName={user?.name || "Staff Member"}
       userSubtitle={`${designation} • ${user?.email || ""}`}
-      nav={[
-        { to: "/staff-dashboard", label: t("nav.my_work", "My work"), icon: Wrench },
-        { to: "/staff-dashboard/heatmap", label: t("nav.service_monitor", "Floor Heat Map"), icon: Activity },
-        { to: "/staff-dashboard/history", label: t("nav.history", "History"), icon: History },
-        { to: "/staff-dashboard/profile", label: t("nav.profile", "Profile"), icon: User },
-      ]}
+      nav={navItems}
       actions={
         <div className="flex items-center gap-2">
           {deptCode && (

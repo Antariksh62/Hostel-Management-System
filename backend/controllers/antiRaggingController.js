@@ -45,8 +45,8 @@ exports.getAllCases = async (req, res) => {
         const { status, severity, page = 1, limit = 50 } = req.query;
         const filter = {};
 
-        if (status && status !== "all") filter.status = status;
-        if (severity && severity !== "all") filter.severity = severity;
+        if (status && status !== "all") filter.status = String(status);
+        if (severity && severity !== "all") filter.severity = String(severity);
 
         // If specific squad member, show assigned cases or all unassigned
         if (req.user.role === "STAFF") {
@@ -56,12 +56,14 @@ exports.getAllCases = async (req, res) => {
             ];
         }
 
-        const skip = (Number(page) - 1) * Number(limit);
+        const pageNum = Math.max(1, parseInt(page, 10) || 1);
+        const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+        const skip = (pageNum - 1) * limitNum;
         const cases = await AntiRaggingCase.find(filter)
             .populate("assignedOfficer", "name email staffRole")
             .sort({ createdAt: -1 })
             .skip(skip)
-            .limit(Number(limit))
+            .limit(limitNum)
             .lean();
 
         const total = await AntiRaggingCase.countDocuments(filter);
@@ -69,8 +71,8 @@ exports.getAllCases = async (req, res) => {
         res.json({
             success: true,
             total,
-            page: Number(page),
-            pages: Math.ceil(total / Number(limit)),
+            page: pageNum,
+            pages: Math.ceil(total / limitNum),
             cases
         });
     } catch (err) {

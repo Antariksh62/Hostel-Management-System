@@ -7,7 +7,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import { EmptyState, PageHeader } from "@/components/hms/app-shell";
+import { EmptyState, ErrorState, PageHeader } from "@/components/hms/app-shell";
 import { ComplaintCard } from "@/components/hms/complaint-card";
 import { ComplaintHeader, ComplaintMeta, DetailSection } from "@/components/hms/complaint-detail";
 import { ComplaintTimeline } from "@/components/hms/complaint-timeline";
@@ -58,12 +58,15 @@ export default function StaffWork() {
   });
 
   const department = deptInfo?.department || {};
-  const isSupervisor = Boolean(deptInfo?.isSupervisor || user?.isSupervisor);
+  const canAssignStaff = deptInfo?.department?.permissions?.assignStaff !== false;
+  const isSupervisor = Boolean(deptInfo?.isSupervisor || user?.isSupervisor) && canAssignStaff;
 
   // 2. Department Complaints Query
   const {
     data: complaintsData,
     isLoading: loading,
+    isError: cError,
+    error: cErrorObj,
     refetch: refetchComplaints
   } = useQuery({
     queryKey: ["staff-department-complaints"],
@@ -136,14 +139,33 @@ export default function StaffWork() {
     return complaints.filter((c) => c.status === "Resolved");
   }, [complaints]);
 
-  // Actions: Claim Task
+  // Actions: Claim Task (optimistic UI with rollback on failure)
   async function handleClaimTask(complaintId) {
+    await queryClient.cancelQueries({ queryKey: ["staff-department-complaints"] });
+    const previousComplaints = queryClient.getQueryData(["staff-department-complaints"]);
+    queryClient.setQueryData(["staff-department-complaints"], (old = []) =>
+      old.map((c) =>
+        (c._id || c.id) === complaintId
+          ? {
+              ...c,
+              assignedTo: { id: myId, _id: myId, name: user?.name || "You", email: user?.email || "" },
+              status: "In Progress",
+              lifecycleState: "IN_PROGRESS",
+            }
+          : c
+      )
+    );
+
     try {
       await api.post(`/staff/complaint/${complaintId}/claim`);
       toast.success("Task claimed! Assigned to you and marked in progress.");
-      refetchComplaints();
     } catch (err) {
+      if (previousComplaints !== undefined) {
+        queryClient.setQueryData(["staff-department-complaints"], previousComplaints);
+      }
       toast.error(err.response?.data?.message || "Failed to claim task.");
+    } finally {
+      refetchComplaints();
     }
   }
 
@@ -170,18 +192,41 @@ export default function StaffWork() {
     }
   }
 
-  // Actions: Update status / Start work
+  // Actions: Update status / Start work (optimistic UI with rollback on failure)
   async function handleUpdateStatus(id, newStatus) {
+    await queryClient.cancelQueries({ queryKey: ["staff-department-complaints"] });
+    const previousComplaints = queryClient.getQueryData(["staff-department-complaints"]);
+    const target = (previousComplaints || []).find((c) => (c._id || c.id) === id);
+    const expectedVersion = target?.__v;
+    queryClient.setQueryData(["staff-department-complaints"], (old = []) =>
+      old.map((c) =>
+        (c._id || c.id) === id
+          ? {
+              ...c,
+              status: newStatus,
+              ...(newStatus === "In Progress" ? { lifecycleState: "IN_PROGRESS" } : {}),
+            }
+          : c
+      )
+    );
+
     try {
       if (newStatus === "In Progress") {
         await api.post(`/staff/complaint/${id}/start`);
       } else {
-        await api.put(`/complaints/${id}/status`, { status: newStatus });
+        await api.put(`/complaints/${id}/status`, {
+          status: newStatus,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
       }
       toast.success(`Task status updated to ${newStatus}`);
-      refetchComplaints();
     } catch (err) {
+      if (previousComplaints !== undefined) {
+        queryClient.setQueryData(["staff-department-complaints"], previousComplaints);
+      }
       toast.error(err.response?.data?.message || "Failed to update status.");
+    } finally {
+      refetchComplaints();
     }
   }
 
@@ -313,6 +358,12 @@ export default function StaffWork() {
               <div className="flex justify-center py-16 text-muted-foreground">
                 <Loader2 className="size-6 animate-spin" />
               </div>
+            ) : cError ? (
+              <ErrorState
+                title="Could not load department work"
+                description={cErrorObj?.response?.data?.message || "Failed to fetch complaints from the server."}
+                onRetry={() => refetchComplaints()}
+              />
             ) : displayedComplaints.length === 0 ? (
               <EmptyState
                 icon={CheckCircle2}
@@ -330,6 +381,7 @@ export default function StaffWork() {
                 {displayedComplaints.map((c) => {
                   const studentObj = typeof c.studentId === "object" ? c.studentId : null;
                   const studentName = studentObj?.fullName || studentObj?.name || c.studentName || "Resident";
+                  const studentPrn = studentObj?.prn || c.studentPrn || "";
                   const door = c.doorNumber || (studentObj ? studentObj.doorNumber : "General");
                   const assignedPerson = c.assignedTo;
                   const isAssignedToMe = String(assignedPerson?.id || assignedPerson?._id || assignedPerson || "") === myId;
@@ -346,7 +398,10 @@ export default function StaffWork() {
                             Room <strong className="font-semibold text-foreground">{door}</strong>
                           </span>
                           <span>•</span>
-                          <span>Reported by {studentName}</span>
+                          <span>
+                            Reported by {studentName}
+                            {studentPrn ? <span className="font-mono text-[11px] ml-1 text-foreground">({studentPrn})</span> : null}
+                          </span>
                           <span>•</span>
                           {assignedPerson ? (
                             <span className="font-medium text-slate-700 dark:text-slate-300">
@@ -450,6 +505,10 @@ export default function StaffWork() {
                   {
                     label: "Student",
                     value: detailComplaint.studentId?.fullName || detailComplaint.studentId?.name || detailComplaint.studentName || "Resident",
+                  },
+                  {
+                    label: "PRN",
+                    value: detailComplaint.studentId?.prn || detailComplaint.studentPrn || "—",
                   },
                   {
                     label: "Contact",

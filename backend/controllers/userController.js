@@ -56,9 +56,43 @@ exports.getAllStudents = async (req, res) => {
 
 exports.getAllStaff = async (req, res) => {
     try {
-        const staff = await User.find({ role: { $in: ["STAFF", "WIFI_INCHARGE"] }, isActive: { $ne: false } })
+        const filter = { role: { $in: ["STAFF", "WIFI_INCHARGE"] }, isActive: { $ne: false } };
+        const total = await User.countDocuments(filter);
+        res.set("X-Total-Count", String(total));
+
+        if (req.query.page) {
+            const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+            const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
+            const skip = (page - 1) * limit;
+            const totalPages = Math.ceil(total / limit);
+
+            const staff = await User.find(filter)
+                .select("-password")
+                .populate("departmentId", "name code")
+                .skip(skip)
+                .limit(limit)
+                .lean();
+
+            res.set("X-Page", String(page));
+            res.set("X-Per-Page", String(limit));
+            res.set("X-Total-Pages", String(totalPages));
+
+            return res.json({
+                staff,
+                total,
+                page,
+                totalPages,
+                limit,
+                hasMore: page < totalPages
+            });
+        }
+
+        const safeLimit = req.query.limit ? Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 500) : 500;
+        const staff = await User.find(filter)
             .select("-password")
-            .populate("departmentId", "name code");
+            .populate("departmentId", "name code")
+            .limit(safeLimit)
+            .lean();
         res.json(staff);
     } catch (err) {
         res.status(500).json({ message: "Server error", error: err.message });

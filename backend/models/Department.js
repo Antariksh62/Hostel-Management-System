@@ -131,6 +131,21 @@ const DepartmentSchema = new mongoose.Schema({
         type: String,
         trim: true
     }],
+    permissions: {
+        viewDept: { type: Boolean, default: true },
+        viewComplaints: { type: Boolean, default: true },
+        createComplaints: { type: Boolean, default: true },
+        assignStaff: { type: Boolean, default: true },
+        manageStaff: { type: Boolean, default: true },
+        slaConfig: { type: Boolean, default: true },
+        viewReports: { type: Boolean, default: true },
+        exportLogs: { type: Boolean, default: false }
+    },
+    accessRoles: [{
+        type: String,
+        trim: true,
+        uppercase: true
+    }],
     complaintCategories: [{
         type: String,
         trim: true

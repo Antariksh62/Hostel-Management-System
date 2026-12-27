@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import api from "@/services/api";
+import { useDebounce } from "@/hooks/useDebounce";
 import RolePermissionMatrixView from "./RolePermissionMatrixView";
 import PermissionAuditTrailView from "./PermissionAuditTrailView";
 import AccessClearancesView from "./AccessClearancesView";
@@ -35,6 +36,7 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
   }, [subviewFromUrl]);
   const [activeCategory, setActiveCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearch = useDebounce(searchQuery.trim(), 300);
   const [deptFilter, setDeptFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
@@ -43,11 +45,11 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
   const operationalDepts = departments.filter(d => !d.isSynthetic);
 
   // Fetch users with filters
-  const { data, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ["admin-all-users", activeCategory, searchQuery, deptFilter, statusFilter, page],
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+    queryKey: ["admin-all-users", activeCategory, debouncedSearch, deptFilter, statusFilter, page],
     queryFn: async () => {
       let url = `/admin/users?page=${page}&limit=${limit}&category=${activeCategory}`;
-      if (searchQuery.trim()) url += `&search=${encodeURIComponent(searchQuery.trim())}`;
+      if (debouncedSearch) url += `&search=${encodeURIComponent(debouncedSearch)}`;
       if (deptFilter !== "all") url += `&department=${deptFilter}`;
       if (statusFilter !== "all") url += `&status=${statusFilter}`;
       const res = await api.get(url);
@@ -69,6 +71,7 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
     { id: "wardens", label: "Wardens", count: counts.wardens ?? 0, icon: Building },
     { id: "incharge", label: "Incharge / Head Warden", count: counts.incharge ?? 0, icon: Users },
     { id: "antiragging", label: "Anti-Ragging Squad", count: counts.antiragging ?? 0, icon: Lock },
+    { id: "custom", label: "Custom Roles", count: counts.custom ?? 0, icon: Shield },
     { id: "inactive", label: "Inactive Accounts", count: counts.inactive ?? 0, icon: XCircle },
   ];
 
@@ -87,8 +90,10 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
         return <Badge variant="outline" className="text-[10px] bg-indigo-500/10 text-indigo-600 border-indigo-500/20 font-bold">In-Charge</Badge>;
       case "Main Administrator":
         return <Badge variant="destructive" className="text-[10px] font-bold">Super Admin</Badge>;
-      default:
+      case "Maintenance Staff":
         return <Badge variant="secondary" className="text-[10px]">Staff</Badge>;
+      default:
+        return <Badge variant="outline" className="text-[10px] bg-teal-500/10 text-teal-700 border-teal-500/20 font-semibold">{user.userType || user.role}</Badge>;
     }
   };
 
@@ -300,6 +305,16 @@ export default function UserManagementView({ onUserClick, onAddUserClick, depart
                           <Loader2 className="size-6 text-primary animate-spin" />
                           <span className="text-xs">Loading users directory…</span>
                         </div>
+                      </td>
+                    </tr>
+                  ) : isError ? (
+                    <tr>
+                      <td colSpan={8} className="p-12 text-center">
+                        <p className="text-sm font-semibold text-destructive">Failed to load users</p>
+                        <p className="text-xs text-muted-foreground mt-1">{error?.response?.data?.message || "Please try again."}</p>
+                        <Button size="sm" variant="outline" onClick={() => refetch()} className="mt-3">
+                          Try again
+                        </Button>
                       </td>
                     </tr>
                   ) : users.length === 0 ? (

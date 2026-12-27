@@ -8,19 +8,21 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import api from "@/services/api";
+import { useDebounce } from "@/hooks/useDebounce";
 
 export default function PermissionAuditTrailView() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebounce(search.trim(), 300);
   const [targetType, setTargetType] = useState("all");
   const [roleFilter, setRoleFilter] = useState("all");
   const limit = 20;
 
   const { data, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ["permission-audit-logs", page, search, targetType, roleFilter],
+    queryKey: ["permission-audit-logs", page, debouncedSearch, targetType, roleFilter],
     queryFn: async () => {
       let url = `/admin/permissions/audit?page=${page}&limit=${limit}`;
-      if (search.trim()) url += `&search=${encodeURIComponent(search.trim())}`;
+      if (debouncedSearch) url += `&search=${encodeURIComponent(debouncedSearch)}`;
       if (targetType !== "all") url += `&targetType=${targetType}`;
       if (roleFilter !== "all") url += `&role=${roleFilter}`;
       const res = await api.get(url);

@@ -77,7 +77,9 @@ export default function AdminNotificationBell({ className }) {
       const countRes = await api.get("/notifications/unread-count");
       setUnreadCount(countRes.data.unreadCount || 0);
     } catch (err) {
-      console.error("Failed to load notifications:", err.message);
+      if (err?.response?.status !== 401) {
+        console.error("Failed to load notifications:", err.message);
+      }
     } finally {
       setLoading(false);
     }
@@ -133,24 +135,43 @@ export default function AdminNotificationBell({ className }) {
 
   const handleMarkAsRead = async (id, e) => {
     if (e) e.stopPropagation();
-    try {
-      await api.patch(`/notifications/${id}/read`);
+    const prevNotifications = notifications;
+    const prevUnread = unreadCount;
+    const target = prevNotifications.find((n) => (n._id || n.id) === id);
+    const wasUnread = target && !target.read;
+
+    if (wasUnread) {
       setNotifications((prev) =>
         prev.map((n) => (n._id === id || n.id === id ? { ...n, read: true } : n))
       );
       setUnreadCount((prev) => Math.max(0, prev - 1));
+    }
+
+    try {
+      await api.patch(`/notifications/${id}/read`);
     } catch (err) {
+      if (wasUnread) {
+        setNotifications(prevNotifications);
+        setUnreadCount(prevUnread);
+      }
+      toast.error("Failed to mark notification as read.");
       console.error("Failed to mark notification read:", err);
     }
   };
 
   const handleMarkAllRead = async () => {
+    const prevNotifications = notifications;
+    const prevUnread = unreadCount;
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setUnreadCount(0);
+
     try {
       await api.post("/notifications/mark-all-read");
-      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-      setUnreadCount(0);
       toast.success("All notifications marked as read");
     } catch (err) {
+      setNotifications(prevNotifications);
+      setUnreadCount(prevUnread);
+      toast.error("Failed to mark all notifications as read.");
       console.error("Failed to mark all read:", err);
     }
   };

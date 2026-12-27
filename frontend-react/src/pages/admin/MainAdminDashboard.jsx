@@ -27,10 +27,10 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ShieldAlert, Users, Layers, AlertTriangle, Activity, RefreshCw,
-  Plus, ArrowRight, UserCheck, UserX, Clock, Phone, Building2,
+  Plus, UserCheck, UserX, Clock, Phone, Building2,
   FileText, Search, Filter, CheckCircle2, ChevronRight, Lock, Eye,
   Edit, KeyRound, ShieldCheck, Sparkles, ExternalLink, Wrench, Zap,
-  Hammer, Shield, ClipboardList, GraduationCap, Wifi, Loader2
+  Hammer, Shield, ClipboardList, GraduationCap, Wifi, Loader2, TrendingUp
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -47,10 +47,7 @@ import { toast } from "sonner";
 import { InvestigationProvider } from "@/components/hoidss/context";
 import { HostelSidebar, TopBar, MAIN_ADMIN_NAV_ITEMS } from "@/components/hoidss/shell";
 import DepartmentComplaintAnalyticsChart from "@/components/admin/DepartmentComplaintAnalyticsChart";
-import { SignalStrip } from "@/components/hoidss/signals";
 import { HeatmapBand } from "@/components/hoidss/heatmap";
-import { ComplaintsBand } from "@/components/hoidss/complaints";
-import { OwnershipBand } from "@/components/hoidss/ownership";
 
 // Modals & submodules
 import DepartmentDetailModal from "@/components/admin/DepartmentDetailModal";
@@ -167,6 +164,7 @@ export default function MainAdminDashboard() {
 
   // Modal states
   const [selectedDeptId, setSelectedDeptId] = useState(null);
+  const [deptDetailInitialTab, setDeptDetailInitialTab] = useState("overview");
   const [showDeptDetailModal, setShowDeptDetailModal] = useState(false);
   const [selectedComplaintId, setSelectedComplaintId] = useState(null);
   const [showComplaintDetailModal, setShowComplaintDetailModal] = useState(false);
@@ -176,14 +174,18 @@ export default function MainAdminDashboard() {
   const [showUserDetailModal, setShowUserDetailModal] = useState(false);
   const [showCreateUserModal, setShowCreateUserModal] = useState(false);
 
+  const [auditSubTab, setAuditSubTab] = useState("trail");
+  const [reasonDialog, setReasonDialog] = useState(null);
+  const [reasonInput, setReasonInput] = useState("");
+  const [reasonHandoverMode, setReasonHandoverMode] = useState("QUEUE");
+  const [reasonReassignStaffId, setReasonReassignStaffId] = useState("");
+
   const [showCreateDept, setShowCreateDept] = useState(false);
-  const [showEditDept, setShowEditDept] = useState(false);
   const [statusConfirmTarget, setStatusConfirmTarget] = useState(null);
   const [showCreateStaff, setShowCreateStaff] = useState(false);
   const [showEditStaff, setShowEditStaff] = useState(false);
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [showCreateCategory, setShowCreateCategory] = useState(false);
-  const [showCreateInstance, setShowCreateInstance] = useState(false);
   const [showTransferWork, setShowTransferWork] = useState(false);
   const [transferWorkForm, setTransferWorkForm] = useState({ fromStaffId: "", fromStaffName: "", toStaffId: "", reason: "" });
   const [announcementForm, setAnnouncementForm] = useState({
@@ -215,6 +217,8 @@ export default function MainAdminDashboard() {
     description: "",
     template: "GENERAL_STAFF",
     complaintCategories: "",
+    modules: ["assigned_work", "work_history"],
+    accessRoles: ["STAFF"],
     permissions: {
       viewDept: true,
       viewComplaints: true,
@@ -227,7 +231,6 @@ export default function MainAdminDashboard() {
     }
   };
   const [deptForm, setDeptForm] = useState(DEFAULT_DEPT_FORM);
-  const [editDeptForm, setEditDeptForm] = useState({ id: "", name: "", description: "", supervisor: "", complaintCategories: "", isActive: true });
   const [staffForm, setStaffForm] = useState({
     name: "",
     email: "",
@@ -254,13 +257,19 @@ export default function MainAdminDashboard() {
   });
   const [resetPasswordForm, setResetPasswordForm] = useState({ id: "", name: "", newPassword: "" });
   const [categoryForm, setCategoryForm] = useState({ name: "", departmentId: "", description: "", defaultPriority: "Normal", isConfidential: false });
-  const [instanceForm, setInstanceForm] = useState({ name: "", departmentId: "", templateId: "GENERAL_STAFF", activeModules: ["assigned_work", "work_history"] });
-  const [transferForm, setTransferForm] = useState({ fromStaffId: "", toStaffId: "", reason: "" });
 
   // 1. Data Queries
+  const { data: roleMatrixData } = useQuery({
+    queryKey: ["rbac-permission-matrix"],
+    queryFn: () => api.get("/admin/permissions/matrix").then((r) => r.data || null),
+  });
+
   const { data: deptData, isLoading: deptsLoading } = useQuery({
     queryKey: ["admin-departments"],
-    queryFn: () => api.get("/admin/departments").then((r) => r.data?.departments || []),
+    queryFn: () =>
+      api.get("/admin/departments").then((r) =>
+        (r.data?.departments || []).map((d) => ({ ...d, _id: d._id || d.id, id: d.id || d._id }))
+      ),
   });
 
   const { data: categoryData = [] } = useQuery({
@@ -268,14 +277,12 @@ export default function MainAdminDashboard() {
     queryFn: () => api.get("/admin/categories").then((r) => r.data?.categories || []),
   });
 
-  const { data: instanceData = [] } = useQuery({
-    queryKey: ["admin-instances"],
-    queryFn: () => api.get("/admin/instances").then((r) => r.data?.instances || []),
-  });
-
   const { data: staffList = [], isLoading: staffLoading } = useQuery({
     queryKey: ["admin-staff"],
-    queryFn: () => api.get("/admin/staff").then((r) => r.data?.staff || []),
+    queryFn: () =>
+      api.get("/admin/staff").then((r) =>
+        (r.data?.staff || []).map((s) => ({ ...s, _id: s._id || s.id, id: s.id || s._id }))
+      ),
   });
 
   const { data: monitoringData, isLoading: feedLoading } = useQuery({
@@ -352,11 +359,30 @@ export default function MainAdminDashboard() {
 
   const updateStaffAvailabilityMutation = useMutation({
     mutationFn: ({ id, availabilityStatus }) => api.patch(`/admin/staff/${id}/availability`, { availabilityStatus }),
+    onMutate: async ({ id, availabilityStatus }) => {
+      await queryClient.cancelQueries({ queryKey: ["admin-staff"] });
+      const previousStaff = queryClient.getQueryData(["admin-staff"]);
+      queryClient.setQueryData(["admin-staff"], (old = []) =>
+        old.map((s) =>
+          (s._id || s.id) === id
+            ? { ...s, availabilityStatus, isAvailable: availabilityStatus === "AVAILABLE" }
+            : s
+        )
+      );
+      return { previousStaff };
+    },
     onSuccess: () => {
       toast.success("Staff availability updated");
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousStaff !== undefined) {
+        queryClient.setQueryData(["admin-staff"], context.previousStaff);
+      }
+      toast.error(err.response?.data?.message || err.message);
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
     },
-    onError: (err) => toast.error(err.response?.data?.message || err.message),
   });
 
   const { data: institutionalSettings } = useQuery({
@@ -509,42 +535,30 @@ export default function MainAdminDashboard() {
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
 
-  const updateDeptMutation = useMutation({
-    mutationFn: ({ id, ...data }) => api.patch(`/admin/departments/${id}`, data),
-    onSuccess: () => {
-      toast.success("Department updated successfully");
-      setShowEditDept(false);
-      queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-department-complaint-analytics"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
-      queryClient.invalidateQueries({ queryKey: ["category-detail"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
-
-  const createStaffMutation = useMutation({
-    mutationFn: (data) => api.post("/admin/staff", data),
-    onSuccess: () => {
-      toast.success("Staff account created successfully");
-      setShowCreateStaff(false);
-      setStaffForm({
-        name: "",
-        email: "",
-        password: "",
-        employeeId: "",
-        phoneNumber: "",
-        designation: "Technician",
-        staffRole: "Technician",
-        departmentId: "",
-        isSupervisor: false,
-        dashboardPermissions: []
+  const handleDeactivateStaffWithPreview = async (staffMember) => {
+    try {
+      const { data } = await api.get(`/admin/staff/${staffMember._id}/dependencies`);
+      const openCount = data?.openComplaintsCount ?? 0;
+      const supCount = (data?.supervisedDepartments || []).length;
+      const replacements = data?.eligibleReplacements || [];
+      setReasonInput("");
+      setReasonHandoverMode("QUEUE");
+      setReasonReassignStaffId(replacements[0]?._id || "");
+      setReasonDialog({
+        kind: "deactivateStaff",
+        title: `Deactivate ${staffMember.name}`,
+        description: `Open complaints: ${openCount} (Awaiting Ack: ${data?.awaitingAckCount ?? 0}, In Progress: ${data?.inProgressCount ?? 0}) · Supervised depts: ${supCount}`,
+        confirmLabel: "Confirm Deactivation",
+        variant: "destructive",
+        placeholder: "Enter deactivation reason (required)",
+        openCount,
+        replacements,
+        staffMember
       });
-      queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to load staff dependencies");
+    }
+  };
 
   const updateStaffMutation = useMutation({
     mutationFn: async ({ id, originalDepartmentId, ...data }) => {
@@ -602,39 +616,6 @@ export default function MainAdminDashboard() {
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
 
-  const handleDeactivateStaffWithPreview = async (staffMember) => {
-    try {
-      const { data } = await api.get(`/admin/staff/${staffMember._id}/dependencies`);
-      const openCount = data?.openComplaintsCount ?? 0;
-      const supCount = (data?.supervisedDepartments || []).length;
-      const reason = window.prompt(
-        `Deactivate ${staffMember.name}?\nOpen complaints: ${openCount} (Awaiting Ack: ${data?.awaitingAckCount ?? 0}, In Progress: ${data?.inProgressCount ?? 0})\nSupervised depts: ${supCount}\n\nEnter deactivation reason (required):`
-      );
-      if (!reason || !reason.trim()) return;
-      let handoverMode = "QUEUE";
-      let reassignToStaffId = null;
-      if (openCount > 0 && (data?.eligibleReplacements || []).length > 0) {
-        const rep = data.eligibleReplacements[0];
-        const useReassign = window.confirm(
-          `Reassign ${openCount} open complaint(s) to ${rep.name}?\nOK = Reassign to ${rep.name}\nCancel = Return to Department Queue`
-        );
-        if (useReassign) {
-          handoverMode = "REASSIGN";
-          reassignToStaffId = rep._id;
-        }
-      }
-      toggleStaffStatusMutation.mutate({
-        id: staffMember._id,
-        activate: false,
-        reason: reason.trim(),
-        handoverMode,
-        reassignToStaffId
-      });
-    } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to load staff dependencies");
-    }
-  };
-
   const resetPasswordMutation = useMutation({
     mutationFn: ({ id, newPassword }) => api.post(`/admin/staff/${id}/reset-password`, { newPassword }),
     onSuccess: () => {
@@ -660,17 +641,6 @@ export default function MainAdminDashboard() {
       setShowCreateCategory(false);
       setCategoryForm({ name: "", departmentId: "", description: "", defaultPriority: "Normal", isConfidential: false });
       queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
-
-  const createInstanceMutation = useMutation({
-    mutationFn: (data) => api.post("/admin/instances", data),
-    onSuccess: () => {
-      toast.success("Dashboard instance created successfully");
-      setShowCreateInstance(false);
-      setInstanceForm({ name: "", departmentId: "", templateId: "GENERAL_STAFF", activeModules: ["assigned_work", "work_history"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-instances"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -723,8 +693,10 @@ export default function MainAdminDashboard() {
       case "monitoring":
       case "complaints":
         return "Live Complaints Feed & Spatial Hotspots";
+      case "analytics":
+        return "Analytics, Performance Scorecards & System Health";
       case "users":
-        return "User & Administrative Access Management";
+        return "User, Role & Administrative Access Management";
       case "residents":
         return "Residents Directory & Room Occupancy";
       case "staff":
@@ -734,7 +706,7 @@ export default function MainAdminDashboard() {
       case "antiragging":
         return "Strictly Confidential Anti-Ragging Vault";
       case "audit":
-        return "Administrative & Security Audit Logs";
+        return "System Governance, Broadcasts & Audit Trail";
       case "overview":
       default:
         return "Central Operational Control Center";
@@ -795,8 +767,9 @@ export default function MainAdminDashboard() {
                       setSelectedComplaintId(complaintId);
                       setShowComplaintDetailModal(true);
                     }}
-                    onManageDepartment={(deptId) => {
+                    onManageDepartment={(deptId, tab = "overview") => {
                       setSelectedDeptId(deptId);
+                      setDeptDetailInitialTab(tab);
                       setShowDeptDetailModal(true);
                     }}
                     onUserClick={(userId) => {
@@ -870,10 +843,17 @@ export default function MainAdminDashboard() {
                                     variant="ghost"
                                     className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
                                     onClick={() => {
-                                      const reason = window.prompt("Snooze reason (required):");
-                                      if (reason && reason.trim()) {
-                                        snoozeExceptionMutation.mutate({ key: ex.id, category: ex.category, reason: reason.trim(), snoozeHours: 4 });
-                                      }
+                                      setReasonInput("");
+                                      setReasonDialog({
+                                        kind: "snooze",
+                                        title: `Snooze Exception (${ex.complaintRef || ex.title})`,
+                                        description: "Temporarily snooze this exception alert for 4 hours with an audited reason.",
+                                        confirmLabel: "Snooze 4h",
+                                        variant: "default",
+                                        placeholder: "Snooze reason (required)",
+                                        key: ex.id,
+                                        category: ex.category
+                                      });
                                     }}
                                   >
                                     Snooze
@@ -945,180 +925,7 @@ export default function MainAdminDashboard() {
                       </div>
                     </div>
 
-                    {/* Background Jobs & Department Performance Scorecards */}
-                    <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-                      <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-sm font-bold text-foreground">Background Jobs &amp; Queue Health</h3>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
-                            disabled={drainOutboxMutation.isPending}
-                            onClick={() => drainOutboxMutation.mutate()}
-                          >
-                            Drain Outbox
-                          </Button>
-                        </div>
-                        <div className="text-xs text-muted-foreground space-y-1">
-                          {(healthJobsData?.jobs || []).map((j) => (
-                            <div key={j.jobName} className="flex items-center justify-between gap-2">
-                              <span className="truncate font-mono text-[11px]">{j.jobName}</span>
-                              <Badge variant={j.lastStatus === "SUCCESS" ? "success" : j.lastStatus === "FAILED" ? "critical" : "outline"} className="text-[10px]">
-                                {j.lastStatus}
-                              </Badge>
-                            </div>
-                          ))}
-                          <div className="pt-1 border-t border-border flex flex-wrap gap-2 text-[11px]">
-                            <span>Pending Outbox: <strong>{healthJobsData?.queues?.pendingOutbox ?? 0}</strong></span>
-                            <span>Failed Notifs: <strong>{healthJobsData?.queues?.failedNotifications ?? 0}</strong></span>
-                          </div>
-                          {(healthJobsData?.dataQualityWarnings || []).map((w, idx) => (
-                            <div key={idx} className="text-[11px] text-amber-600">{w}</div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="xl:col-span-2 rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3 overflow-x-auto">
-                        <div>
-                          <h3 className="text-sm font-bold text-foreground">Department Performance Scorecards (Derived Metrics)</h3>
-                          <p className="text-[11px] text-muted-foreground">Calculated directly from department SLAs and complaint lifecycle records (excludes Anti-Ragging).</p>
-                        </div>
-                        <table className="w-full text-xs text-left">
-                          <thead>
-                            <tr className="border-b border-border text-muted-foreground">
-                              <th className="py-1.5 pr-2">Department</th>
-                              <th className="py-1.5 pr-2">SLA %</th>
-                              <th className="py-1.5 pr-2">Med Ack</th>
-                              <th className="py-1.5 pr-2">Med Res</th>
-                              <th className="py-1.5 pr-2">Reopen %</th>
-                              <th className="py-1.5">Cap Util %</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-border">
-                            {(scorecardsData?.scorecards || []).map((sc) => (
-                              <tr key={sc.departmentId}>
-                                <td className="py-1.5 pr-2 font-medium text-foreground">{sc.departmentName}</td>
-                                <td className="py-1.5 pr-2">{sc.slaCompliancePct !== null ? `${sc.slaCompliancePct}%` : "—"}</td>
-                                <td className="py-1.5 pr-2">{sc.medianAckMinutes !== null ? `${sc.medianAckMinutes}m` : "—"}</td>
-                                <td className="py-1.5 pr-2">{sc.medianResolutionMinutes !== null ? `${sc.medianResolutionMinutes}m` : "—"}</td>
-                                <td className="py-1.5 pr-2">{sc.reopeningRatePct}%</td>
-                                <td className="py-1.5">{sc.capacityUtilizationPct !== null ? `${sc.capacityUtilizationPct}%` : "—"}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-
-                    {/* Live Department-Wise Date-Filtered Complaint Analytics */}
-                    <DepartmentComplaintAnalyticsChart
-                      onComplaintClick={(complaintId) => {
-                        setSelectedComplaintId(complaintId);
-                        setShowComplaintDetailModal(true);
-                      }}
-                      onManageDepartment={(deptId) => {
-                        setSelectedDeptId(deptId);
-                        setShowDeptDetailModal(true);
-                      }}
-                    />
-
-                    {/* Operations Quick Action & Navigation Strip */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-4">
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab("monitoring")}
-                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
-                      >
-                        <div className="flex items-center justify-between w-full mb-3">
-                          <span className="p-2 rounded-xl bg-amber-500/10 text-amber-600 group-hover:bg-amber-600 group-hover:text-white transition-colors">
-                            <ClipboardList className="size-4.5" />
-                          </span>
-                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-amber-600">Open →</span>
-                        </div>
-                        <span className="text-xs font-bold text-foreground">Complaints Feed</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">{totalComplaints} total records</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab("departments")}
-                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
-                      >
-                        <div className="flex items-center justify-between w-full mb-3">
-                          <span className="p-2 rounded-xl bg-sky-500/10 text-sky-600 group-hover:bg-sky-600 group-hover:text-white transition-colors">
-                            <Building2 className="size-4.5" />
-                          </span>
-                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-sky-600">Manage →</span>
-                        </div>
-                        <span className="text-xs font-bold text-foreground">Departments</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">{activeDepartmentsCount} active · {canonicalDepartments.length} total</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab("users")}
-                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
-                      >
-                        <div className="flex items-center justify-between w-full mb-3">
-                          <span className="p-2 rounded-xl bg-blue-500/10 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors">
-                            <Users className="size-4.5" />
-                          </span>
-                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-blue-600">Roster →</span>
-                        </div>
-                        <span className="text-xs font-bold text-foreground">User & Access</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">Admin & Staff roles</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab("residents")}
-                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
-                      >
-                        <div className="flex items-center justify-between w-full mb-3">
-                          <span className="p-2 rounded-xl bg-teal-500/10 text-teal-600 group-hover:bg-teal-600 group-hover:text-white transition-colors">
-                            <UserCheck className="size-4.5" />
-                          </span>
-                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-teal-600">Rooms →</span>
-                        </div>
-                        <span className="text-xs font-bold text-foreground">Residents & Rooms</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">
-                          {roomInventory.isLoaded ? `${roomInventory.totalRooms} rooms · ${roomInventory.totalBeds} beds` : "Room layout"}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab("staff")}
-                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
-                      >
-                        <div className="flex items-center justify-between w-full mb-3">
-                          <span className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
-                            <Wrench className="size-4.5" />
-                          </span>
-                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-emerald-600">Oversight →</span>
-                        </div>
-                        <span className="text-xs font-bold text-foreground">Staff Oversight</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">{activeStaffCount} active employees</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab("security")}
-                        className="flex flex-col items-start p-4 rounded-2xl border border-border bg-card hover:border-primary/50 hover:shadow-soft transition-all text-left cursor-pointer group"
-                      >
-                        <div className="flex items-center justify-between w-full mb-3">
-                          <span className="p-2 rounded-xl bg-indigo-500/10 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
-                            <Shield className="size-4.5" />
-                          </span>
-                          <span className="text-[11px] font-semibold text-muted-foreground group-hover:text-indigo-600">Desk →</span>
-                        </div>
-                        <span className="text-xs font-bold text-foreground">Security Watch</span>
-                        <span className="text-[11px] text-muted-foreground mt-0.5">{securityIncidents.length} perimeter alerts</span>
-                      </button>
-                    </div>
-
-                    {/* Operational Categories & Protected Modules Grid */}
+                    {/* All Dashboards Hub: Operational Departments & Protected Modules Grid */}
                     <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
                       {/* Operational Categories Grid */}
                       <div className="xl:col-span-2 space-y-4">
@@ -1169,6 +976,15 @@ export default function MainAdminDashboard() {
                                     </Badge>
                                   </div>
                                   <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{cat.description}</p>
+                                  {Array.isArray(cat.accessRoles) && cat.accessRoles.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-2">
+                                      {cat.accessRoles.map((r) => (
+                                        <span key={r} className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-medium text-muted-foreground">
+                                          {r}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                                 <div className="mt-4 pt-3 border-t border-border flex items-center justify-between text-xs w-full">
                                   <span className="text-muted-foreground font-medium">
@@ -1465,7 +1281,10 @@ export default function MainAdminDashboard() {
                                   {c.doorNumber || "General"}
                                 </td>
                                 <td className="p-3 text-muted-foreground">
-                                  {c.studentId?.name || "Student"}
+                                  <div className="font-medium text-foreground">{c.studentId?.name || "Student"}</div>
+                                  {c.studentId?.prn && (
+                                    <div className="text-[10px] font-mono text-muted-foreground">{c.studentId.prn}</div>
+                                  )}
                                 </td>
                                 <td className="p-3">
                                   {c.assignedTo ? (
@@ -1547,6 +1366,104 @@ export default function MainAdminDashboard() {
                         Next
                       </Button>
                     </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ═══════════════════════════════════════════════════════════════
+                ANALYTICS, SCORECARDS & SYSTEM HEALTH TAB
+               ═══════════════════════════════════════════════════════════════ */}
+            {activeTab === "analytics" && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className="size-5 text-primary" />
+                    <span className="text-sm font-semibold">Department Analytics, SLA Scorecards &amp; Background Health</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab("overview")}
+                    className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                  >
+                    ← Return to Control Center
+                  </button>
+                </div>
+
+                <DepartmentComplaintAnalyticsChart
+                  onComplaintClick={(complaintId) => {
+                    setSelectedComplaintId(complaintId);
+                    setShowComplaintDetailModal(true);
+                  }}
+                  onManageDepartment={(deptId) => {
+                    setSelectedDeptId(deptId);
+                    setDeptDetailInitialTab("settings");
+                    setShowDeptDetailModal(true);
+                  }}
+                />
+
+                <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                  <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-foreground">Background Jobs &amp; Queue Health</h3>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                        disabled={drainOutboxMutation.isPending}
+                        onClick={() => drainOutboxMutation.mutate()}
+                      >
+                        Drain Outbox
+                      </Button>
+                    </div>
+                    <div className="text-xs text-muted-foreground space-y-1">
+                      {(healthJobsData?.jobs || []).map((j) => (
+                        <div key={j.jobName} className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-[11px]">{j.jobName}</span>
+                          <Badge variant={j.lastStatus === "SUCCESS" ? "success" : j.lastStatus === "FAILED" ? "critical" : "outline"} className="text-[10px]">
+                            {j.lastStatus}
+                          </Badge>
+                        </div>
+                      ))}
+                      <div className="pt-1 border-t border-border flex flex-wrap gap-2 text-[11px]">
+                        <span>Pending Outbox: <strong>{healthJobsData?.queues?.pendingOutbox ?? 0}</strong></span>
+                        <span>Failed Notifs: <strong>{healthJobsData?.queues?.failedNotifications ?? 0}</strong></span>
+                      </div>
+                      {(healthJobsData?.dataQualityWarnings || []).map((w, idx) => (
+                        <div key={idx} className="text-[11px] text-amber-600">{w}</div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="xl:col-span-2 rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3 overflow-x-auto">
+                    <div>
+                      <h3 className="text-sm font-bold text-foreground">Department Performance Scorecards (Derived Metrics)</h3>
+                      <p className="text-[11px] text-muted-foreground">Calculated directly from department SLAs and complaint lifecycle records (excludes Anti-Ragging).</p>
+                    </div>
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-b border-border text-muted-foreground">
+                          <th className="py-1.5 pr-2">Department</th>
+                          <th className="py-1.5 pr-2">SLA %</th>
+                          <th className="py-1.5 pr-2">Med Ack</th>
+                          <th className="py-1.5 pr-2">Med Res</th>
+                          <th className="py-1.5 pr-2">Reopen %</th>
+                          <th className="py-1.5">Cap Util %</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {(scorecardsData?.scorecards || []).map((sc) => (
+                          <tr key={sc.departmentId}>
+                            <td className="py-1.5 pr-2 font-medium text-foreground">{sc.departmentName}</td>
+                            <td className="py-1.5 pr-2">{sc.slaCompliancePct !== null ? `${sc.slaCompliancePct}%` : "—"}</td>
+                            <td className="py-1.5 pr-2">{sc.medianAckMinutes !== null ? `${sc.medianAckMinutes}m` : "—"}</td>
+                            <td className="py-1.5 pr-2">{sc.medianResolutionMinutes !== null ? `${sc.medianResolutionMinutes}m` : "—"}</td>
+                            <td className="py-1.5 pr-2">{sc.reopeningRatePct}%</td>
+                            <td className="py-1.5">{sc.capacityUtilizationPct !== null ? `${sc.capacityUtilizationPct}%` : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               </div>
@@ -1638,6 +1555,7 @@ export default function MainAdminDashboard() {
                           size="sm"
                           onClick={() => {
                             setSelectedDeptId(dept._id);
+                            setDeptDetailInitialTab("overview");
                             setShowDeptDetailModal(true);
                           }}
                           className="h-8 text-xs cursor-pointer rounded-xl flex-1"
@@ -1649,20 +1567,14 @@ export default function MainAdminDashboard() {
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            setEditDeptForm({
-                              id: dept._id,
-                              name: dept.name,
-                              description: dept.description || "",
-                              supervisor: dept.supervisor?._id || dept.supervisor || "",
-                              complaintCategories: (dept.complaintCategories || []).join(", "),
-                              isActive: dept.isActive !== false
-                            });
-                            setShowEditDept(true);
+                            setSelectedDeptId(dept._id);
+                            setDeptDetailInitialTab("settings");
+                            setShowDeptDetailModal(true);
                           }}
                           className="h-8 text-xs rounded-xl cursor-pointer"
                         >
                           <Edit className="size-3.5 mr-1" />
-                          Config
+                          Configure
                         </Button>
                         <Button
                           size="sm"
@@ -1739,42 +1651,6 @@ export default function MainAdminDashboard() {
                     </table>
                   </div>
                 </div>
-
-                {/* Independent Dashboard Instances */}
-                <div className="pt-6 border-t border-border space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-sm font-bold text-foreground">Dashboard Templates & Operational Instances</h4>
-                      <p className="text-xs text-muted-foreground">Configured workspace instances for specialized staff roles without hardcoded employee limits.</p>
-                    </div>
-                    <Button size="sm" variant="outline" onClick={() => setShowCreateInstance(true)} className="rounded-xl h-8 text-xs cursor-pointer gap-1.5">
-                      <Plus className="size-3.5" />
-                      Create Instance
-                    </Button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {instanceData.filter(inst => {
-                      const name = (inst.name || "").toUpperCase();
-                      return !name.includes("QA") && !name.includes("SPECIALIZED") && !name.includes("HVAC CELL");
-                    }).map((inst) => (
-                      <div key={inst._id} className="p-4 rounded-2xl border border-border bg-card space-y-2 shadow-soft">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-sm text-foreground">{inst.name}</span>
-                          <Badge variant="outline" className="text-[10px]">{inst.templateId}</Badge>
-                        </div>
-                        <div className="text-xs text-muted-foreground">Department: <strong className="text-foreground">{inst.departmentId?.name || "General"}</strong></div>
-                        <div className="flex flex-wrap gap-1 pt-1">
-                          {(inst.activeModules || []).map((m) => (
-                            <span key={m} className="px-2 py-0.5 rounded-md bg-muted text-[10px] font-medium text-muted-foreground">
-                              {m}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
               </div>
             )}
 
@@ -1791,17 +1667,10 @@ export default function MainAdminDashboard() {
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => navigate("/security-dashboard")}
-                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                    >
-                      Open Full Security Desk →
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => handleSelectTab("overview")}
                       className="text-xs text-primary hover:underline font-medium cursor-pointer"
                     >
-                      ← Return to Overview
+                      ← Return to Control Center
                     </button>
                   </div>
                 </div>
@@ -2189,17 +2058,17 @@ export default function MainAdminDashboard() {
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => navigate("/security-dashboard")}
-                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                      onClick={() => navigate("/anti-ragging-dashboard")}
+                      className="text-xs text-red-700 dark:text-red-300 hover:underline font-medium cursor-pointer"
                     >
-                      Open Full Security Desk →
+                      Open Confidential Portal →
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSelectTab("overview")}
                       className="text-xs text-primary hover:underline font-medium cursor-pointer"
                     >
-                      ← Return to Overview
+                      ← Return to Control Center
                     </button>
                   </div>
                 </div>
@@ -2260,28 +2129,52 @@ export default function MainAdminDashboard() {
                ═══════════════════════════════════════════════════════════════ */}
             {activeTab === "audit" && (
               <div className="space-y-6">
-                <div className="flex items-center justify-between pb-3 border-b border-border">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
                   <div className="flex items-center gap-2">
                     <FileText className="size-5 text-primary" />
-                    <span className="text-sm font-semibold">Administrative & Security Audit Trail</span>
+                    <span className="text-sm font-semibold">System Governance, Broadcasts &amp; Audit Trail</span>
                   </div>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => navigate("/security-dashboard")}
-                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
-                    >
-                      Open Full Security Desk →
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-xl border border-border bg-muted/40 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setAuditSubTab("trail")}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                          auditSubTab === "trail" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Audit Trail
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAuditSubTab("announcements")}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                          auditSubTab === "announcements" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Announcements
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAuditSubTab("governance")}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                          auditSubTab === "governance" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Rules, Retention &amp; Approvals ({approvalsList.filter((a) => a.status === "PENDING").length})
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => handleSelectTab("overview")}
-                      className="text-xs text-primary hover:underline font-medium cursor-pointer"
+                      className="text-xs text-primary hover:underline font-medium cursor-pointer ml-2"
                     >
-                      ← Return to Overview
+                      ← Return to Control Center
                     </button>
                   </div>
                 </div>
+
+                {auditSubTab === "announcements" && (
                 <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-4">
                   <div className="flex items-center justify-between">
                     <div>
@@ -2359,7 +2252,10 @@ export default function MainAdminDashboard() {
                     </div>
                   )}
                 </div>
+                )}
 
+                {auditSubTab === "governance" && (
+                <div className="space-y-4">
                 {/* Institutional Settings, Failed Notifications & Data Retention */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div className="rounded-2xl border border-border bg-card p-5 shadow-soft space-y-3">
@@ -2538,8 +2434,17 @@ export default function MainAdminDashboard() {
                                 variant="outline"
                                 className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
                                 onClick={() => {
-                                  const reason = window.prompt("Approval reason:");
-                                  if (reason && reason.trim()) decideApprovalMutation.mutate({ id: ap._id, decision: "APPROVED", reason: reason.trim() });
+                                  setReasonInput("");
+                                  setReasonDialog({
+                                    kind: "approval",
+                                    title: `Approve Request: ${ap.actionType}`,
+                                    description: `Target: ${ap.targetIdentifier || ap.targetModel} (Requested by ${ap.requestedBy?.name || "Admin"})`,
+                                    confirmLabel: "Confirm Approval",
+                                    variant: "default",
+                                    placeholder: "Approval reason (required)",
+                                    approvalId: ap._id,
+                                    decision: "APPROVED"
+                                  });
                                 }}
                               >
                                 Approve
@@ -2549,8 +2454,17 @@ export default function MainAdminDashboard() {
                                 variant="ghost"
                                 className="h-7 px-2 text-[11px] text-red-600 rounded-lg cursor-pointer"
                                 onClick={() => {
-                                  const reason = window.prompt("Rejection reason:");
-                                  if (reason && reason.trim()) decideApprovalMutation.mutate({ id: ap._id, decision: "REJECTED", reason: reason.trim() });
+                                  setReasonInput("");
+                                  setReasonDialog({
+                                    kind: "approval",
+                                    title: `Reject Request: ${ap.actionType}`,
+                                    description: `Target: ${ap.targetIdentifier || ap.targetModel} (Requested by ${ap.requestedBy?.name || "Admin"})`,
+                                    confirmLabel: "Confirm Rejection",
+                                    variant: "destructive",
+                                    placeholder: "Rejection reason (required)",
+                                    approvalId: ap._id,
+                                    decision: "REJECTED"
+                                  });
                                 }}
                               >
                                 Reject
@@ -2562,7 +2476,10 @@ export default function MainAdminDashboard() {
                     </div>
                   )}
                 </div>
+                </div>
+                )}
 
+                {auditSubTab === "trail" && (
                 <AuditLogsView
                   onTargetClick={(model, id) => {
                     if (model === "Complaint") {
@@ -2570,6 +2487,7 @@ export default function MainAdminDashboard() {
                       setShowComplaintDetailModal(true);
                     } else if (model === "Department") {
                       setSelectedDeptId(id);
+                      setDeptDetailInitialTab("overview");
                       setShowDeptDetailModal(true);
                     } else if (model === "AntiRaggingCase") {
                       setSelectedCaseId(id);
@@ -2577,6 +2495,7 @@ export default function MainAdminDashboard() {
                     }
                   }}
                 />
+                )}
               </div>
             )}
           </main>
@@ -2654,7 +2573,13 @@ export default function MainAdminDashboard() {
                   toast.error("Department code must be at least 3 characters (e.g. ELEVATORS).");
                   return;
                 }
-                createDeptMutation.mutate(deptForm);
+                const categoriesArray = typeof deptForm.complaintCategories === "string"
+                  ? deptForm.complaintCategories.split(",").map(s => s.trim()).filter(Boolean)
+                  : deptForm.complaintCategories;
+                createDeptMutation.mutate({
+                  ...deptForm,
+                  complaintCategories: categoriesArray.length ? categoriesArray : [deptForm.name.trim()]
+                });
               }}
               className="space-y-4 py-2"
             >
@@ -2862,6 +2787,66 @@ export default function MainAdminDashboard() {
                     <span>Export Department Logs</span>
                   </label>
                 </div>
+
+                {/* Enabled Dashboard Sections & Role Access */}
+                <div className="space-y-2 pt-2">
+                  <span className="text-[11px] font-semibold text-foreground block">Dashboard Sections</span>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { key: "assigned_work", label: "Work Queue" },
+                      { key: "heatmap", label: "Heat Map" },
+                      { key: "work_history", label: "Work History" },
+                      { key: "staff_roster", label: "Team Roster" },
+                      { key: "analytics", label: "Analytics" }
+                    ].map((mod) => {
+                      const active = (deptForm.modules || []).includes(mod.key);
+                      return (
+                        <label key={mod.key} className={`px-2.5 py-1 rounded-lg border text-[11px] flex items-center gap-1.5 cursor-pointer ${
+                          active ? "border-primary bg-primary/10 text-primary font-semibold" : "border-border text-muted-foreground"
+                        }`}>
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={(e) => {
+                              const curr = deptForm.modules || [];
+                              const next = e.target.checked ? Array.from(new Set([...curr, mod.key])) : curr.filter(k => k !== mod.key);
+                              setDeptForm({ ...deptForm, modules: next });
+                            }}
+                          />
+                          <span>{mod.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <span className="text-[11px] font-semibold text-foreground block">Roles Allowed to Access</span>
+                  <div className="flex flex-wrap gap-2">
+                    {(roleMatrixData?.roles || ["STAFF", "WARDEN", "HEADWARDEN", "INCHARGE", "WIFI_INCHARGE", "SECURITY"])
+                      .filter((r) => !["STUDENT", "MAIN_ADMIN", "ANTI_RAGGING"].includes(r))
+                      .map((r) => {
+                        const customRec = (roleMatrixData?.customRoleRecords || []).find(c => c.role === r);
+                        const active = (deptForm.accessRoles || []).includes(r);
+                        return (
+                          <label key={r} className={`px-2.5 py-1 rounded-lg border text-[11px] flex items-center gap-1.5 cursor-pointer ${
+                            active ? "border-primary bg-primary/10 text-primary font-semibold" : "border-border text-muted-foreground"
+                          }`}>
+                            <input
+                              type="checkbox"
+                              checked={active}
+                              onChange={(e) => {
+                                const curr = deptForm.accessRoles || [];
+                                const next = e.target.checked ? Array.from(new Set([...curr, r])) : curr.filter(x => x !== r);
+                                setDeptForm({ ...deptForm, accessRoles: next });
+                              }}
+                            />
+                            <span>{customRec ? `${customRec.displayName || r} (Custom)` : r}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
               </div>
 
               <DialogFooter className="pt-2 border-t border-border/80">
@@ -2891,77 +2876,6 @@ export default function MainAdminDashboard() {
           department={statusConfirmTarget?.department}
           targetActive={statusConfirmTarget?.targetActive}
         />
-
-        {/* EDIT DEPARTMENT MODAL */}
-        <Dialog open={showEditDept} onOpenChange={setShowEditDept}>
-          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Configure Department</DialogTitle>
-              <DialogDescription>Update department details, supervisor, handled categories, and status.</DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3 py-2">
-              <div>
-                <label className="text-xs font-semibold">Department Name</label>
-                <Input
-                  value={editDeptForm.name}
-                  onChange={(e) => setEditDeptForm({ ...editDeptForm, name: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Description</label>
-                <Input
-                  value={editDeptForm.description}
-                  onChange={(e) => setEditDeptForm({ ...editDeptForm, description: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Department Supervisor</label>
-                <select
-                  value={editDeptForm.supervisor}
-                  onChange={(e) => setEditDeptForm({ ...editDeptForm, supervisor: e.target.value })}
-                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
-                >
-                  <option value="">None Assigned</option>
-                  {staffList.filter(s => s.isActive).map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.department})</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Handled Complaint Categories (comma separated)</label>
-                <Input
-                  placeholder="e.g. Water leakage, Tap broken, Clogged drain"
-                  value={editDeptForm.complaintCategories}
-                  onChange={(e) => setEditDeptForm({ ...editDeptForm, complaintCategories: e.target.value })}
-                />
-                <span className="text-[10px] text-muted-foreground">Separate multiple categories with commas.</span>
-              </div>
-              <p className="text-[11px] text-muted-foreground pt-1">
-                To activate or deactivate this department, use the Activate/Deactivate button on the department card so dependency checks run first.
-              </p>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setShowEditDept(false)}>Cancel</Button>
-              <Button
-                onClick={() => {
-                  const categoriesArray = editDeptForm.complaintCategories
-                    ? editDeptForm.complaintCategories.split(",").map(s => s.trim()).filter(Boolean)
-                    : [];
-                  updateDeptMutation.mutate({
-                    id: editDeptForm.id,
-                    name: editDeptForm.name,
-                    description: editDeptForm.description,
-                    supervisor: editDeptForm.supervisor || null,
-                    complaintCategories: categoriesArray
-                  });
-                }}
-                disabled={updateDeptMutation.isPending}
-              >
-                Save Department
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
 
         {/* EDIT STAFF MODAL */}
         <Dialog open={showEditStaff} onOpenChange={setShowEditStaff}>
@@ -3197,58 +3111,80 @@ export default function MainAdminDashboard() {
           </DialogContent>
         </Dialog>
 
-        {/* CREATE INSTANCE MODAL */}
-        <Dialog open={showCreateInstance} onOpenChange={setShowCreateInstance}>
-          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+        {/* SHARED REASON & HANDOVER CONFIRMATION MODAL */}
+        <Dialog open={Boolean(reasonDialog)} onOpenChange={(v) => { if (!v) { setReasonDialog(null); setReasonInput(""); } }}>
+          <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Deploy Dashboard Instance</DialogTitle>
-              <DialogDescription>Create a dedicated dashboard instance for specialized roles.</DialogDescription>
+              <DialogTitle className="text-sm font-bold">{reasonDialog?.title}</DialogTitle>
+              <DialogDescription className="text-xs">{reasonDialog?.description}</DialogDescription>
             </DialogHeader>
-            <div className="space-y-3 py-2">
+            <div className="space-y-3 py-2 text-xs">
               <div>
-                <label className="text-xs font-semibold">Instance Name</label>
+                <label className="font-semibold block mb-1">Reason (required, audited)</label>
                 <Input
-                  placeholder="e.g. Lift Engineering Portal"
-                  value={instanceForm.name}
-                  onChange={(e) => setInstanceForm({ ...instanceForm, name: e.target.value })}
+                  value={reasonInput}
+                  onChange={(e) => setReasonInput(e.target.value)}
+                  placeholder={reasonDialog?.placeholder || "Enter reason"}
+                  className="h-9 text-xs"
+                  autoFocus
                 />
               </div>
-              <div>
-                <label className="text-xs font-semibold">Associated Department</label>
-                <select
-                  value={instanceForm.departmentId}
-                  onChange={(e) => setInstanceForm({ ...instanceForm, departmentId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
-                >
-                  <option value="">Select Department</option>
-                  {departments.map((d) => (
-                    <option key={d._id} value={d._id}>{d.name} ({d.code})</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Role Template</label>
-                <select
-                  value={instanceForm.templateId}
-                  onChange={(e) => setInstanceForm({ ...instanceForm, templateId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
-                >
-                  <option value="GENERAL_STAFF">General Staff</option>
-                  <option value="PLUMBER">Plumber</option>
-                  <option value="ELECTRICIAN">Electrician</option>
-                  <option value="WORKSHOP">Workshop</option>
-                  <option value="CLEANING">Cleaning</option>
-                  <option value="SECURITY">Security</option>
-                </select>
-              </div>
+              {reasonDialog?.kind === "deactivateStaff" && reasonDialog.openCount > 0 && (
+                <div className="space-y-2 p-3 rounded-xl bg-muted/40 border border-border">
+                  <label className="font-semibold block">Handover {reasonDialog.openCount} Open Complaint(s):</label>
+                  <select
+                    value={reasonHandoverMode}
+                    onChange={(e) => setReasonHandoverMode(e.target.value)}
+                    className="w-full h-8 px-2 rounded-lg border border-border bg-background text-xs"
+                  >
+                    <option value="QUEUE">Return to Department Queue (Unassigned)</option>
+                    {reasonDialog.replacements?.length > 0 && (
+                      <option value="REASSIGN">Reassign Immediately to Colleague</option>
+                    )}
+                  </select>
+                  {reasonHandoverMode === "REASSIGN" && reasonDialog.replacements?.length > 0 && (
+                    <select
+                      value={reasonReassignStaffId}
+                      onChange={(e) => setReasonReassignStaffId(e.target.value)}
+                      className="w-full h-8 px-2 rounded-lg border border-border bg-background text-xs"
+                    >
+                      {reasonDialog.replacements.map((rep) => (
+                        <option key={rep._id} value={rep._id}>{rep.name}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setShowCreateInstance(false)}>Cancel</Button>
+              <Button variant="outline" size="sm" onClick={() => { setReasonDialog(null); setReasonInput(""); }}>
+                Cancel
+              </Button>
               <Button
-                onClick={() => createInstanceMutation.mutate(instanceForm)}
-                disabled={createInstanceMutation.isPending || !instanceForm.name || !instanceForm.departmentId}
+                size="sm"
+                variant={reasonDialog?.variant === "destructive" ? "destructive" : "default"}
+                disabled={!reasonInput.trim()}
+                onClick={() => {
+                  const trimmed = reasonInput.trim();
+                  if (!trimmed || !reasonDialog) return;
+                  if (reasonDialog.kind === "snooze") {
+                    snoozeExceptionMutation.mutate({ key: reasonDialog.key, category: reasonDialog.category, reason: trimmed, snoozeHours: 4 });
+                  } else if (reasonDialog.kind === "approval") {
+                    decideApprovalMutation.mutate({ id: reasonDialog.approvalId, decision: reasonDialog.decision, reason: trimmed });
+                  } else if (reasonDialog.kind === "deactivateStaff") {
+                    toggleStaffStatusMutation.mutate({
+                      id: reasonDialog.staffMember._id,
+                      activate: false,
+                      reason: trimmed,
+                      handoverMode: reasonHandoverMode,
+                      reassignToStaffId: reasonHandoverMode === "REASSIGN" ? reasonReassignStaffId : null
+                    });
+                  }
+                  setReasonDialog(null);
+                  setReasonInput("");
+                }}
               >
-                Deploy Instance
+                {reasonDialog?.confirmLabel || "Confirm"}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -3258,9 +3194,13 @@ export default function MainAdminDashboard() {
         {selectedDeptId && (
           <DepartmentDetailModal
             open={showDeptDetailModal}
+            initialTab={deptDetailInitialTab}
             onOpenChange={(v) => {
               setShowDeptDetailModal(v);
-              if (!v) setSelectedDeptId(null);
+              if (!v) {
+                setSelectedDeptId(null);
+                setDeptDetailInitialTab("overview");
+              }
             }}
             departmentId={selectedDeptId}
           />
@@ -3296,6 +3236,12 @@ export default function MainAdminDashboard() {
               if (!v) setSelectedManageUserId(null);
             }}
             userId={selectedManageUserId}
+            departments={departments}
+            onUserUpdated={() => {
+              queryClient.invalidateQueries({ queryKey: ["admin-all-users"] });
+              queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+              queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
+            }}
           />
         )}
 
@@ -3303,6 +3249,11 @@ export default function MainAdminDashboard() {
           open={showCreateUserModal}
           onOpenChange={setShowCreateUserModal}
           departments={departments}
+          onUserCreated={() => {
+            queryClient.invalidateQueries({ queryKey: ["admin-all-users"] });
+            queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+            queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
+          }}
         />
       </div>
     </InvestigationProvider>

@@ -7,6 +7,7 @@ const { broadcastNotification } = require("../services/notificationService");
 const { emitComplaintAssigned, emitComplaintStatusUpdated } = require("../socket");
 const { hasAntiRaggingAccess, canAccessComplaint, AR_DENIED_RESPONSE } = require("../utils/antiRaggingAccess");
 const { getConfidentialDepartmentIds } = require("../utils/departmentPolicy");
+const { escapeRegex } = require("../utils/sanitize");
 
 const UNAVAILABLE_STATUSES = ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"];
 
@@ -43,7 +44,7 @@ async function checkAvailabilityOverride(employee, complaint, body = {}) {
  */
 exports.getMyDepartmentInfo = async (req, res) => {
     try {
-        const staff = await User.findById(req.user.id).populate("departmentId", "name code description template complaintCategories supervisor").lean();
+        const staff = await User.findById(req.user.id).populate("departmentId", "name code description template complaintCategories supervisor modules permissions accessRoles").lean();
         if (!staff) return res.status(404).json({ message: "Staff user not found" });
 
         let department = staff.departmentId;
@@ -83,6 +84,9 @@ exports.getMyDepartmentInfo = async (req, res) => {
                 code: department.code,
                 description: department.description,
                 template: department.template,
+                modules: Array.isArray(department.modules) && department.modules.length ? department.modules : ["assigned_work", "work_history"],
+                permissions: department.permissions || {},
+                accessRoles: department.accessRoles || ["STAFF"],
                 complaintCategories: department.complaintCategories || []
             },
             isSupervisor: Boolean(staff.isSupervisor) || (supervisorUser && String(supervisorUser._id) === String(staff._id)),
@@ -154,19 +158,39 @@ exports.getDepartmentComplaints = async (req, res) => {
         }
 
         if (search) {
-            filter.$or = [
-                { title: { $regex: String(search), $options: "i" } },
-                { description: { $regex: String(search), $options: "i" } },
-                { doorNumber: { $regex: String(search), $options: "i" } }
-            ];
+            const safeSearch = escapeRegex(String(search).trim());
+            if (safeSearch) {
+                filter.$or = [
+                    { title: { $regex: safeSearch, $options: "i" } },
+                    { description: { $regex: safeSearch, $options: "i" } },
+                    { doorNumber: { $regex: safeSearch, $options: "i" } }
+                ];
+            }
         }
 
-        const complaints = await Complaint.find(filter)
-            .populate("studentId", "name email doorNumber mobileNumber")
+        const total = await Complaint.countDocuments(filter);
+        res.set("X-Total-Count", String(total));
+
+        let query = Complaint.find(filter)
+            .populate("studentId", "name email prn doorNumber mobileNumber")
             .populate("assignedTo", "name email staffRole designation")
             .populate("departmentId", "name code")
-            .sort({ priority: -1, createdAt: -1 })
-            .lean();
+            .sort({ priority: -1, createdAt: -1 });
+
+        let pagination = null;
+        if (req.query.page) {
+            const pageNum = Math.max(parseInt(req.query.page, 10) || 1, 1);
+            const limitNum = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+            const skip = (pageNum - 1) * limitNum;
+            const totalPages = Math.max(1, Math.ceil(total / limitNum));
+            query = query.skip(skip).limit(limitNum);
+            pagination = { total, page: pageNum, limit: limitNum, totalPages, hasMore: pageNum < totalPages };
+        } else {
+            const safeLimit = req.query.limit ? Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 500) : 500;
+            query = query.limit(safeLimit);
+        }
+
+        const complaints = await query.lean();
 
         const sanitized = complaints.map(c => ({
             id: c._id,
@@ -180,6 +204,7 @@ exports.getDepartmentComplaints = async (req, res) => {
             lifecycleState: c.lifecycleState || "ROUTED",
             doorNumber: c.doorNumber || (c.studentId ? c.studentId.doorNumber : "General"),
             studentName: c.studentId ? c.studentId.name : "Resident",
+            studentPrn: c.studentId?.prn || "",
             studentPhone: c.studentId ? c.studentId.mobileNumber : "",
             assignedTo: c.assignedTo ? {
                 id: c.assignedTo._id,
@@ -200,7 +225,13 @@ exports.getDepartmentComplaints = async (req, res) => {
             createdAt: c.createdAt
         }));
 
-        res.json({ success: true, count: sanitized.length, complaints: sanitized });
+        res.json({
+            success: true,
+            count: sanitized.length,
+            total,
+            ...(pagination ? { pagination } : {}),
+            complaints: sanitized
+        });
     } catch (err) {
         res.status(500).json({ message: "Failed to fetch department complaints", error: err.message });
     }

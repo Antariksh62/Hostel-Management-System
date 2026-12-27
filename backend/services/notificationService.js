@@ -562,7 +562,7 @@ async function dispatchCriticalSafetyAlert({
     return {
         notifiedRoles: emergencyRoles,
         count: emergencyRoles.length,
-        externalDeliveryStatus: externalAuthorized ? "QUEUED_EXTERNAL_PROVIDER" : "SKIPPED_NOT_CONFIGURED"
+        externalDeliveryStatus: externalAuthorized ? "IN_APP_ONLY_EXTERNAL_NOT_IMPLEMENTED" : "SKIPPED_NOT_CONFIGURED"
     };
 }
 

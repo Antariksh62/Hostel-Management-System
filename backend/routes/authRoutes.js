@@ -4,13 +4,13 @@ const router   = express.Router();
 const { register, login }                          = require("../controllers/authController");
 const { sendOTP, verifyOTP, completeProfile }      = require("../controllers/otpController");
 const { authMiddleware, mainAdminOnlyMiddleware }     = require("../middleware/auth");
-const { otpSendLimiter, otpVerifyLimiter, loginLimiter, registerLimiter } = require("../middleware/rateLimiter");
+const { otpSendLimiter, otpVerifyLimiter, loginLimiter, registerLimiter, refreshLimiter } = require("../middleware/rateLimiter");
 const { validate, schemas }                         = require("../middleware/validate");
 
 // ─── Staff / Warden — email + password ────────────────────────────────────────
 router.post("/register", registerLimiter, validate(schemas.register), register);
 router.post("/login",    loginLimiter, validate(schemas.login), login);
-router.post("/refresh",  require("../controllers/authController").refresh);
+router.post("/refresh",  refreshLimiter, require("../controllers/authController").refresh);
 router.post("/logout",   require("../controllers/authController").logout);
 router.post("/logout-all", authMiddleware, require("../controllers/authController").logoutAllSessions);
 router.get("/me",        authMiddleware, require("../controllers/authController").getMe);
@@ -40,6 +40,7 @@ router.post("/student/complete-profile",
 
 router.patch("/student/update-info",
     authMiddleware,
+    validate(schemas.updateStudentInfo),
     require("../controllers/otpController").updateInfo
 );
 

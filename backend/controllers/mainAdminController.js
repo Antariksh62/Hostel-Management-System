@@ -2,7 +2,8 @@ const bcrypt = require("bcryptjs");
 const Department = require("../models/Department");
 const { DashboardTemplate, DashboardInstance } = require("../models/DashboardInstance");
 const ComplaintCategory = require("../models/ComplaintCategory");
-const { User, Student, Warden, HeadWarden, Incharge, WifiIncharge, Staff, MainAdmin } = require("../models/User");
+const RolePermission = require("../models/RolePermission");
+const { User, Student, Warden, HeadWarden, Incharge, WifiIncharge, Staff, MainAdmin, getOrRegisterRoleModel } = require("../models/User");
 const StudentRoster = require("../models/StudentRoster");
 const Complaint = require("../models/Complaint");
 const ComplaintEvent = require("../models/ComplaintEvent");
@@ -19,6 +20,7 @@ const AntiRaggingCase = require("../models/AntiRaggingCase");
 const { disconnectUserSockets } = require("../socket");
 const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
 const { getDepartmentFlags, getConfidentialDepartmentIds, validateDepartmentPolicy, diffConfig } = require("../utils/departmentPolicy");
+const { escapeRegex } = require("../utils/sanitize");
 
 // Helper to reliably identify test-generated or synthetic departments
 const isSyntheticDeptRecord = (d) => {
@@ -27,24 +29,44 @@ const isSyntheticDeptRecord = (d) => {
     if (d.isSystem === true) return false;
     const code = (d.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "_");
     const name = (d.name || "").toUpperCase();
-    return code.startsWith("QA_") ||
-        code.startsWith("DEPT_") ||
-        code.startsWith("TEST_") ||
-        code.startsWith("HVAC_") ||
-        code.startsWith("ELEVATOR_") ||
-        code.startsWith("WOOD_") ||
-        code.startsWith("LIFT_") ||
-        name.startsWith("AUTOMATED QA") ||
-        name.includes("QA DEPT") ||
-        name.startsWith("SPECIALIZED") ||
-        name.startsWith("ELEVATOR &") ||
-        name.startsWith("HVAC") ||
-        name.startsWith("SPECIAL LIFT") ||
-        name.startsWith("CARPENTRY & WOODWORK") ||
-        name.includes("HVAC CELL") ||
-        name.includes("TEST") ||
+    return /^QA_\d+$/.test(code) ||
+        /^QA_LIFT_\d+$/.test(code) ||
+        /^DEPT_\d+$/.test(code) ||
+        /^TEST_\d+$/.test(code) ||
+        /^AUTOMATED QA DEPT \d+/.test(name) ||
         code === "UNCONFIGURED_DEPT";
 };
+
+const DEFAULT_DEPT_PERMISSIONS = Object.freeze({
+    viewDept: true,
+    viewComplaints: true,
+    createComplaints: true,
+    assignStaff: true,
+    manageStaff: true,
+    slaConfig: true,
+    viewReports: true,
+    exportLogs: false
+});
+
+function normalizeDeptPermissions(raw, base = DEFAULT_DEPT_PERMISSIONS) {
+    const out = { ...DEFAULT_DEPT_PERMISSIONS, ...(base || {}) };
+    if (raw && typeof raw === "object") {
+        for (const key of Object.keys(DEFAULT_DEPT_PERMISSIONS)) {
+            if (typeof raw[key] === "boolean") out[key] = raw[key];
+        }
+    }
+    return out;
+}
+
+function normalizeAccessRoles(raw, fallback = ["STAFF"]) {
+    if (!Array.isArray(raw)) return [...fallback];
+    return Array.from(new Set(raw.map((r) => String(r || "").toUpperCase().trim()).filter(Boolean)));
+}
+
+const SYSTEM_USER_ROLES = new Set([
+    "STUDENT", "SECURITY", "ANTI_RAGGING", "WARDEN",
+    "HEADWARDEN", "INCHARGE", "MAIN_ADMIN", "WIFI_INCHARGE", "STAFF"
+]);
 
 // ─── DEPARTMENTS ─────────────────────────────────────────────────────────────
 
@@ -385,7 +407,7 @@ exports.getDepartmentHistory = async (req, res) => {
 
 exports.createDepartment = async (req, res) => {
     try {
-        const { name, code, description, template, modules, complaintCategories, supervisor, notificationRecipients, notificationConfig, workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla, isActive, isDraft, lifecycleStatus } = req.body;
+        const { name, code, description, template, modules, permissions, accessRoles, complaintCategories, supervisor, notificationRecipients, notificationConfig, workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla, isActive, isDraft, lifecycleStatus } = req.body;
         if (!name || !code) {
             return res.status(400).json({ message: "Department name and uppercase code are required." });
         }
@@ -404,6 +426,11 @@ exports.createDepartment = async (req, res) => {
         const draftMode = Boolean(isDraft) || String(lifecycleStatus || "").toUpperCase() === "DRAFT";
         const effectiveActive = draftMode ? false : (isActive !== undefined ? Boolean(isActive) : true);
         const effectiveLifecycle = draftMode ? "DRAFT" : (effectiveActive ? "ACTIVE" : "DRAFT");
+        const resolvedPermissions = normalizeDeptPermissions(permissions);
+        const resolvedAccessRoles = accessRoles !== undefined ? normalizeAccessRoles(accessRoles, ["STAFF"]) : ["STAFF"];
+        const resolvedModules = Array.isArray(modules) && modules.length > 0
+            ? Array.from(new Set(modules.map((m) => String(m).trim()).filter(Boolean)))
+            : ["assigned_work", "work_history"];
 
         const department = await Department.create({
             flags: { ...getDepartmentFlags({ code: cleanCode }), ...(flags || {}) },
@@ -411,7 +438,9 @@ exports.createDepartment = async (req, res) => {
             code: cleanCode,
             description: description || "",
             template: template || "GENERAL_STAFF",
-            modules: modules || ["assigned_work", "work_history"],
+            modules: resolvedModules,
+            permissions: resolvedPermissions,
+            accessRoles: resolvedAccessRoles,
             complaintCategories: Array.isArray(complaintCategories) ? complaintCategories : [name.trim()],
             supervisor: supervisor || null,
             notificationRecipients: Array.isArray(notificationRecipients) ? notificationRecipients : [],
@@ -489,7 +518,7 @@ exports.createDepartment = async (req, res) => {
 exports.updateDepartment = async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, description, supervisor, notificationRecipients, notificationConfig, modules, complaintCategories, workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla, isActive, confirmStatusChange, reason } = req.body;
+        const { name, description, supervisor, notificationRecipients, notificationConfig, modules, permissions, accessRoles, complaintCategories, workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla, isActive, confirmStatusChange, reason } = req.body;
 
         const dept = await Department.findById(id);
         if (!dept) return res.status(404).json({ message: "Department not found" });
@@ -513,6 +542,9 @@ exports.updateDepartment = async (req, res) => {
             description: dept.description,
             isActive: dept.isActive,
             supervisor: dept.supervisor ? String(dept.supervisor) : null,
+            modules: [...(dept.modules || [])],
+            permissions: normalizeDeptPermissions(dept.permissions?.toObject?.() || dept.permissions),
+            accessRoles: [...(dept.accessRoles || ["STAFF"])],
             flags: getDepartmentFlags(dept),
             workloadPolicy: dept.workloadPolicy?.toObject?.() || dept.workloadPolicy,
             escalationPolicy: dept.escalationPolicy?.toObject?.() || dept.escalationPolicy,
@@ -580,7 +612,19 @@ exports.updateDepartment = async (req, res) => {
                 ? { ...dept.notificationConfig?.toObject?.() || {}, ...notificationConfig }
                 : notificationConfig;
         }
-        if (modules !== undefined) dept.modules = modules;
+        if (modules !== undefined && Array.isArray(modules)) {
+            dept.modules = Array.from(new Set(modules.map((m) => String(m).trim()).filter(Boolean)));
+            await DashboardInstance.updateMany(
+                { departmentId: dept._id },
+                { $set: { activeModules: dept.modules } }
+            ).catch(() => {});
+        }
+        if (permissions !== undefined && typeof permissions === "object") {
+            dept.permissions = normalizeDeptPermissions(permissions, dept.permissions?.toObject?.() || dept.permissions);
+        }
+        if (accessRoles !== undefined && Array.isArray(accessRoles)) {
+            dept.accessRoles = normalizeAccessRoles(accessRoles, []);
+        }
 
         if (complaintCategories !== undefined) {
             dept.complaintCategories = complaintCategories;
@@ -1590,13 +1634,7 @@ exports.getGlobalMonitoringFeed = async (req, res) => {
         // Anti-Ragging Strict Confidentiality Barrier:
         // Confidential Anti-Ragging complaints must NEVER leak into the global operational feed
         // unless the requester has explicit Anti-Ragging clearance.
-        const isRevokedAR = Array.isArray(req.user.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
-        const hasARClearance = !isRevokedAR && (
-            req.user.role === "ANTI_RAGGING" ||
-            (req.user.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-            (req.user.grantedPermissions || []).includes("ANTIRAGGING:VIEW")
-        );
-        if (!hasARClearance) {
+        if (!hasAntiRaggingAccess(req.user)) {
             filter.isAntiRagging = { $ne: true };
             filter.isConfidential = { $ne: true };
         }
@@ -1865,7 +1903,7 @@ exports.getAuditLogs = async (req, res) => {
         }
         if (search && search.trim()) {
             const rawTerm = search.trim();
-            const regex = new RegExp(rawTerm, "i");
+            const regex = new RegExp(escapeRegex(rawTerm), "i");
             const orConditions = [
                 { action: regex },
                 { "performedBy.name": regex },
@@ -1897,13 +1935,7 @@ exports.getAuditLogs = async (req, res) => {
             filter.$or = orConditions;
         }
 
-        const isRevokedAR = Array.isArray(req.user?.revokedPermissions) && req.user.revokedPermissions.includes("ANTIRAGGING:VIEW");
-        const hasARClearance = !isRevokedAR && (
-            req.user?.role === "ANTI_RAGGING" ||
-            (req.user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-            (req.user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW")
-        );
-        if (!hasARClearance) {
+        if (!hasAntiRaggingAccess(req.user)) {
             filter.$and = [
                 ...(filter.$and || []),
                 {
@@ -2196,6 +2228,9 @@ exports.getOperationalCategories = async (req, res) => {
                 departmentId: dept._id,
                 isActive,
                 isSystem: Boolean(dept.isSystem),
+                modules: dept.modules?.length ? dept.modules : ["assigned_work", "work_history"],
+                permissions: normalizeDeptPermissions(dept.permissions),
+                accessRoles: dept.accessRoles?.length ? dept.accessRoles : ["STAFF"],
                 description: dept.description || `${dept.name} operational department`,
                 metrics,
                 summary,
@@ -2430,20 +2465,24 @@ exports.getOperationalCategoryDetail = async (req, res) => {
             }
 
             if (search) {
-                complaintFilter.$or = [
-                    { title: new RegExp(search, "i") },
-                    { doorNumber: new RegExp(search, "i") }
-                ];
+                const safeSearch = escapeRegex(String(search).trim());
+                if (safeSearch) {
+                    complaintFilter.$or = [
+                        { title: new RegExp(safeSearch, "i") },
+                        { doorNumber: new RegExp(safeSearch, "i") }
+                    ];
+                }
             }
 
             const allDeptComplaints = await Complaint.find({ departmentId: dept._id })
-                .select("status createdAt escalationLevel lifecycleState")
+                .select("status createdAt escalationLevel lifecycleState assignedTo")
                 .lean();
 
             let pending = 0;
             let inProgress = 0;
             let resolved = 0;
             let overdue = 0;
+            let unassigned = 0;
 
             for (const c of allDeptComplaints) {
                 const isResolved = c.status === "Resolved" || ["RESOLVED", "CONFIRMED", "CLOSED"].includes(c.lifecycleState);
@@ -2455,6 +2494,7 @@ exports.getOperationalCategoryDetail = async (req, res) => {
                 else pending++;
 
                 if (isOverdue) overdue++;
+                if (!isResolved && !c.assignedTo) unassigned++;
             }
 
             const filteredComplaints = await Complaint.find(complaintFilter)
@@ -2463,6 +2503,56 @@ exports.getOperationalCategoryDetail = async (req, res) => {
                 .sort({ createdAt: -1 })
                 .limit(100)
                 .lean();
+
+            const maxActiveLimit = dept.workloadPolicy?.maxActiveJobsPerEmployee || 10;
+            const availableStaffCount = staffWithMetrics.filter(s => s.isActive && s.isAvailable).length;
+            const overloadedStaff = staffWithMetrics.filter(s => s.isActive && s.activeWorkload >= maxActiveLimit);
+            const insights = [];
+            if (dept.isActive !== false && availableStaffCount === 0) {
+                insights.push({
+                    severity: "critical",
+                    code: "NO_AVAILABLE_STAFF",
+                    title: "No available staff on shift",
+                    detail: "Assign or activate staff in Department Settings so incoming tickets can be picked up.",
+                    actionType: "SETTINGS"
+                });
+            }
+            if (!dept.supervisor) {
+                insights.push({
+                    severity: "warning",
+                    code: "MISSING_SUPERVISOR",
+                    title: "No department supervisor assigned",
+                    detail: "Designate a supervisor in Department Settings to oversee reassignments and escalations.",
+                    actionType: "SETTINGS"
+                });
+            }
+            if (overdue > 0) {
+                insights.push({
+                    severity: "critical",
+                    code: "OVERDUE_TICKETS",
+                    title: `${overdue} overdue complaint(s) past SLA`,
+                    detail: "Filter to Overdue below and inspect or reassign them to available technicians.",
+                    actionType: "FILTER_OVERDUE"
+                });
+            }
+            if (unassigned > 0) {
+                insights.push({
+                    severity: "warning",
+                    code: "UNASSIGNED_QUEUE",
+                    title: `${unassigned} unassigned open complaint(s)`,
+                    detail: "Filter Pending tickets below to assign technicians manually.",
+                    actionType: "FILTER_PENDING"
+                });
+            }
+            if (overloadedStaff.length > 0) {
+                insights.push({
+                    severity: "warning",
+                    code: "OVERLOADED_STAFF",
+                    title: `${overloadedStaff.length} staff near/at capacity limit (${maxActiveLimit})`,
+                    detail: `Consider balancing work away from ${overloadedStaff.map(s => s.name).join(", ")}.`,
+                    actionType: "SETTINGS"
+                });
+            }
 
             return res.json({
                 success: true,
@@ -2476,13 +2566,19 @@ exports.getOperationalCategoryDetail = async (req, res) => {
                         name: dept.name,
                         code: dept.code,
                         description: dept.description,
-                        supervisor: dept.supervisor
+                        isActive: dept.isActive !== false,
+                        supervisor: dept.supervisor,
+                        modules: dept.modules?.length ? dept.modules : ["assigned_work", "work_history"],
+                        permissions: normalizeDeptPermissions(dept.permissions),
+                        accessRoles: dept.accessRoles?.length ? dept.accessRoles : ["STAFF"]
                     },
+                    insights,
                     workloadSLA: {
                         pending,
                         inProgress,
                         resolved,
                         overdue,
+                        unassigned,
                         totalAssigned: allDeptComplaints.length
                     },
                     staffCapacity: staffWithMetrics.sort((a, b) => b.activeWorkload - a.activeWorkload),
@@ -2659,6 +2755,10 @@ exports.getAllUsers = async (req, res) => {
         }
 
         // 3. Category / Role filter
+        const customRoleDocs = await RolePermission.find({ isSystem: false }).select("role displayName").lean();
+        const customRoleCodes = customRoleDocs.map(r => r.role);
+        const customRoleNameMap = new Map(customRoleDocs.map(r => [r.role, r.displayName || r.role]));
+
         if (category === "students" || role === "STUDENT") {
             filter.role = "STUDENT";
         } else if (category === "wardens") {
@@ -2676,6 +2776,8 @@ exports.getAllUsers = async (req, res) => {
         } else if (category === "employees") {
             filter.role = { $in: ["STAFF", "WIFI_INCHARGE"] };
             filter.dashboardPermissions = { $nin: ["SECURITY", "ANTI_RAGGING"] };
+        } else if (category === "custom") {
+            filter.role = { $nin: Array.from(SYSTEM_USER_ROLES) };
         } else if (category === "inactive") {
             filter.isActive = false;
         } else if (role && role !== "all") {
@@ -2685,7 +2787,7 @@ exports.getAllUsers = async (req, res) => {
         // 4. Search query
         if (search && search.trim()) {
             const q = search.trim();
-            const searchRegex = new RegExp(q, "i");
+            const searchRegex = new RegExp(escapeRegex(q), "i");
             const searchConditions = [
                 { name: searchRegex },
                 { email: searchRegex },
@@ -2727,6 +2829,7 @@ exports.getAllUsers = async (req, res) => {
             wardensCount,
             inchargeCount,
             antiraggingCount,
+            customCount,
             inactiveCount
         ] = await Promise.all([
             User.countDocuments({}),
@@ -2736,6 +2839,7 @@ exports.getAllUsers = async (req, res) => {
             User.countDocuments({ role: { $in: ["WARDEN", "HEADWARDEN"] } }),
             User.countDocuments({ role: "INCHARGE" }),
             User.countDocuments({ dashboardPermissions: "ANTI_RAGGING" }),
+            customRoleCodes.length ? User.countDocuments({ role: { $in: customRoleCodes } }) : Promise.resolve(0),
             User.countDocuments({ isActive: false })
         ]);
 
@@ -2747,12 +2851,14 @@ exports.getAllUsers = async (req, res) => {
             wardens: wardensCount,
             incharge: inchargeCount,
             antiragging: antiraggingCount,
+            custom: customCount,
             inactive: inactiveCount
         };
 
         // Enrich with user type and readable attributes
         const enrichedUsers = users.map(u => {
             let userType = "General User";
+            const isCustom = !SYSTEM_USER_ROLES.has(u.role);
             if (u.role === "STUDENT") userType = "Student";
             else if (u.role === "WARDEN") userType = "Hostel Warden";
             else if (u.role === "HEADWARDEN") userType = "Head Warden";
@@ -2761,6 +2867,7 @@ exports.getAllUsers = async (req, res) => {
             else if ((u.dashboardPermissions || []).includes("SECURITY") || u.departmentId?.code === "SECURITY") userType = "Security Personnel";
             else if ((u.dashboardPermissions || []).includes("ANTI_RAGGING")) userType = "Anti-Ragging Committee";
             else if (u.role === "STAFF" || u.role === "WIFI_INCHARGE") userType = "Maintenance Staff";
+            else if (isCustom) userType = customRoleNameMap.get(u.role) || u.role;
 
             let identifier = "—";
             if (u.role === "STUDENT") {
@@ -2862,6 +2969,9 @@ exports.createUser = async (req, res) => {
             emergencyPhone,
             // Employee / Staff fields
             departmentId,
+            authorizedDepartments,
+            assignedFloors,
+            assignedBlocks,
             designation,
             staffRole,
             employeeId,
@@ -2871,6 +2981,10 @@ exports.createUser = async (req, res) => {
             officeLocation,
             committeePosition
         } = req.body;
+
+        const cleanType = String(userType || "STAFF").toUpperCase().trim();
+        const normFloors = Array.isArray(assignedFloors) ? assignedFloors.map(f => String(f).trim()).filter(Boolean) : [];
+        const normBlocks = Array.isArray(assignedBlocks) ? assignedBlocks.map(b => String(b).trim()).filter(Boolean) : [];
 
         if (!name || !name.trim()) {
             return res.status(400).json({ message: "Full name is required." });
@@ -3064,12 +3178,14 @@ exports.createUser = async (req, res) => {
             createdUser = staff;
 
             // 4. WARDEN ONBOARDING
-        } else if (userType === "WARDEN") {
+        } else if (cleanType === "WARDEN") {
             const warden = new Warden({
                 name: name.trim(),
                 email: cleanEmail,
                 password: hashedPassword,
                 role: "WARDEN",
+                assignedFloors: normFloors,
+                assignedBlocks: normBlocks,
                 officeLocation: officeLocation ? officeLocation.trim() : "Warden Office, Ground Floor",
                 shift: shift ? shift.trim() : "Day",
                 isActive: true
@@ -3078,12 +3194,14 @@ exports.createUser = async (req, res) => {
             createdUser = warden;
 
             // 5. HEADWARDEN ONBOARDING
-        } else if (userType === "HEADWARDEN") {
+        } else if (cleanType === "HEADWARDEN") {
             const headWarden = new HeadWarden({
                 name: name.trim(),
                 email: cleanEmail,
                 password: hashedPassword,
                 role: "HEADWARDEN",
+                assignedFloors: normFloors,
+                assignedBlocks: normBlocks,
                 officeLocation: officeLocation ? officeLocation.trim() : "Head Warden Secretariat",
                 isActive: true
             });
@@ -3091,20 +3209,40 @@ exports.createUser = async (req, res) => {
             createdUser = headWarden;
 
             // 6. INCHARGE ONBOARDING
-        } else if (userType === "INCHARGE") {
+        } else if (cleanType === "INCHARGE") {
             const incharge = new Incharge({
                 name: name.trim(),
                 email: cleanEmail,
                 password: hashedPassword,
                 role: "INCHARGE",
+                assignedFloors: normFloors,
+                assignedBlocks: normBlocks,
                 officeLocation: officeLocation ? officeLocation.trim() : "Hostel In-Charge Directorate",
                 isActive: true
             });
             await incharge.save();
             createdUser = incharge;
 
-            // 7. MAIN ADMIN ONBOARDING
-        } else if (userType === "MAIN_ADMIN") {
+            // 7. WIFI IN-CHARGE ONBOARDING
+        } else if (cleanType === "WIFI_INCHARGE") {
+            let wifiDept = departmentId ? await Department.findById(departmentId) : await Department.findOne({ code: "WIFI" });
+            const wifiUser = new WifiIncharge({
+                name: name.trim(),
+                email: cleanEmail,
+                password: hashedPassword,
+                role: "WIFI_INCHARGE",
+                departmentId: wifiDept ? wifiDept._id : null,
+                authorizedDepartments: wifiDept ? [wifiDept._id] : [],
+                dashboardPermissions: Array.from(new Set([...(dashboardPermissions || []), "WIFI"])),
+                officeLocation: officeLocation ? officeLocation.trim() : "IT / Networking Cell",
+                shift: shift ? shift.trim() : "Day",
+                isActive: true
+            });
+            await wifiUser.save();
+            createdUser = wifiUser;
+
+            // 8. MAIN ADMIN ONBOARDING
+        } else if (cleanType === "MAIN_ADMIN") {
             const admin = new MainAdmin({
                 name: name.trim(),
                 email: cleanEmail,
@@ -3117,8 +3255,8 @@ exports.createUser = async (req, res) => {
             await admin.save();
             createdUser = admin;
 
-            // 8. STANDARD MAINTENANCE STAFF ONBOARDING
-        } else {
+            // 9. STANDARD MAINTENANCE STAFF ONBOARDING
+        } else if (cleanType === "STAFF") {
             if (!departmentId) {
                 return res.status(400).json({ message: "Department assignment is required for staff accounts." });
             }
@@ -3133,7 +3271,9 @@ exports.createUser = async (req, res) => {
                 password: hashedPassword,
                 role: "STAFF",
                 departmentId: dept._id,
-                authorizedDepartments: [dept._id],
+                authorizedDepartments: Array.isArray(authorizedDepartments) && authorizedDepartments.length ? authorizedDepartments : [dept._id],
+                assignedFloors: normFloors,
+                assignedBlocks: normBlocks,
                 designation: designation ? designation.trim() : "Technician",
                 staffRole: staffRole ? staffRole.trim() : "Technician",
                 employeeId: employeeId ? employeeId.trim() : `EMP-${Date.now().toString().slice(-4)}`,
@@ -3144,6 +3284,37 @@ exports.createUser = async (req, res) => {
             });
             await staff.save();
             createdUser = staff;
+
+            // 10. CUSTOM INSTITUTIONAL ROLE ONBOARDING
+        } else {
+            const customRoleRecord = await RolePermission.findOne({ role: cleanType, isSystem: false }).lean();
+            if (!customRoleRecord) {
+                return res.status(400).json({ message: `Unsupported role type '${userType}'.` });
+            }
+            let dept = null;
+            if (departmentId) {
+                dept = await Department.findById(departmentId);
+                if (!dept) return res.status(400).json({ message: "Assigned department does not exist." });
+            }
+            const CustomRoleModel = getOrRegisterRoleModel(cleanType);
+            const authDepts = Array.isArray(authorizedDepartments) ? [...authorizedDepartments] : [];
+            if (dept && !authDepts.some(d => String(d) === String(dept._id))) authDepts.push(dept._id);
+            const customUser = new CustomRoleModel({
+                name: name.trim(),
+                email: cleanEmail,
+                password: hashedPassword,
+                role: cleanType,
+                departmentId: dept ? dept._id : null,
+                authorizedDepartments: authDepts,
+                assignedFloors: normFloors,
+                assignedBlocks: normBlocks,
+                phoneNumber: phoneNumber ? phoneNumber.trim() : "",
+                dashboardPermissions: Array.isArray(dashboardPermissions) ? dashboardPermissions : (dept?.code ? [dept.code] : []),
+                isSupervisor: Boolean(isSupervisor),
+                isActive: true
+            });
+            await customUser.save();
+            createdUser = customUser;
         }
 
         // Record Audit Log (Password is NEVER logged)
@@ -3185,6 +3356,8 @@ exports.updateUser = async (req, res) => {
             role,
             departmentId,
             authorizedDepartments,
+            assignedFloors,
+            assignedBlocks,
             dashboardPermissions,
             designation,
             staffRole,
@@ -3205,8 +3378,10 @@ exports.updateUser = async (req, res) => {
         const user = await User.findById(id);
         if (!user) return res.status(404).json({ message: "User not found" });
 
+        const normalizedReqRole = role ? String(role).toUpperCase().trim() : null;
+
         // Security check: Protect against self-demotion
-        if (String(user._id) === String(req.user.id) && role && role !== "MAIN_ADMIN") {
+        if (String(user._id) === String(req.user.id) && normalizedReqRole && normalizedReqRole !== "MAIN_ADMIN") {
             return res.status(400).json({
                 message: "Security Protection: Administrators cannot demote their own active role.",
                 code: "SELF_DEMOTION_PREVENTED"
@@ -3214,7 +3389,7 @@ exports.updateUser = async (req, res) => {
         }
 
         // Security check: Protect the last active Main Admin account
-        if (user.role === "MAIN_ADMIN" && role && role !== "MAIN_ADMIN") {
+        if (user.role === "MAIN_ADMIN" && normalizedReqRole && normalizedReqRole !== "MAIN_ADMIN") {
             const activeAdmins = await User.countDocuments({ role: "MAIN_ADMIN", isActive: true });
             if (activeAdmins <= 1) {
                 return res.status(400).json({
@@ -3225,7 +3400,7 @@ exports.updateUser = async (req, res) => {
         }
 
         // Step-up MFA required when promoting to or demoting from MAIN_ADMIN
-        if ((user.role === "MAIN_ADMIN" && role && role !== "MAIN_ADMIN") || (user.role !== "MAIN_ADMIN" && role === "MAIN_ADMIN")) {
+        if ((user.role === "MAIN_ADMIN" && normalizedReqRole && normalizedReqRole !== "MAIN_ADMIN") || (user.role !== "MAIN_ADMIN" && normalizedReqRole === "MAIN_ADMIN")) {
             const verifiedAt = req.user?.stepUpVerifiedAt ? new Date(req.user.stepUpVerifiedAt).getTime() : 0;
             if (!verifiedAt || (Date.now() - verifiedAt) > 10 * 60 * 1000) {
                 return res.status(403).json({
@@ -3239,6 +3414,7 @@ exports.updateUser = async (req, res) => {
         }
 
         const changes = {};
+        let pendingRoleChange = null;
 
         if (name && name.trim()) {
             user.name = name.trim();
@@ -3260,10 +3436,27 @@ exports.updateUser = async (req, res) => {
             changes.phoneNumber = phoneNumber.trim();
         }
 
-        if (role && role !== user.role) {
+        if (normalizedReqRole && normalizedReqRole !== user.role) {
+            if (!SYSTEM_USER_ROLES.has(normalizedReqRole)) {
+                const customExists = await RolePermission.exists({ role: normalizedReqRole, isSystem: false });
+                if (!customExists) {
+                    return res.status(400).json({ message: `Unsupported role '${role}'.` });
+                }
+                getOrRegisterRoleModel(normalizedReqRole);
+            }
             changes.oldRole = user.role;
-            changes.newRole = role;
-            user.role = role;
+            changes.newRole = normalizedReqRole;
+            pendingRoleChange = normalizedReqRole;
+            user.refreshTokenHash = null;
+        }
+
+        if (assignedFloors !== undefined) {
+            user.assignedFloors = Array.isArray(assignedFloors) ? assignedFloors.map(f => String(f).trim()).filter(Boolean) : [];
+            changes.assignedFloors = user.assignedFloors;
+        }
+        if (assignedBlocks !== undefined) {
+            user.assignedBlocks = Array.isArray(assignedBlocks) ? assignedBlocks.map(b => String(b).trim()).filter(Boolean) : [];
+            changes.assignedBlocks = user.assignedBlocks;
         }
 
         if (departmentId !== undefined) {
@@ -3322,6 +3515,18 @@ exports.updateUser = async (req, res) => {
 
         await user.save();
 
+        // Mongoose discriminatorKey (`role`) ignores instance assignment on .save(); update explicitly
+        if (pendingRoleChange) {
+            await User.collection.updateOne(
+                { _id: user._id },
+                { $set: { role: pendingRoleChange } }
+            );
+        }
+
+        const savedUser = pendingRoleChange
+            ? await User.findById(user._id).select("-password -refreshTokenHash").lean()
+            : user;
+
         // Invalidate sockets if permissions or role changed
         if (changes.newRole || changes.dashboardPermissions || changes.departmentId) {
             disconnectUserSockets(user._id);
@@ -3334,7 +3539,7 @@ exports.updateUser = async (req, res) => {
             details: changes
         });
 
-        res.json({ success: true, message: "User updated successfully", user });
+        res.json({ success: true, message: "User updated successfully", user: savedUser });
     } catch (err) {
         res.status(500).json({ message: "Failed to update user", error: err.message });
     }

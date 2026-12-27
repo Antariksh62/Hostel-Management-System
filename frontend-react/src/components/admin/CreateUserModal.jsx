@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from "@/components/ui/dialog";
@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import {
   UserPlus, Shield, GraduationCap, Wrench, Lock, Building,
-  KeyRound, AlertTriangle, CheckCircle2, Phone, Mail, User, Info
+  KeyRound, AlertTriangle, CheckCircle2, Phone, Mail, User, Info, ShieldCheck, Wifi
 } from "lucide-react";
 import api from "@/services/api";
 import { toast } from "sonner";
@@ -17,6 +17,14 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
   const roomInventory = useRoomInventory();
   const [userType, setUserType] = useState("STUDENT");
   const [busy, setBusy] = useState(false);
+  const [customRoles, setCustomRoles] = useState([]);
+
+  useEffect(() => {
+    if (!open) return;
+    api.get("/admin/permissions/matrix")
+      .then((res) => setCustomRoles(res.data?.customRoleRecords || []))
+      .catch(() => {});
+  }, [open]);
 
   // Form fields
   const [name, setName] = useState("");
@@ -47,6 +55,8 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
   const [shift, setShift] = useState("Day");
   const [officeLocation, setOfficeLocation] = useState("");
   const [committeePosition, setCommitteePosition] = useState("Committee Member");
+  const [assignedFloorsText, setAssignedFloorsText] = useState("");
+  const [assignedBlocksText, setAssignedBlocksText] = useState("");
 
   const resetForm = () => {
     setName("");
@@ -73,6 +83,8 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
     setShift("Day");
     setOfficeLocation("");
     setCommitteePosition("Committee Member");
+    setAssignedFloorsText("");
+    setAssignedBlocksText("");
   };
 
   // Operational departments only (exclude QA test departments)
@@ -136,7 +148,9 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
         dashboardPermissions,
         shift,
         officeLocation: officeLocation.trim(),
-        committeePosition: committeePosition.trim()
+        committeePosition: committeePosition.trim(),
+        assignedFloors: assignedFloorsText ? assignedFloorsText.split(",").map(s => s.trim()).filter(Boolean) : undefined,
+        assignedBlocks: assignedBlocksText ? assignedBlocksText.split(",").map(s => s.trim()).filter(Boolean) : undefined
       };
 
       const res = await api.post("/admin/users", payload);
@@ -154,12 +168,23 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
   const userTypeBadges = [
     { type: "STUDENT", label: "Student Resident", icon: GraduationCap, color: "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/40" },
     { type: "STAFF", label: "Maintenance Staff", icon: Wrench, color: "border-amber-500 bg-amber-50 text-amber-700 dark:bg-amber-950/40" },
+    { type: "WIFI_INCHARGE", label: "Wi-Fi In-Charge", icon: Wifi, color: "border-cyan-500 bg-cyan-50 text-cyan-700 dark:bg-cyan-950/40" },
     { type: "SECURITY", label: "Security Personnel", icon: Shield, color: "border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40" },
     { type: "WARDEN", label: "Hostel Warden", icon: Building, color: "border-purple-500 bg-purple-50 text-purple-700 dark:bg-purple-950/40" },
+    { type: "HEADWARDEN", label: "Head Warden", icon: ShieldCheck, color: "border-violet-500 bg-violet-50 text-violet-700 dark:bg-violet-950/40" },
     { type: "INCHARGE", label: "Hostel In-Charge", icon: User, color: "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40" },
     { type: "ANTI_RAGGING", label: "Anti-Ragging Squad", icon: Lock, color: "border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40" },
     { type: "MAIN_ADMIN", label: "System Administrator", icon: Shield, color: "border-slate-800 bg-slate-100 text-slate-800 dark:bg-slate-800" },
+    ...customRoles.map((cr) => ({
+      type: cr.role,
+      label: cr.displayName || cr.role,
+      icon: ShieldCheck,
+      color: "border-teal-500 bg-teal-50 text-teal-700 dark:bg-teal-950/40",
+      isCustom: true,
+      scope: cr.scope
+    }))
   ];
+  const isCustomUserType = customRoles.some((cr) => cr.role === userType);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -556,14 +581,29 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
             </div>
           )}
 
-          {/* WARDEN / HEADWARDEN / INCHARGE FORM */}
-          {["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"].includes(userType) && (
+          {/* WARDEN / HEADWARDEN / INCHARGE / WIFI / CUSTOM ROLE FORM */}
+          {(["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN", "WIFI_INCHARGE"].includes(userType) || isCustomUserType) && (
             <div className="p-3.5 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800 space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-purple-900 dark:text-purple-300 flex items-center gap-1.5">
                 <Building className="w-3.5 h-3.5 text-purple-600" />
-                3. Administrative Office & Responsibilities
+                3. {isCustomUserType ? "Custom Role Assignment & Scope" : "Administrative Office & Scope"}
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {userType !== "MAIN_ADMIN" && (
+                  <div>
+                    <label className="text-xs font-semibold">Primary Department (Optional)</label>
+                    <select
+                      value={departmentId}
+                      onChange={(e) => setDepartmentId(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-white dark:bg-slate-900 mt-1"
+                    >
+                      <option value="">All / No Specific Department</option>
+                      {operationalDepts.map(d => (
+                        <option key={d._id} value={d._id}>{d.name} ({d.code})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label className="text-xs font-semibold">Office Location</label>
                   <Input
@@ -573,7 +613,7 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
                     className="h-9 text-xs mt-1"
                   />
                 </div>
-                {userType === "WARDEN" && (
+                {(userType === "WARDEN" || userType === "WIFI_INCHARGE") && (
                   <div>
                     <label className="text-xs font-semibold">Duty Shift</label>
                     <select
@@ -586,6 +626,28 @@ export default function CreateUserModal({ open, onOpenChange, onUserCreated, dep
                       <option value="Full Time">Full-Time Resident</option>
                     </select>
                   </div>
+                )}
+                {(["WARDEN", "HEADWARDEN", "INCHARGE"].includes(userType) || isCustomUserType) && (
+                  <>
+                    <div>
+                      <label className="text-xs font-semibold">Assigned Floors (Optional)</label>
+                      <Input
+                        placeholder="e.g. 1, 2 (blank = all floors)"
+                        value={assignedFloorsText}
+                        onChange={(e) => setAssignedFloorsText(e.target.value)}
+                        className="h-9 text-xs mt-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold">Assigned Blocks (Optional)</label>
+                      <Input
+                        placeholder="e.g. A, B (blank = all blocks)"
+                        value={assignedBlocksText}
+                        onChange={(e) => setAssignedBlocksText(e.target.value)}
+                        className="h-9 text-xs mt-1"
+                      />
+                    </div>
+                  </>
                 )}
               </div>
             </div>

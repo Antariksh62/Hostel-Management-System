@@ -3,8 +3,11 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Shield, Search, Filter, RotateCcw, ShieldAlert, Check, X,
   CheckCircle2, XCircle, ChevronDown, ChevronRight, Info,
-  AlertTriangle, Lock, Users, Building, GraduationCap, Wrench
+  AlertTriangle, Lock, Users, Building, GraduationCap, Wrench, Plus, Trash2
 } from "lucide-react";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -72,6 +75,16 @@ export default function RolePermissionMatrixView() {
   const [restoreRole, setRestoreRole] = useState("WARDEN");
   const [restoreReason, setRestoreReason] = useState("");
 
+  // Create & Delete Custom Role state
+  const [showCreateRoleModal, setShowCreateRoleModal] = useState(false);
+  const [newRoleForm, setNewRoleForm] = useState({
+    displayName: "",
+    description: "",
+    scope: "DEPARTMENT",
+    cloneFromRole: "STAFF"
+  });
+  const [deleteRoleTarget, setDeleteRoleTarget] = useState(null);
+
   // Fetch Matrix Data
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ["rbac-permission-matrix"],
@@ -83,7 +96,23 @@ export default function RolePermissionMatrixView() {
 
   const catalog = data?.catalog || [];
   const roles = data?.roles || [];
+  const systemRoles = data?.systemRoles || [];
+  const customRoleRecords = data?.customRoleRecords || [];
   const rolePermissions = data?.rolePermissions || {};
+
+  const roleMetaMap = useMemo(() => {
+    const map = { ...ROLE_DISPLAY_NAMES };
+    for (const rec of customRoleRecords) {
+      map[rec.role] = {
+        label: rec.displayName || rec.role,
+        short: rec.displayName || rec.role,
+        badge: "outline",
+        scope: rec.scope || "INSTITUTION",
+        isCustom: true
+      };
+    }
+    return map;
+  }, [customRoleRecords]);
 
   // Toggle Mutation
   const toggleMutation = useMutation({
@@ -114,6 +143,35 @@ export default function RolePermissionMatrixView() {
     },
     onError: (err) => {
       toast.error(err.response?.data?.message || err.message || "Failed to restore defaults");
+    }
+  });
+
+  // Create Custom Role Mutation
+  const createRoleMutation = useMutation({
+    mutationFn: (payload) => api.post("/admin/permissions/roles/custom", payload),
+    onSuccess: (res) => {
+      toast.success(res.data?.message || "Custom role created.");
+      queryClient.invalidateQueries({ queryKey: ["rbac-permission-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["permission-audit-logs"] });
+      setShowCreateRoleModal(false);
+      setNewRoleForm({ displayName: "", description: "", scope: "DEPARTMENT", cloneFromRole: "STAFF" });
+    },
+    onError: (err) => {
+      toast.error(err.response?.data?.message || err.message || "Failed to create custom role");
+    }
+  });
+
+  // Delete Custom Role Mutation
+  const deleteRoleMutation = useMutation({
+    mutationFn: (roleCode) => api.delete(`/admin/permissions/roles/custom/${encodeURIComponent(roleCode)}`),
+    onSuccess: (res) => {
+      toast.success(res.data?.message || "Custom role deleted.");
+      queryClient.invalidateQueries({ queryKey: ["rbac-permission-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["permission-audit-logs"] });
+      setDeleteRoleTarget(null);
+    },
+    onError: (err) => {
+      toast.error(err.response?.data?.message || err.message || "Failed to delete custom role");
     }
   });
 
@@ -167,7 +225,7 @@ export default function RolePermissionMatrixView() {
     setPendingChange({
       targetType: "ROLE",
       targetRole: role,
-      targetName: ROLE_DISPLAY_NAMES[role]?.label || role,
+      targetName: roleMetaMap[role]?.label || role,
       permission: perm,
       previousValue: isCurrentlyGranted,
       newValue: targetNewValue
@@ -185,16 +243,25 @@ export default function RolePermissionMatrixView() {
             Centralized Role-Based Access Control (RBAC) Matrix
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Institutional permission grid: manage system capabilities across all campus roles with mandatory audit verification.
+            Manage permissions for built-in and custom hostel roles with mandatory audit verification.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <Button
             size="sm"
+            onClick={() => setShowCreateRoleModal(true)}
+            className="gap-1.5 h-8 text-xs font-semibold cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Create Custom Role</span>
+          </Button>
+
+          <Button
+            size="sm"
             variant="outline"
             onClick={() => setShowRestoreModal(true)}
-            className="gap-1.5 h-8 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            className="gap-1.5 h-8 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
             <span>Restore Role Defaults</span>
@@ -205,7 +272,7 @@ export default function RolePermissionMatrixView() {
             variant="outline"
             onClick={() => refetch()}
             disabled={isFetching}
-            className="h-8 text-xs"
+            className="h-8 text-xs cursor-pointer"
           >
             <span>{isFetching ? "Syncing..." : "Refresh Matrix"}</span>
           </Button>
@@ -259,15 +326,28 @@ export default function RolePermissionMatrixView() {
                   Permission Name & Scope
                 </th>
                 {roles.map((r) => {
-                  const meta = ROLE_DISPLAY_NAMES[r] || { short: r, badge: "outline" };
+                  const meta = roleMetaMap[r] || { short: r, badge: "outline" };
+                  const isCustom = !systemRoles.includes(r);
                   return (
-                    <th key={r} className="py-3 px-2 text-center min-w-[100px] font-bold whitespace-nowrap">
+                    <th key={r} className="py-3 px-2 text-center min-w-[110px] font-bold whitespace-nowrap">
                       <div className="flex flex-col items-center gap-0.5">
-                        <span className="text-slate-900 dark:text-white font-semibold text-xs">
-                          {meta.short}
-                        </span>
+                        <div className="flex items-center gap-1">
+                          <span className="text-slate-900 dark:text-white font-semibold text-xs">
+                            {meta.short}
+                          </span>
+                          {isCustom && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteRoleTarget({ role: r, label: meta.label })}
+                              title={`Delete custom role ${meta.label}`}
+                              className="p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                         <span className="text-[9px] text-slate-400 font-mono">
-                          {r}
+                          {isCustom ? `CUSTOM · ${meta.scope}` : r}
                         </span>
                       </div>
                     </th>
@@ -432,7 +512,7 @@ export default function RolePermissionMatrixView() {
           permission={pendingChange.permission}
           previousValue={pendingChange.previousValue}
           newValue={pendingChange.newValue}
-          loading={toggleMutation.isLoading}
+          loading={toggleMutation.isPending}
           onConfirm={({ reason }) => {
             toggleMutation.mutate({
               role: pendingChange.targetRole,
@@ -454,7 +534,7 @@ export default function RolePermissionMatrixView() {
                 Restore Approved Role Defaults
               </h4>
               <p className="text-xs text-slate-500 mt-1">
-                This operation resets all customized permissions for the selected role back to the institutional specification.
+                This operation resets all customized permissions for the selected built-in role back to the institutional specification.
               </p>
             </div>
 
@@ -468,9 +548,9 @@ export default function RolePermissionMatrixView() {
                   onChange={(e) => setRestoreRole(e.target.value)}
                   className="w-full h-9 px-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md font-medium text-xs"
                 >
-                  {roles.map((r) => (
+                  {(systemRoles.length ? systemRoles : roles).map((r) => (
                     <option key={r} value={r}>
-                      {ROLE_DISPLAY_NAMES[r]?.label || r} ({r})
+                      {roleMetaMap[r]?.label || r} ({r})
                     </option>
                   ))}
                 </select>
@@ -504,7 +584,7 @@ export default function RolePermissionMatrixView() {
                 variant="outline"
                 size="sm"
                 onClick={() => { setShowRestoreModal(false); setRestoreReason(""); }}
-                disabled={restoreMutation.isLoading}
+                disabled={restoreMutation.isPending}
               >
                 Cancel
               </Button>
@@ -517,15 +597,129 @@ export default function RolePermissionMatrixView() {
                     reason: restoreReason.trim() || `Restored system approved defaults for ${restoreRole}`
                   });
                 }}
-                disabled={restoreMutation.isLoading}
+                disabled={restoreMutation.isPending}
                 className="gap-1.5"
               >
-                {restoreMutation.isLoading ? "Restoring..." : "Restore Defaults"}
+                {restoreMutation.isPending ? "Restoring..." : "Restore Defaults"}
               </Button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Create Custom Role Modal */}
+      <Dialog open={showCreateRoleModal} onOpenChange={setShowCreateRoleModal}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <Plus className="w-4 h-4 text-primary" />
+              Create Custom Role
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Define a new role name and scope, then customize individual checkboxes directly in the matrix.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2 text-xs">
+            <div>
+              <label className="block font-semibold mb-1">Role Name *</label>
+              <Input
+                placeholder="e.g. Assistant Warden"
+                value={newRoleForm.displayName}
+                onChange={(e) => setNewRoleForm({ ...newRoleForm, displayName: e.target.value })}
+                className="h-9 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Description</label>
+              <Input
+                placeholder="Responsibilities for this role"
+                value={newRoleForm.description}
+                onChange={(e) => setNewRoleForm({ ...newRoleForm, description: e.target.value })}
+                className="h-9 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Access Scope</label>
+                <select
+                  value={newRoleForm.scope}
+                  onChange={(e) => setNewRoleForm({ ...newRoleForm, scope: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-border bg-background text-xs"
+                >
+                  <option value="DEPARTMENT">Assigned Department</option>
+                  <option value="HOSTEL">Hostel-Wide</option>
+                  <option value="INSTITUTION">Institution-Wide</option>
+                  <option value="OWN">Own Items Only</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Starter Permissions From</label>
+                <select
+                  value={newRoleForm.cloneFromRole}
+                  onChange={(e) => setNewRoleForm({ ...newRoleForm, cloneFromRole: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-border bg-background text-xs"
+                >
+                  <option value="">Start Empty</option>
+                  <option value="STAFF">Maintenance Staff</option>
+                  <option value="WARDEN">Hostel Warden</option>
+                  <option value="HEADWARDEN">Head Warden</option>
+                  <option value="WIFI_INCHARGE">Wi-Fi In-Charge</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setShowCreateRoleModal(false)} disabled={createRoleMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={createRoleMutation.isPending || newRoleForm.displayName.trim().length < 3}
+              onClick={() => {
+                const cleanCode = newRoleForm.displayName.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+                const starterPerms = newRoleForm.cloneFromRole ? (rolePermissions[newRoleForm.cloneFromRole] || []) : [];
+                createRoleMutation.mutate({
+                  role: cleanCode,
+                  displayName: newRoleForm.displayName.trim(),
+                  description: newRoleForm.description.trim() || `${newRoleForm.displayName.trim()} custom role`,
+                  scope: newRoleForm.scope,
+                  permissions: starterPerms
+                });
+              }}
+            >
+              {createRoleMutation.isPending ? "Creating..." : "Create Role"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Custom Role Confirmation Dialog */}
+      <Dialog open={Boolean(deleteRoleTarget)} onOpenChange={(open) => { if (!open) setDeleteRoleTarget(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold text-red-600 flex items-center gap-2">
+              <Trash2 className="w-4 h-4" />
+              Delete Custom Role: {deleteRoleTarget?.label}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              This removes the custom role from the permission matrix. Deletion is blocked if active users are still assigned to it.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setDeleteRoleTarget(null)} disabled={deleteRoleMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={deleteRoleMutation.isPending}
+              onClick={() => deleteRoleMutation.mutate(deleteRoleTarget.role)}
+            >
+              {deleteRoleMutation.isPending ? "Deleting..." : "Delete Role"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
@@ -35,6 +35,36 @@ const DEPT_FLAG_FIELDS = [
   { key: "anonymousAllowed", label: "Anonymous reporting allowed", hint: "Reporter identity may be withheld" }
 ];
 
+const DASHBOARD_MODULE_OPTIONS = [
+  { key: "assigned_work", label: "Work Queue (Tickets)", hint: "Active assigned & department complaints" },
+  { key: "heatmap", label: "Room Heat Map", hint: "Floor-by-floor spatial view" },
+  { key: "work_history", label: "Work History", hint: "Completed & resolved tickets log" },
+  { key: "staff_roster", label: "Team Roster", hint: "Colleague availability & supervisor assignment" },
+  { key: "analytics", label: "Performance Analytics", hint: "Resolution speed & workload summary" }
+];
+
+const DEPT_PERMISSION_OPTIONS = [
+  { key: "viewDept", label: "View Department Console" },
+  { key: "viewComplaints", label: "View Department Tickets" },
+  { key: "createComplaints", label: "File Work Orders" },
+  { key: "assignStaff", label: "Assign & Reassign Staff" },
+  { key: "manageStaff", label: "Manage Department Staff" },
+  { key: "slaConfig", label: "Workload & SLA Config" },
+  { key: "viewReports", label: "View Analytics & Heatmaps" },
+  { key: "exportLogs", label: "Export Department Logs" }
+];
+
+const DEFAULT_DEPT_PERMISSIONS = {
+  viewDept: true,
+  viewComplaints: true,
+  createComplaints: true,
+  assignStaff: true,
+  manageStaff: true,
+  slaConfig: true,
+  viewReports: true,
+  exportLogs: false
+};
+
 function PolicyNumberField({ label, value, min, max, step = 1, hint, onChange, disabled }) {
   return (
     <div>
@@ -66,9 +96,9 @@ function PolicyToggle({ id, label, hint, checked, onChange, disabled }) {
   );
 }
 
-export default function DepartmentDetailModal({ departmentId, open, onOpenChange, onComplaintClick, onStaffClick, readOnly = false }) {
+export default function DepartmentDetailModal({ departmentId, open, onOpenChange, onComplaintClick, onStaffClick, readOnly = false, initialTab = "overview" }) {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState("overview"); // "overview" | "staff" | "complaints" | "settings" | "history"
+  const [activeTab, setActiveTab] = useState(initialTab); // "overview" | "staff" | "complaints" | "settings" | "history"
   const [complaintStatusFilter, setComplaintStatusFilter] = useState("all");
   const [showAssignStaff, setShowAssignStaff] = useState(false);
   const [selectedStaffToAssign, setSelectedStaffToAssign] = useState("");
@@ -113,6 +143,9 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
     chainRaise: false,
     chainNotify: "WARDEN, HEADWARDEN",
     flags: { ...DEFAULT_DEPT_FLAGS },
+    modules: ["assigned_work", "work_history"],
+    permissions: { ...DEFAULT_DEPT_PERMISSIONS },
+    accessRoles: ["STAFF"],
     isActive: true,
     notificationRecipients: [],
     notificationConfig: {
@@ -139,6 +172,67 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
     enabled: Boolean(departmentId && open)
   });
 
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab || "overview");
+    }
+  }, [open, departmentId, initialTab]);
+
+  useEffect(() => {
+    if (!deptData) return;
+    const notifCfg = deptData.notificationConfig || {};
+    const eventsCfg = notifCfg.events || {};
+    const wl = deptData.workloadPolicy || {};
+    const esc = deptData.escalationPolicy || {};
+    setEditForm({
+      name: deptData.name || "",
+      description: deptData.description || "",
+      supervisor: deptData.supervisor?._id || "",
+      complaintCategories: (deptData.complaintCategories || []).join(", "),
+      balancingStrategy: wl.balancingStrategy || "LOWEST_WORKLOAD",
+      maxActiveJobsPerEmployee: wl.maxActiveJobsPerEmployee ?? 10,
+      weightPending: wl.weightPending ?? 1,
+      weightOverdue: wl.weightOverdue ?? 2,
+      autoAssignIndividual: wl.autoAssignIndividual !== false,
+      autoReassignOnAckTimeout: Boolean(wl.autoReassignOnAckTimeout),
+      unresolvedThresholdHours: esc.unresolvedThresholdHours ?? 48,
+      ackDeadlineMinutes: esc.ackDeadlineMinutes ?? 120,
+      startDeadlineMinutes: esc.startDeadlineMinutes ?? 240,
+      resolveDeadlineMinutes: esc.resolveDeadlineMinutes ?? 2880,
+      reEscalationIntervalMinutes: esc.reEscalationIntervalMinutes ?? 360,
+      priorityThresholdsHours: { emergency: 2, high: 12, normal: 48, low: 72, ...(esc.priorityThresholdsHours || {}) },
+      businessHoursSla: Boolean(deptData.businessHoursSla),
+      useEscalationChain: Array.isArray(deptData.escalationChain) && deptData.escalationChain.length > 0,
+      chainAfterMinutes: deptData.escalationChain?.[0]?.afterMinutes ?? 60,
+      chainCondition: deptData.escalationChain?.[0]?.condition || "UNACKNOWLEDGED",
+      chainReassign: (deptData.escalationChain?.[0]?.actions || []).includes("REASSIGN"),
+      chainRaise: (deptData.escalationChain?.[0]?.actions || []).includes("RAISE_PRIORITY"),
+      chainNotify: (deptData.escalationChain?.[0]?.notifyRoles || ["WARDEN", "HEADWARDEN"]).join(", "),
+      flags: { ...DEFAULT_DEPT_FLAGS, ...(deptData.flags || {}) },
+      modules: Array.isArray(deptData.modules) && deptData.modules.length ? deptData.modules : ["assigned_work", "work_history"],
+      permissions: { ...DEFAULT_DEPT_PERMISSIONS, ...(deptData.permissions || {}) },
+      accessRoles: Array.isArray(deptData.accessRoles) && deptData.accessRoles.length ? deptData.accessRoles : ["STAFF"],
+      isActive: deptData.isActive !== false,
+      notificationRecipients: (deptData.notificationRecipients || []).map(r => r?._id || r),
+      notificationConfig: {
+        notifySupervisor: notifCfg.notifySupervisor !== false,
+        notifyIncharge: notifCfg.notifyIncharge !== false,
+        notifyAssignedStaff: notifCfg.notifyAssignedStaff !== false,
+        notifyCustomRecipients: notifCfg.notifyCustomRecipients !== false,
+        events: {
+          onNewComplaint: eventsCfg.onNewComplaint !== false,
+          onAssignment: eventsCfg.onAssignment !== false,
+          onUnassigned: eventsCfg.onUnassigned !== false,
+          onAckDelay: eventsCfg.onAckDelay !== false,
+          onStartDelay: eventsCfg.onStartDelay !== false,
+          onEscalation: eventsCfg.onEscalation !== false,
+          onReassignment: eventsCfg.onReassignment !== false,
+          onResolution: eventsCfg.onResolution !== false
+        }
+      }
+    });
+  }, [deptData]);
+
   const { data: allStaff = [] } = useQuery({
     queryKey: ["admin-staff"],
     queryFn: () => api.get("/admin/staff").then(r => r.data?.staff || []),
@@ -148,6 +242,12 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
   const { data: settingsDoc } = useQuery({
     queryKey: ["institutional-settings"],
     queryFn: () => api.get("/admin/settings").then(r => r.data?.settings || null),
+    enabled: Boolean(open)
+  });
+
+  const { data: roleMatrixData } = useQuery({
+    queryKey: ["rbac-permission-matrix"],
+    queryFn: () => api.get("/admin/permissions/matrix").then(r => r.data || null),
     enabled: Boolean(open)
   });
 
@@ -251,6 +351,8 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
       refetch();
       queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
       queryClient.invalidateQueries({ queryKey: ["admin-overview-stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["category-detail"] });
     },
     onError: (err) => toast.error(err.response?.data?.message || err.message)
   });
@@ -349,6 +451,9 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                     chainRaise: (dept?.escalationChain?.[0]?.actions || []).includes("RAISE_PRIORITY"),
                     chainNotify: (dept?.escalationChain?.[0]?.notifyRoles || ["WARDEN", "HEADWARDEN"]).join(", "),
                     flags: { ...DEFAULT_DEPT_FLAGS, ...(dept?.flags || {}) },
+                    modules: Array.isArray(dept?.modules) && dept.modules.length ? dept.modules : ["assigned_work", "work_history"],
+                    permissions: { ...DEFAULT_DEPT_PERMISSIONS, ...(dept?.permissions || {}) },
+                    accessRoles: Array.isArray(dept?.accessRoles) && dept.accessRoles.length ? dept.accessRoles : ["STAFF"],
                     isActive: dept?.isActive !== false,
                     notificationRecipients: (dept?.notificationRecipients || []).map(r => r?._id || r),
                     notificationConfig: {
@@ -1074,6 +1179,89 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                       </div>
                     </div>
 
+                    {/* Dashboard Modules, Permissions & Role Access */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                      <div>
+                        <h5 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Dashboard Modules & Role Access</h5>
+                        <p className="text-[11px] text-slate-500">Choose which sections are enabled on this department dashboard and which roles can access it.</p>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-semibold block">Enabled Dashboard Sections</span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {DASHBOARD_MODULE_OPTIONS.map((mod) => {
+                            const checked = (editForm.modules || []).includes(mod.key);
+                            return (
+                              <PolicyToggle
+                                key={mod.key}
+                                id={`dept-mod-${mod.key}`}
+                                label={mod.label}
+                                hint={mod.hint}
+                                checked={checked}
+                                disabled={readOnly}
+                                onChange={(v) => {
+                                  const curr = editForm.modules || [];
+                                  const next = v ? Array.from(new Set([...curr, mod.key])) : curr.filter(k => k !== mod.key);
+                                  setEditForm({ ...editForm, modules: next });
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-semibold block">Department RBAC Permissions</span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800">
+                          {DEPT_PERMISSION_OPTIONS.map((perm) => (
+                            <label key={perm.key} className="flex items-center gap-2 text-xs cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(editForm.permissions?.[perm.key])}
+                                disabled={readOnly}
+                                onChange={(e) => setEditForm({
+                                  ...editForm,
+                                  permissions: { ...editForm.permissions, [perm.key]: e.target.checked }
+                                })}
+                                className="rounded border-slate-300"
+                              />
+                              <span>{perm.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-semibold block">Roles Allowed to Access This Dashboard</span>
+                        <div className="flex flex-wrap gap-2">
+                          {(roleMatrixData?.roles || ["STAFF", "WARDEN", "HEADWARDEN", "INCHARGE", "WIFI_INCHARGE", "SECURITY"])
+                            .filter((r) => !["STUDENT", "MAIN_ADMIN", "ANTI_RAGGING"].includes(r))
+                            .map((r) => {
+                              const customRec = (roleMatrixData?.customRoleRecords || []).find(c => c.role === r);
+                              const label = customRec ? `${customRec.displayName || r} (Custom)` : r;
+                              const checked = (editForm.accessRoles || []).includes(r);
+                              return (
+                                <label key={r} className={`px-2.5 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 cursor-pointer ${
+                                  checked ? "border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 font-semibold text-blue-700 dark:text-blue-300" : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
+                                }`}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={readOnly}
+                                    onChange={(e) => {
+                                      const curr = editForm.accessRoles || [];
+                                      const next = e.target.checked ? Array.from(new Set([...curr, r])) : curr.filter(x => x !== r);
+                                      setEditForm({ ...editForm, accessRoles: next });
+                                    }}
+                                  />
+                                  <span>{label}</span>
+                                </label>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    </div>
+
                     {/* Behaviour Flags */}
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
                       <h5 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Department Behaviour</h5>
@@ -1349,6 +1537,9 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                                 priorityThresholdsHours: editForm.priorityThresholdsHours
                               },
                               flags: editForm.flags,
+                              modules: editForm.modules,
+                              permissions: editForm.permissions,
+                              accessRoles: editForm.accessRoles,
                               businessHoursSla: Boolean(editForm.businessHoursSla),
                               escalationChain: editForm.useEscalationChain ? [{
                                 order: 1,

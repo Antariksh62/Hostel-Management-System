@@ -1,5 +1,5 @@
 import { Link, useLocation } from "react-router-dom";
-import { Menu, Moon, MoreHorizontal, Sun, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Menu, Moon, MoreHorizontal, RefreshCw, Sun, type LucideIcon } from "lucide-react";
 import { useState, useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -333,6 +333,32 @@ export function EmptyState({
       <h3 className="mt-4 text-base font-semibold text-foreground">{title}</h3>
       <p className="mt-1.5 max-w-sm text-sm text-muted-foreground">{description}</p>
       {action ? <div className="mt-5">{action}</div> : null}
+    </div>
+  );
+}
+
+export function ErrorState({
+  title = "Unable to load data",
+  description = "Could not reach the server. Please check your connection and try again.",
+  onRetry,
+}: {
+  title?: string;
+  description?: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center rounded-xl border border-destructive/30 bg-destructive/5 p-8 text-center sm:p-12">
+      <div className="flex size-12 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+        <AlertTriangle className="size-6" aria-hidden />
+      </div>
+      <h3 className="mt-4 text-base font-semibold text-foreground">{title}</h3>
+      <p className="mt-1.5 max-w-sm text-sm text-muted-foreground">{description}</p>
+      {onRetry ? (
+        <Button type="button" variant="outline" size="sm" onClick={onRetry} className="mt-5 cursor-pointer">
+          <RefreshCw className="mr-1.5 size-3.5" aria-hidden />
+          Try again
+        </Button>
+      ) : null}
     </div>
   );
 }

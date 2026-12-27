@@ -37,6 +37,7 @@ import {
 import { toast } from "sonner";
 import { AuthContext } from "@/context/AuthContext";
 import api from "@/services/api";
+import { useDebounce } from "@/hooks/useDebounce";
 import { useRoomInventory } from "@/hooks/useRoomInventory";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -82,6 +83,7 @@ export default function StudentAdmissionModule() {
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearch = useDebounce(searchQuery.trim(), 350);
   const [admissionFilter, setAdmissionFilter] = useState("ALL");
   const [registrationFilter, setRegistrationFilter] = useState("ALL");
   const [branchFilter, setBranchFilter] = useState("ALL");
@@ -188,7 +190,7 @@ export default function StudentAdmissionModule() {
     } else if (activeTab === "audit") {
       fetchAudit();
     }
-  }, [currentPage, admissionFilter, registrationFilter, branchFilter, yearFilter, activeTab]);
+  }, [currentPage, admissionFilter, registrationFilter, branchFilter, yearFilter, activeTab, debouncedSearch]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -1157,7 +1159,10 @@ export default function StudentAdmissionModule() {
                   type="text"
                   placeholder="Search student by name, PRN, roll no, email, room, or mobile..."
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="h-9.5 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
                 />
               </div>
