@@ -1,0 +1,32 @@
+{
+  "status": "Pending",
+  "lifecycle": "ROUTED",
+  "regular": true,
+  "noticeRoles": [
+    "WARDEN",
+    "HEADWARDEN",
+    "INCHARGE"
+  ],
+  "accessView": [
+    [
+      "floor5",
+      false
+    ],
+    [
+      "floor1",
+      false
+    ],
+    [
+      "head",
+      false
+    ],
+    [
+      "incharge",
+      true
+    ],
+    [
+      "desk",
+      false
+    ]
+  ]
+}

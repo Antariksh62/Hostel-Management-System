@@ -1,0 +1,13 @@
+{
+  "administratorNotePresent": true,
+  "reporterDetailStatus": 200,
+  "reporterListStatus": 200,
+  "reporterCurrentNoteHidden": true,
+  "reporterHistoricalNoteHidden": true,
+  "reporterListPrivateNotesHidden": true,
+  "studentDialogPrivateNoteHidden": true,
+  "internalFlag": true,
+  "legacySocketDrainStatus": 200,
+  "reporterSocketReceived": true,
+  "replayedPrivateNoteHidden": true
+}

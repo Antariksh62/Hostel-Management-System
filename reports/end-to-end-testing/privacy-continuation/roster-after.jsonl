@@ -1,0 +1,1 @@
+{"name":"Full roster sync validates review and commits only a current confirmed audience","status":"PASS","details":{"preview":200,"missingConfirmation":400,"stringConfirmation":400,"invalidRows":400,"stale":400,"commit":200,"revoked":15,"previewDidNotWrite":true}}

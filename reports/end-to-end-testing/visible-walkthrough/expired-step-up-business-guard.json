@@ -1,0 +1,5 @@
+{
+  "status": 403,
+  "reason": "STEPUP_MFA_REQUIRED",
+  "noSessionRevocation": true
+}

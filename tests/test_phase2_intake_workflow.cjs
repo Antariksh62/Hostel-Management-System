@@ -1,5 +1,5 @@
 /**
- * PHASE 2.4 — Category intake fields, after-photo, confirmation, reopen limit, auto-close.
+ * PHASE 2.4 — Category intake fields, after-photo, confirmation, reopen limit, and retention.
  * Requires the backend on :5000.
  */
 const assert = require("assert");
@@ -15,7 +15,7 @@ const Department = require("../backend/models/Department");
 const ComplaintCategory = require("../backend/models/ComplaintCategory");
 const Complaint = require("../backend/models/Complaint");
 const ComplaintEvent = require("../backend/models/ComplaintEvent");
-const { autoCloseAwaitingConfirmation } = require("../backend/utils/intakeWorkflow");
+const { cleanupOldComplaints } = require("../backend/controllers/complaintController");
 
 const BASE_URL = "http://127.0.0.1:5000";
 let passed = 0;
@@ -198,17 +198,18 @@ const tokenFor = (u) => jwt.sign({ id: u._id, role: u.role, email: u.email, toke
             assert.strictEqual(stored.lifecycleState, "CONFIRMED");
         });
 
-        await runTest("6. Auto-close confirms a complaint whose confirmation window has passed", async () => {
+        await runTest("6. Older repairs remain visible and awaiting a student response", async () => {
+            const oldDate = new Date(Date.now() - 181 * 24 * 60 * 60 * 1000);
             const stale = await Complaint.create({
                 title: `P24 stale ${suffix}`, category: catName, description: "old", studentId: student._id, doorNumber: "101",
                 departmentId: deptId, status: "Resolved", lifecycleState: "AWAITING_STUDENT_CONFIRMATION",
-                autoCloseDays: 7, resolvedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+                autoCloseDays: 7, createdAt: oldDate, resolvedAt: oldDate
             });
             created.complaints.push(stale._id);
-            const result = await autoCloseAwaitingConfirmation({ complaintId: stale._id });
-            assert.strictEqual(result.closed, 1);
+            await cleanupOldComplaints({ complaintId: stale._id });
             const stored = await Complaint.findById(stale._id).lean();
-            assert.strictEqual(stored.lifecycleState, "CONFIRMED");
+            assert.strictEqual(stored.lifecycleState, "AWAITING_STUDENT_CONFIRMATION");
+            assert.strictEqual(stored.isArchived, false);
         });
     } finally {
         if (created.complaints.length) {

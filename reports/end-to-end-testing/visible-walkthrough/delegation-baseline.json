@@ -1,0 +1,9 @@
+{
+  "grantedLive": false,
+  "visibleAfterRefresh": true,
+  "unrelatedDuringGrant": false,
+  "afterRevocation": {
+    "targetVisible": true,
+    "dialogOpen": true
+  }
+}

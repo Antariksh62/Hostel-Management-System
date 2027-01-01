@@ -1,0 +1,22 @@
+{
+  "parentStatus": "RESOLVED",
+  "parentLinkedCount": 1,
+  "children": [
+    {
+      "room": "505",
+      "status": "Pending",
+      "lifecycle": "ASSIGNED",
+      "linked": false,
+      "listedInParent": false
+    },
+    {
+      "room": "504",
+      "status": "Resolved",
+      "lifecycle": "AWAITING_STUDENT_CONFIRMATION",
+      "linked": true,
+      "listedInParent": true
+    }
+  ],
+  "studentConfirmAvailable": true,
+  "otherStudentStillPending": true
+}

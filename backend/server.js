@@ -215,7 +215,7 @@ app.use((err, req, res, _next) => {
 });
 
 const http = require("http");
-const { initSocket, getIO } = require("./socket");
+const { initSocket, initMongoSocketAdapter, getIO } = require("./socket");
 
 const server = http.createServer(app);
 server.requestTimeout = Number(process.env.HTTP_REQUEST_TIMEOUT_MS || 60000);
@@ -224,7 +224,7 @@ server.keepAliveTimeout = Number(process.env.HTTP_KEEPALIVE_TIMEOUT_MS || 65000)
 initSocket(server);
 
 // ─── MongoDB & Retention Service ──────────────────────────────────────────────
-const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/hostelDB";
+const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/hostelDB";
 const { cleanupOldComplaints } = require("./controllers/complaintController");
 const { syncRoomOccupancy } = require("./services/roomOccupancyService");
 const { backfillExistingStudents } = require("./services/admissionService");
@@ -255,6 +255,12 @@ mongoose.connect(MONGO_URI, {
             logger.info(`[Database] Topology: ${topo.topologyType}${topo.setName ? ` (${topo.setName})` : ""} | Multi-document ACID transactions: SUPPORTED`);
         } else {
             logger.warn(`[Database] Topology: ${topo.topologyType} | Multi-document ACID transactions: NOT SUPPORTED (standalone fallback active; deploy a replica set for ACID multi-document writes)`);
+        }
+        if (process.env.SOCKET_MONGO_ADAPTER === "true") {
+            if (!topo.supportsTransactions) throw new Error("SOCKET_MONGO_ADAPTER requires a replica set or sharded cluster");
+            await initMongoSocketAdapter(mongoose.connection.db);
+            logger.info("[Socket] MongoDB adapter enabled");
+            startServer();
         }
         const { runScheduledJob } = require("./utils/jobScheduler");
         const { evaluateEscalations, generateDailyOperationalReport } = require("./services/escalationService");
@@ -290,7 +296,6 @@ mongoose.connect(MONGO_URI, {
             await runScheduledJob("SLA_BREACH_SCAN", async () => ({ newlyBreached: await checkSLABreaches() }), { leaseMs: 4 * 60 * 1000 });
             await runScheduledJob("OVERDUE_ACK_SCAN", async () => ({ newlyFlagged: await checkOverdueAcknowledgements() }), { leaseMs: 4 * 60 * 1000 });
             await runScheduledJob("SLA_ESCALATION_SCAN", evaluateEscalations, { leaseMs: 4 * 60 * 1000 });
-            await runScheduledJob("INTAKE_AUTOCLOSE_SCAN", () => require("./utils/intakeWorkflow").autoCloseAwaitingConfirmation(), { leaseMs: 4 * 60 * 1000 });
         };
         const runCycleSafely = () => run5MinCycle().catch(err => logger.error("[JobScheduler] 5-minute cycle error:", { error: err.message }));
 
@@ -317,7 +322,10 @@ mongoose.connect(MONGO_URI, {
 
 // ─── Start ────────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => logger.info(`🚀 Server & Socket.IO running on port ${PORT}`));
+function startServer() {
+    server.listen(PORT, () => logger.info(`🚀 Server & Socket.IO running on port ${PORT}`));
+}
+if (process.env.SOCKET_MONGO_ADAPTER !== "true") startServer();
 
 // ─── Process Lifecycle & Graceful Shutdown ─────────────────────────────────────
 const handleShutdown = async (signal) => {

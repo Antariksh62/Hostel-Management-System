@@ -5,6 +5,7 @@ const jwt = require("jsonwebtoken");
 const Complaint = require("../models/Complaint");
 const AntiRaggingCase = require("../models/AntiRaggingCase");
 const { User } = require("../models/User");
+const { canViewComplaint } = require("../services/complaintVisibility");
 
 const getRefreshSecret = () => process.env.JWT_REFRESH_SECRET || (process.env.JWT_SECRET + "_refresh_secret_key");
 
@@ -22,7 +23,7 @@ async function authenticateMediaRequest(req) {
             }
             const user = await User.findById(
                 decoded.id,
-                "role isActive departmentId authorizedDepartments dashboardPermissions grantedPermissions revokedPermissions prn doorNumber tokenInvalidBefore"
+                "role isActive departmentId authorizedDepartments dashboardPermissions grantedPermissions revokedPermissions assignedFloors assignedBlocks prn doorNumber tokenInvalidBefore"
             ).lean();
             if (!user || user.isActive === false) {
                 return { error: "Account inactive or unauthorized", status: 403, code: "ACCOUNT_DEACTIVATED" };
@@ -45,7 +46,7 @@ async function authenticateMediaRequest(req) {
             }
             const user = await User.findById(
                 decoded.id,
-                "role isActive departmentId authorizedDepartments dashboardPermissions grantedPermissions revokedPermissions prn doorNumber refreshTokenHash"
+                "role isActive departmentId authorizedDepartments dashboardPermissions grantedPermissions revokedPermissions assignedFloors assignedBlocks prn doorNumber refreshTokenHash"
             ).lean();
             if (!user || user.isActive === false) {
                 return { error: "Account inactive or unauthorized", status: 403, code: "ACCOUNT_DEACTIVATED" };
@@ -67,7 +68,7 @@ async function authenticateMediaRequest(req) {
  * Protects ALL uploaded media files.
  * - Unauthenticated requests are rejected (HTTP 401).
  * - Confidential / Anti-Ragging evidence is strictly isolated to Anti-Ragging clearance + owner.
- * - Standard complaint media is accessible only to authorized management, assigned/department staff, or the complaint owner/roommate.
+ * - Standard complaint media is accessible to authorized management, assigned/department staff, or the complaint owner.
  */
 async function protectedMediaMiddleware(req, res, _next) {
     try {
@@ -98,7 +99,7 @@ async function protectedMediaMiddleware(req, res, _next) {
                     { beforePhotos: relativeUrl },
                     { afterPhotos: relativeUrl }
                 ]
-            }).select("isAntiRagging isConfidential category studentId departmentId assignedTo doorNumber").lean(),
+            }).select("isAntiRagging isConfidential isSecurity securityDeskIntake category studentId departmentId assignedTo doorNumber").lean(),
             AntiRaggingCase.findOne({
                 $or: [
                     { "evidenceMedia.url": relativeUrl },
@@ -131,37 +132,17 @@ async function protectedMediaMiddleware(req, res, _next) {
             });
         }
 
-        // Standard complaint media authorization
-        if (["MAIN_ADMIN", "INCHARGE", "HEADWARDEN", "WARDEN"].includes(user.role)) {
+        if (complaint?.securityDeskIntake) {
+            const isReporter = String(complaint.studentId) === String(user._id);
+            if (isReporter || user.role === "SECURITY" || user.dashboardPermissions?.includes("SECURITY")) {
+                return res.sendFile(filePath);
+            }
+            return res.status(403).json({ message: "Access denied: Security report evidence is restricted." });
+        }
+
+        if (await canViewComplaint(user, complaint)) {
             return res.sendFile(filePath);
         }
-
-        if (!complaint) {
-            return res.status(403).json({ message: "Access denied: Insufficient permissions for unlinked media" });
-        }
-
-        if (user.role === "WIFI_INCHARGE" || user.role === "STAFF") {
-            const isAssigned = complaint.assignedTo && String(complaint.assignedTo) === String(user._id);
-            const deptIdStr = String(complaint.departmentId || "");
-            const isDeptMember = deptIdStr && (
-                deptIdStr === String(user.departmentId || "") ||
-                (user.authorizedDepartments || []).map(String).includes(deptIdStr)
-            );
-            if (isAssigned || isDeptMember || user.role === "WIFI_INCHARGE") {
-                return res.sendFile(filePath);
-            }
-            return res.status(403).json({ message: "Access denied: Media belongs to another department" });
-        }
-
-        if (user.role === "STUDENT") {
-            const isOwner = complaint.studentId && String(complaint.studentId) === String(user._id);
-            const isRoommate = Boolean(user.doorNumber && complaint.doorNumber && user.doorNumber === complaint.doorNumber);
-            if (isOwner || isRoommate) {
-                return res.sendFile(filePath);
-            }
-            return res.status(403).json({ message: "Access denied: You can only view attachments for your own room's complaints" });
-        }
-
         return res.status(403).json({ message: "Access denied" });
     } catch (err) {
         return res.status(500).json({ message: "Server error serving media", error: err.message });

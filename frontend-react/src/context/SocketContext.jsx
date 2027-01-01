@@ -1,18 +1,15 @@
-import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
+import React, { useContext, useEffect, useState, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { useQueryClient } from '@tanstack/react-query';
 import { AuthContext } from './AuthContext';
 
-const SocketContext = createContext({
-    socket: null,
-    isConnected: false,
-    isReconnecting: false
-});
+import { SocketContext } from "./socket-context";
 
 export const SocketProvider = ({ children }) => {
-    const { user } = useContext(AuthContext);
+    const { user, loading, revalidateUser } = useContext(AuthContext);
     const queryClient = useQueryClient();
-    const [socket, setSocket] = useState(null);
+    const [connection, setConnection] = useState(null);
+    const socket = connection?.user === user ? connection.socket : null;
     const [isConnected, setIsConnected] = useState(false);
     const [isReconnecting, setIsReconnecting] = useState(false);
 
@@ -23,15 +20,8 @@ export const SocketProvider = ({ children }) => {
     useEffect(() => {
         const token = sessionStorage.getItem('token');
 
-        if (!user || !token) {
-            if (socket) {
-                socket.disconnect();
-                setSocket(null);
-                setIsConnected(false);
-                setIsReconnecting(false);
-            }
-            return;
-        }
+        if (!user || !token || loading) return;
+        let disposed = false;
 
         // Initialize single Socket.IO connection
         const socketUrl =
@@ -55,7 +45,7 @@ export const SocketProvider = ({ children }) => {
         const originalOnevent = socketInstance.onevent.bind(socketInstance);
         socketInstance.onevent = function (packet) {
             const args = packet.data || [];
-            const [eventName, payload] = args;
+            const [, payload] = args;
 
             if (payload && typeof payload === 'object') {
                 // 1. Stable eventId deduplication
@@ -89,6 +79,7 @@ export const SocketProvider = ({ children }) => {
         };
 
         socketInstance.on('connect', () => {
+            setConnection({ user, socket: socketInstance });
             setIsConnected(true);
             setIsReconnecting(false);
 
@@ -101,8 +92,9 @@ export const SocketProvider = ({ children }) => {
         socketInstance.on('disconnect', (reason) => {
             setIsConnected(false);
             if (reason === 'io server disconnect' && sessionStorage.getItem('token')) {
-                // Reconnect only if a session token still exists (otherwise session was revoked)
-                socketInstance.connect();
+                revalidateUser().finally(() => {
+                    if (!disposed && sessionStorage.getItem('token')) socketInstance.connect();
+                });
             }
         });
 
@@ -127,19 +119,15 @@ export const SocketProvider = ({ children }) => {
             }
         });
 
-        setSocket(socketInstance);
-
         return () => {
+            disposed = true;
             socketInstance.disconnect();
         };
-    }, [user, queryClient]);
+    }, [user, loading, queryClient, revalidateUser]);
 
     return (
-        <SocketContext.Provider value={{ socket, isConnected, isReconnecting }}>
+        <SocketContext.Provider value={{ socket, isConnected: Boolean(socket && isConnected), isReconnecting: Boolean(socket && isReconnecting) }}>
             {children}
         </SocketContext.Provider>
     );
 };
-
-export const useSocket = () => useContext(SocketContext);
-export default SocketContext;

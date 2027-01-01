@@ -47,6 +47,7 @@ export interface NavItem {
   badge?: string | number;
   badgeVariant?: "default" | "secondary" | "destructive" | "outline";
   isExternal?: boolean;
+  to?: string;
 }
 
 export const INCHARGE_NAV_ITEMS: NavItem[] = [
@@ -98,7 +99,7 @@ export function HostelSidebar({
 
   const handleNavClick = (item: NavItem) => {
     if (item.isExternal) {
-      navigate("/wifi-dashboard");
+      navigate(item.to || "/wifi-dashboard");
       return;
     }
     if (onSelectTab) {
@@ -221,6 +222,8 @@ export function HostelSidebar({
         <button
           type="button"
           onClick={onToggle}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!collapsed}
           className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none cursor-pointer"
         >
           {collapsed ? (
@@ -500,7 +503,7 @@ export function TopBar({
                       onClick={() => {
                         setMobileNavOpen(false);
                         if (item.isExternal) {
-                          navigate("/wifi-dashboard");
+                          navigate(item.to || "/wifi-dashboard");
                         } else if (onSelectTab) {
                           onSelectTab(item.id);
                         } else {

@@ -1,0 +1,17 @@
+{
+  "initialHealthyFixtureNoWarning": true,
+  "oneAffectedRoomWarning": true,
+  "capacityExceptionApi": {
+    "rows": [
+      "Room 504 Over Capacity (3/2)"
+    ],
+    "status": 200
+  },
+  "restoredFixtureWarningCleared": true,
+  "outboxView": [
+    "Drain Outbox",
+    "OUTBOX_RECOVERY",
+    "Pending Outbox: 0",
+    "Outbox drained: 0 event(s) recovered"
+  ]
+}

@@ -1,20 +1,23 @@
-import React, { useContext } from "react";
+import React, { useContext, useEffect } from "react";
 import { Outlet, useNavigate } from "react-router-dom";
 import { Activity, History, User, Wrench, Building2, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AppShell } from "@/components/hms/app-shell";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import AdminNotificationBell from "@/components/notifications/AdminNotificationBell";
 import { AuthContext } from "@/context/AuthContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 
 export default function StaffLayout() {
   const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
   const { t } = useTranslation();
+  const { socket } = useSocket();
+  const queryClient = useQueryClient();
 
   const { data: deptInfo } = useQuery({
     queryKey: ["staff-department-info"],
@@ -22,9 +25,23 @@ export default function StaffLayout() {
     staleTime: 30000
   });
 
+  useEffect(() => {
+    if (!socket) return;
+    const refreshMembership = () => {
+      queryClient.invalidateQueries({ queryKey: ["staff-department-info"] });
+      queryClient.invalidateQueries({ queryKey: ["staff-department-colleagues"] });
+    };
+    socket.on("staff:work-scope-changed", refreshMembership);
+    socket.on("connect", refreshMembership);
+    return () => {
+      socket.off("staff:work-scope-changed", refreshMembership);
+      socket.off("connect", refreshMembership);
+    };
+  }, [socket, queryClient]);
+
   const deptName = deptInfo?.department?.name || user?.department || "Maintenance";
   const deptCode = deptInfo?.department?.code || user?.departmentCode || "";
-  const isSupervisor = Boolean(deptInfo?.isSupervisor || user?.isSupervisor);
+  const isSupervisor = Boolean(deptInfo?.isSupervisor ?? user?.isSupervisor);
   const designation = user?.designation || user?.staffRole || "Technician";
   const activeModules = Array.isArray(deptInfo?.department?.modules) && deptInfo.department.modules.length > 0
     ? deptInfo.department.modules
@@ -34,7 +51,7 @@ export default function StaffLayout() {
     ...(!activeModules || activeModules.includes("assigned_work")
       ? [{ to: "/staff-dashboard", label: t("nav.my_work", "My work"), icon: Wrench }]
       : []),
-    ...(!activeModules || activeModules.includes("heatmap")
+    ...(!activeModules || activeModules.includes("spatial_map") || activeModules.includes("heatmap")
       ? [{ to: "/staff-dashboard/heatmap", label: t("nav.service_monitor", "Floor Heat Map"), icon: Activity }]
       : []),
     ...(!activeModules || activeModules.includes("work_history")

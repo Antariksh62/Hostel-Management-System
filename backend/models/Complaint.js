@@ -9,6 +9,7 @@ const StatusEventSchema = new mongoose.Schema({
     note: { type: String, default: "" },       // e.g. "Assigned to Ravi Kumar"
     actor: { type: String, default: "" },       // Role or name of actor
     actorId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }, // immutable user ID of who performed action
+    isInternal: { type: Boolean, default: false },
     staffId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }  // specific staff member performing/assigned to work
 }, { _id: false });
 
@@ -64,6 +65,9 @@ const ComplaintSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    securityDeskIntake: { type: Boolean, default: false },
+    securityAcknowledgedAt: { type: Date, default: null },
+    securityAcknowledgedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     quickCategory: {
         type: String,
         default: null
@@ -182,6 +186,7 @@ const ComplaintSchema = new mongoose.Schema({
         addedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
         addedByName: { type: String, default: "Staff" },
         addedAt: { type: Date, default: Date.now },
+        isInternal: { type: Boolean, default: false },
         attachments: [{ type: String }]
     }],
     beforePhotos: [{ type: String }],
@@ -213,6 +218,12 @@ ComplaintSchema.index({ departmentId: 1, assignedTo: 1, status: 1, createdAt: -1
 ComplaintSchema.index({ isConfidential: 1 });
 ComplaintSchema.index({ isAntiRagging: 1 });
 ComplaintSchema.index({ isSecurity: 1 });
+ComplaintSchema.virtual("securityIncident", {
+    ref: "SecurityIncident",
+    localField: "_id",
+    foreignField: "sourceComplaintId",
+    justOne: true
+});
 ComplaintSchema.index({ lifecycleState: 1 });
 ComplaintSchema.index({ category: 1, status: 1, createdAt: -1 });
 ComplaintSchema.index({ assignedTo: 1, status: 1, createdAt: -1 });

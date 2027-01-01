@@ -1,0 +1,12 @@
+{
+  "window": "Last 14 days",
+  "incoming": 6,
+  "openOnly": 3,
+  "openPending": 3,
+  "openResolved": 0,
+  "visibleComplaintIds": [
+    "#020B98",
+    "#1C10E5",
+    "#1C10E3"
+  ]
+}

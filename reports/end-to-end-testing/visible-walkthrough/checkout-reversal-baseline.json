@@ -1,0 +1,19 @@
+{
+  "response": {
+    "message": "Check-out reversed for QA Visible Residency.",
+    "room": "",
+    "status": 200
+  },
+  "student": {
+    "_id": "6b36c957d49902be298c780d",
+    "doorNumber": "507",
+    "isHostelResident": true,
+    "hostelAdmissionStatus": "ACTIVE"
+  },
+  "roster": {
+    "_id": "6b36c90bd85702574f1c10e2",
+    "doorNumber": "508",
+    "isHostelResident": true,
+    "departureDate": null
+  }
+}

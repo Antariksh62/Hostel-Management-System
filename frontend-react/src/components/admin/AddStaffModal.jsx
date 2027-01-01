@@ -165,7 +165,7 @@ export default function AddStaffModal({
       link.remove();
       window.URL.revokeObjectURL(url);
       toast.success("Excel template downloaded");
-    } catch (err) {
+    } catch {
       toast.error("Failed to download template");
     } finally {
       setIsDownloadingTemplate(false);

@@ -68,7 +68,7 @@ const ACTION_LABELS = {
   ANTI_RAGGING_REPORT_EXPORTED: { label: "Case Report Exported", color: "bg-purple-50 text-purple-700 border-purple-200" }
 };
 
-export function formatActionLabel(action) {
+function formatActionLabel(action) {
   if (ACTION_LABELS[action]) return ACTION_LABELS[action];
   return {
     label: action ? action.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : "Audit Event",
@@ -76,7 +76,7 @@ export function formatActionLabel(action) {
   };
 }
 
-export function formatDetailsDescription(log) {
+function formatDetailsDescription(log) {
   const { action, details = {} } = log;
   if (!details || Object.keys(details).length === 0) {
     return "Administrative operation recorded.";
@@ -143,7 +143,7 @@ export function formatDetailsDescription(log) {
 
   // Fallback: summarize top key-value pairs cleanly
   const entries = Object.entries(details)
-    .filter(([k, v]) => v !== undefined && v !== null && typeof v !== "object")
+    .filter(([, v]) => v !== undefined && v !== null && typeof v !== "object")
     .map(([k, v]) => `${k}: ${v}`);
   if (entries.length > 0) {
     return entries.slice(0, 3).join(" · ");
@@ -480,7 +480,7 @@ export default function AuditLogsView({ onTargetClick }) {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
                     {Object.entries(redactSensitiveDetails(selectedLog.details))
-                      .filter(([_, v]) => v !== undefined && v !== null && typeof v !== "object")
+                      .filter(([, v]) => v !== undefined && v !== null && typeof v !== "object")
                       .map(([key, val]) => (
                         <div key={key} className="flex justify-between items-center p-2 rounded-lg bg-muted/30 border border-border/50">
                           <span className="text-muted-foreground font-mono text-[11px]">

@@ -139,7 +139,7 @@ export default function SharedIncidentModal({ isOpen, onClose }) {
               <FileCheck className="size-10 text-muted-foreground/50 mb-2" />
               <p className="text-sm font-semibold">No active or proposed shared incidents</p>
               <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-                When 5 or more rooms report water or electricity issues within 10 minutes, the detector will propose an incident here for Warden review.
+                When enough rooms report the same water or electricity issue within the configured time window, a proposed incident appears here for Warden review.
               </p>
             </div>
           ) : (

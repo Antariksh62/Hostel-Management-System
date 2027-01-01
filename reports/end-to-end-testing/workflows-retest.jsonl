@@ -1,0 +1,17 @@
+{"name":"Student OTP domain and eligibility","status":"PASS","details":{"externalNotOnRoster":403,"institutionalNonresidentOtp":200}}
+{"name":"OTP expiry","status":"PASS","details":{"status":400,"message":"OTP has expired. Please request a new one."}}
+{"name":"OTP attempts","status":"PASS","details":{"statuses":[400,400,400,400,429],"correctAfterLimit":400}}
+{"name":"Returning OTP and one-time use","status":"PASS","details":{"sent":200,"verified":200,"replay":400,"profileComplete":true}}
+{"name":"Authentication and role-denial contracts","status":"PASS","details":{"invalid":400,"noSession":401,"badSession":401,"studentAdmin":403,"wardenAdmissions":403}}
+{"name":"Maintenance creation, retry, routing and handler assignment","status":"PASS","details":{"first":201,"retry":200,"staffQueue":200,"lifecycle":"ASSIGNED","id":"6b352b77a84a9ef597f18bac"}}
+{"name":"Staff start, resolution, student confirmation and persisted events","status":"PASS","details":{"started":200,"done":200,"student":200,"history":6}}
+{"name":"Wi-Fi specialist queue and progress propagation","status":"PASS","details":{"queue":200,"progress":200,"resolution":200,"lifecycle":"RESOLVED"}}
+{"name":"Student Security report delivery to the desk without Warden alert","status":"PASS","details":{"desk":200,"linked":true,"wardenAlertsBeforeEscalation":0,"ack":200,"incident":"6b352b79b9ffaa8911d500c1","escalation":200,"studentOutcome":"RESOLVED"}}
+{"name":"Approved default Anti-Ragging viewers","status":"PASS","details":{"main":200,"incharge":200,"warden":403,"student":403}}
+{"name":"Head Warden admission roster, workbook template and linked student","status":"PASS","details":{"roster":200,"template":200,"bytes":6751,"registration":"REGISTERED"}}
+{"name":"Open jobs block both department disable entry points","status":"PASS","details":{"toggle":409,"patch":409,"active":true,"afterTransfer":200}}
+{"name":"Unanswered repaired item remains awaiting response after configured deadline","status":"PASS","details":{"waiting":"AWAITING_STUDENT_CONFIRMATION","history":0}}
+{"name":"Historical repair awaiting a reply remains available after retention","status":"PASS","details":{"awaiting":"AWAITING_STUDENT_CONFIRMATION","isArchived":false}}
+{"name":"Daily analytics includes selected IST date and counts only Electrical","status":"PASS","details":{"date":"2026-11-07","count":5,"electrical":1}}
+{"name":"Logout clears refresh session","status":"PASS","details":{"logout":200,"refresh":403}}
+{"name":"Deleted test identity cannot use its previous session","status":"PASS","details":{"afterRemoval":401}}

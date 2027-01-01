@@ -5,7 +5,10 @@ const ResidentAuditLog = require("../models/ResidentAuditLog");
 const { ALL_ROOMS, ROOMS_BY_FLOOR, isValidRoom, getFloorFromRoom, getRoomsByFloor, getConfiguredCapacity, MAX_STUDENTS_PER_ROOM } = require("../utils/hostelRooms");
 const { checkRoomCapacity, assignStudentRoomAtomic, calculateBatchProjections } = require("../services/roomOccupancyService");
 const logger = require("../utils/logger");
+const { getMongoTopologyStatus } = require("../utils/mongoTopology");
 const { hasAntiRaggingAccess, scopeConfidential } = require("../utils/antiRaggingAccess");
+const { complaintVisibility } = require("../services/complaintVisibility");
+const TERM_ACTIONS = ["RENEW", "CHECK_OUT", "MARK_EXPIRED"];
 
 // Helper to escape regex input
 function escapeRegex(text) {
@@ -270,7 +273,7 @@ exports.getResidentById = async (req, res) => {
         }).lean();
 
         // Query recent complaints submitted by the student (strictly anti-ragging isolated)
-        const complaintFilter = { studentId: student._id };
+        const complaintFilter = { studentId: student._id, $and: [await complaintVisibility(req.user)] };
         if (!hasAntiRaggingAccess(req.user)) {
             complaintFilter.isAntiRagging = { $ne: true };
             complaintFilter.isConfidential = { $ne: true };
@@ -556,14 +559,27 @@ exports.updateResidentRoom = async (req, res) => {
         const admin = await User.findById(req.user.id);
         const adminName = admin ? (admin.name || admin.email) : "Administrator";
 
-        // Concurrency-safe atomic reservation enforcing the room's configured capacity
-        const assignResult = await assignStudentRoomAtomic({
+        const applyTransfer = (session = null) => assignStudentRoomAtomic({
             studentId: student._id,
             newRoom: cleanRoom,
             previousRoom: student.doorNumber || null,
             adminName,
-            reason: reason.trim()
+            reason: reason.trim(),
+            updateAdmissionRoster: true,
+            session
         });
+        const { supportsTransactions } = await getMongoTopologyStatus();
+        let assignResult;
+        if (supportsTransactions) {
+            const session = await mongoose.startSession();
+            try {
+                assignResult = await session.withTransaction(() => applyTransfer(session));
+            } finally {
+                await session.endSession();
+            }
+        } else {
+            assignResult = await applyTransfer();
+        }
 
         // Audit the room update
         await ResidentAuditLog.create({
@@ -619,7 +635,9 @@ exports.getResidentComplaints = async (req, res) => {
             quickCategory: { $ne: "WIFI_NOT_WORKING" }
         };
 
-        const complaints = await Complaint.find(scopeConfidential(filter, req.user))
+        const scoped = scopeConfidential(filter, req.user);
+        scoped.$and = [...(scoped.$and || []), await complaintVisibility(req.user)];
+        const complaints = await Complaint.find(scoped)
             .populate("assignedTo", "name email role staffRole")
             .populate("incidentId", "incidentNumber title status")
             .sort({ createdAt: -1 })
@@ -875,10 +893,11 @@ exports.exportResidentsCSV = async (req, res) => {
         const filter = { role: "STUDENT" };
 
         if (floor) {
-            const fNum = parseInt(floor, 10);
-            if ([1, 2, 3, 4, 5].includes(fNum)) {
-                filter.doorNumber = { $in: getRoomsByFloor(fNum) };
+            const fNum = Number(floor);
+            if (![1, 2, 3, 4, 5].includes(fNum)) {
+                return res.status(400).json({ message: "Choose a valid floor from 1 through 5." });
             }
+            filter.$and = [{ doorNumber: { $in: getRoomsByFloor(fNum) } }];
         }
         if (branch) filter.branch = String(branch).trim().toUpperCase();
         if (year) filter.year = String(year).trim().toUpperCase();
@@ -920,8 +939,8 @@ exports.exportResidentsCSV = async (req, res) => {
                 sanitizeCSVCell(s.prn || ""),
                 sanitizeCSVCell(s.branch || ""),
                 sanitizeCSVCell(s.doorNumber || ""),
-                sanitizeCSVCell(s.guardianPhone || ""),
-                sanitizeCSVCell(s.mobileNumber || ""),
+                sanitizeCSVCell(""),
+                sanitizeCSVCell(""),
                 sanitizeCSVCell(s.fullName || s.name || ""),
                 sanitizeCSVCell(s.rollNumber || ""),
                 sanitizeCSVCell(s.email || ""),
@@ -951,6 +970,7 @@ exports.exportResidentsCSV = async (req, res) => {
 
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
         res.setHeader("Content-Disposition", 'attachment; filename="hostel_residents_export.csv"');
+        res.setHeader("Cache-Control", "no-store");
         res.status(200).send(csvContent);
     } catch (err) {
         logger.error("exportResidentsCSV error:", err);
@@ -1009,14 +1029,8 @@ exports.previewImportResidentsCSV = async (req, res) => {
             return clean;
         });
 
-        // Compute projected room occupancy across all 77 rooms
-        const { roomProjections, overCapacityRooms } = calculateBatchProjections(sanitizedRows, existingStudents);
-
         const seenPRNsInFile = new Set();
         const previewRecords = [];
-        let roomChangesCount = 0;
-        let unchangedCount = 0;
-        let errorCount = 0;
 
         sanitizedRows.forEach((row, index) => {
             const rawPRN = String(row.PRN || row.prn || "").trim();
@@ -1053,9 +1067,6 @@ exports.previewImportResidentsCSV = async (req, res) => {
                 recordErrors.push("Missing required field: Room");
             } else if (!isValidRoom(rawRoom)) {
                 recordErrors.push(`Invalid room '${rawRoom}'. Must be a room in the hostel inventory`);
-            } else if (overCapacityRooms.has(rawRoom)) {
-                const proj = overCapacityRooms.get(rawRoom);
-                recordErrors.push(`Room ${rawRoom} would exceed maximum capacity of ${proj.maxCapacity} students (existing: ${proj.existingOccupancy}, additions: +${proj.proposedAdditions}, removals: -${proj.proposedRemovals}, projected: ${proj.projectedOccupancy})`);
             }
 
             // 4. Parent Contact Number Validation
@@ -1075,7 +1086,6 @@ exports.previewImportResidentsCSV = async (req, res) => {
             }
 
             const isError = recordErrors.length > 0;
-            if (isError) errorCount++;
 
             let hasRoomChange = false;
             let hasBranchChange = false;
@@ -1095,7 +1105,6 @@ exports.previewImportResidentsCSV = async (req, res) => {
 
                 if (rawRoom && rawRoom !== matchedStudent.doorNumber) {
                     hasRoomChange = true;
-                    roomChangesCount++;
                 }
                 if (rawBranch && rawBranch !== matchedStudent.branch) {
                     hasBranchChange = true;
@@ -1105,10 +1114,6 @@ exports.previewImportResidentsCSV = async (req, res) => {
                 }
                 if (cleanStudentDigits && cleanStudentDigits !== (matchedStudent.mobileNumber || "")) {
                     hasStudentPhoneChange = true;
-                }
-
-                if (!isError && !hasRoomChange && !hasBranchChange && !hasParentPhoneChange && !hasStudentPhoneChange) {
-                    unchangedCount++;
                 }
             }
 
@@ -1130,7 +1135,7 @@ exports.previewImportResidentsCSV = async (req, res) => {
                 newStudentPhoneMasked: maskPhoneNumber(cleanStudentDigits),
                 hasStudentPhoneChange,
                 cleanData: !isError ? {
-                    prn: rawPRN,
+                    prn: matchedStudent.prn,
                     branch: rawBranch,
                     room: rawRoom,
                     parentPhone: cleanParentDigits,
@@ -1141,15 +1146,27 @@ exports.previewImportResidentsCSV = async (req, res) => {
             });
         });
 
+        const proposedChanges = previewRecords.filter(record => record.isValid).map(record => record.cleanData);
+        const { overCapacityRooms } = calculateBatchProjections(proposedChanges, existingStudents);
+        for (const record of previewRecords) {
+            const projection = overCapacityRooms.get(record.newRoom);
+            if (!record.isValid || !projection) continue;
+            record.errors.push(`Room ${record.newRoom} would exceed maximum capacity of ${projection.maxCapacity} students (projected: ${projection.projectedOccupancy})`);
+            record.isValid = false;
+            record.cleanData = null;
+        }
+        const valid = previewRecords.filter(record => record.isValid);
+
         // PREVIEW ONLY: Does not modify database
         res.json({
             previewId: `prev_${Date.now()}`,
             summary: {
                 totalRows: rows.length,
-                validRows: rows.length - errorCount,
-                roomChangesCount,
-                unchangedCount,
-                errorCount,
+                validRows: valid.length,
+                roomChangesCount: valid.filter(record => record.hasRoomChange).length,
+                unchangedCount: valid.filter(record => !record.hasRoomChange && !record.hasBranchChange &&
+                    !record.hasParentPhoneChange && !record.hasStudentPhoneChange).length,
+                errorCount: rows.length - valid.length,
                 maxStudentsPerRoom: MAX_STUDENTS_PER_ROOM,
                 overCapacityRoomsCount: overCapacityRooms.size
             },
@@ -1195,6 +1212,9 @@ exports.confirmImportResidentsCSV = async (req, res) => {
         let appliedCount = 0;
         let failedCount = 0;
         const failedDetails = [];
+        const normalizedPRNs = new Set();
+        const StudentRoster = require("../models/StudentRoster");
+        const { supportsTransactions } = await getMongoTopologyStatus();
 
         // Batch projected occupancy validation: reject entire import if any room would exceed 2
         const existingStudents = await Student.find({ role: "STUDENT" }).lean();
@@ -1248,28 +1268,49 @@ exports.confirmImportResidentsCSV = async (req, res) => {
                     continue;
                 }
 
-                const student = await Student.findOne({ prn, role: "STUDENT" });
-                if (!student) {
+                const normalizedPRN = prn.toLowerCase();
+                if (normalizedPRNs.has(normalizedPRN)) {
                     failedCount++;
-                    failedDetails.push({ prn, error: "Student not found" });
+                    failedDetails.push({ prn, error: "Duplicate PRN in CSV file" });
                     continue;
                 }
+                normalizedPRNs.add(normalizedPRN);
 
-                // Apply mapped fields:
-                student.branch = branch;
-                student.guardianPhone = parentPhone;
-                student.mobileNumber = studentPhone;
-                await student.save();
-
-                // Room reassignment with atomic reservation and history preservation
-                if (room !== (student.doorNumber || "")) {
-                    await assignStudentRoomAtomic({
-                        studentId: student._id,
-                        newRoom: room,
-                        previousRoom: student.doorNumber || null,
-                        adminName,
-                        reason: "Bulk CSV Import"
-                    });
+                const applyRow = async (session = null) => {
+                    let student = await Student.findOne({ prn, role: "STUDENT" }).session(session);
+                    if (!student) throw new Error("Student not found");
+                    if (room !== (student.doorNumber || "")) {
+                        const allocation = await assignStudentRoomAtomic({
+                            studentId: student._id,
+                            newRoom: room,
+                            previousRoom: student.doorNumber || null,
+                            adminName,
+                            reason: "Bulk CSV Import",
+                            updateAdmissionRoster: true,
+                            session
+                        });
+                        student = allocation.student;
+                    }
+                    student.branch = branch;
+                    student.guardianPhone = parentPhone;
+                    student.mobileNumber = studentPhone;
+                    await student.save({ session });
+                    await StudentRoster.updateOne({
+                        admissionStatus: { $in: ["APPROVED", "PENDING_APPROVAL"] },
+                        $or: [{ userId: student._id }, { userId: null, email: student.email }]
+                    }, {
+                        $set: { doorNumber: room, branch, parentMobile: parentPhone, studentMobile: studentPhone }
+                    }, { session });
+                };
+                if (supportsTransactions) {
+                    const session = await mongoose.startSession();
+                    try {
+                        await session.withTransaction(() => applyRow(session));
+                    } finally {
+                        await session.endSession();
+                    }
+                } else {
+                    await applyRow();
                 }
 
                 appliedCount++;
@@ -1333,6 +1374,7 @@ exports.checkoutResident = async (req, res) => {
 
         const openComplaints = await Complaint.find(scopeConfidential({
             studentId: student._id,
+            $and: [await complaintVisibility(req.user)],
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
         }, req.user)).select("title status category createdAt").lean();
@@ -1460,9 +1502,8 @@ exports.previewBulkTermTurnover = async (req, res) => {
         if (!Array.isArray(residentIds) || residentIds.length === 0) {
             return res.status(400).json({ message: "Select at least one resident for term turnover preview." });
         }
-        const validActions = ["RENEW", "CHECK_OUT", "MARK_EXPIRED"];
-        if (!validActions.includes(action)) {
-            return res.status(400).json({ message: `Invalid action. Allowed: ${validActions.join(", ")}` });
+        if (!TERM_ACTIONS.includes(action)) {
+            return res.status(400).json({ message: `Invalid action. Allowed: ${TERM_ACTIONS.join(", ")}` });
         }
 
         const students = await Student.find({ _id: { $in: residentIds }, role: "STUDENT" })
@@ -1471,6 +1512,7 @@ exports.previewBulkTermTurnover = async (req, res) => {
 
         const openComplaints = await Complaint.find(scopeConfidential({
             studentId: { $in: students.map(s => s._id) },
+            $and: [await complaintVisibility(req.user)],
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
         }, req.user)).select("studentId").lean();
@@ -1518,58 +1560,91 @@ exports.applyBulkTermTurnover = async (req, res) => {
         if (!Array.isArray(residentIds) || residentIds.length === 0) {
             return res.status(400).json({ message: "residentIds array is required." });
         }
+        if (!TERM_ACTIONS.includes(action)) {
+            return res.status(400).json({ message: `Invalid action. Allowed: ${TERM_ACTIONS.join(", ")}` });
+        }
 
         const adminName = req.user?.name || req.user?.email || "Administrator";
         const { vacateStudentRoomAtomic } = require("../services/roomOccupancyService");
         const { disconnectUserSockets } = require("../socket");
+        const StudentRoster = require("../models/StudentRoster");
+        const supportsTransactions = (await require("../utils/mongoTopology").getMongoTopologyStatus()).supportsTransactions;
         const now = new Date();
-        let updatedCount = 0;
+        const apply = async (session = null) => {
+            const students = await Student.find({ _id: { $in: residentIds }, role: "STUDENT" }).session(session);
+            const options = { session, runValidators: true };
 
-        for (const rid of residentIds) {
-            const student = await Student.findOne({ _id: rid, role: "STUDENT" });
-            if (!student) continue;
+            for (const student of students) {
+                const rosterFilter = { $or: [{ userId: student._id }, { email: student.email }] };
+                let changes;
+                let current;
+                if (action === "RENEW") {
+                    changes = {
+                        ...(academicTerm ? { academicTerm: academicTerm.trim() } : {}),
+                        ...(["FY", "SY", "TY"].includes(nextYear) ? { year: nextYear } : {}),
+                        isHostelResident: true,
+                        departureDate: null
+                    };
+                    current = { ...changes, hostelAdmissionStatus: "ACTIVE", checkoutReason: "" };
+                } else {
+                    changes = { departureDate: now };
+                    current = { departureDate: now, refreshTokenHash: null, tokenInvalidBefore: now };
+                    if (action === "CHECK_OUT") {
+                        await vacateStudentRoomAtomic({
+                            studentId: student._id,
+                            adminName,
+                            reason: reason || "Bulk term check-out (" + (academicTerm || "Term end") + ")",
+                            session
+                        });
+                        changes.isHostelResident = false;
+                        Object.assign(current, { isHostelResident: false, hostelAdmissionStatus: "CHECKED_OUT", checkoutReason: reason || "Bulk term check-out" });
+                    } else {
+                        current.hostelAdmissionStatus = "EXPIRED";
+                    }
+                }
+                await Student.updateOne({ _id: student._id }, { $set: current }, options);
+                try {
+                    await StudentRoster.updateOne(rosterFilter, { $set: changes }, options);
+                } catch (err) {
+                    if (!session && action === "RENEW") {
+                        const previous = Object.fromEntries(Object.keys(current).map(key => [key, student[key]]));
+                        await Student.updateOne({ _id: student._id, ...current }, { $set: previous });
+                    }
+                    throw err;
+                }
+            }
 
-            if (action === "RENEW") {
-                if (academicTerm) student.academicTerm = academicTerm.trim();
-                if (nextYear && ["FY", "SY", "TY"].includes(nextYear)) student.year = nextYear;
-                student.hostelAdmissionStatus = "ACTIVE";
-                student.isHostelResident = true;
-                await student.save();
-                updatedCount++;
-            } else if (action === "CHECK_OUT") {
-                await vacateStudentRoomAtomic({
-                    studentId: student._id,
-                    adminName,
-                    reason: reason || `Bulk term check-out (${academicTerm || "Term end"})`
-                });
-                student.hostelAdmissionStatus = "CHECKED_OUT";
-                student.isHostelResident = false;
-                student.departureDate = now;
-                student.checkoutReason = reason || "Bulk term check-out";
-                student.refreshTokenHash = null;
-                student.tokenInvalidBefore = now; // Revoke already-issued access JWTs immediately
-                await student.save();
-                try { disconnectUserSockets(student._id); } catch (_) {}
-                updatedCount++;
-            } else if (action === "MARK_EXPIRED") {
-                student.hostelAdmissionStatus = "EXPIRED";
-                student.refreshTokenHash = null;
-                student.tokenInvalidBefore = now;
-                await student.save();
-                try { disconnectUserSockets(student._id); } catch (_) {}
-                updatedCount++;
+            const audit = new ResidentAuditLog({
+                action: "BULK_TERM_TURNOVER",
+                performedBy: req.user.id,
+                adminName,
+                adminRole: req.user.role,
+                adminEmail: req.user.email || "",
+                details: { action, academicTerm, nextYear, reason, updatedCount: students.length, residentIds },
+                ipAddress: req.ip || ""
+            });
+            await audit.save({ session });
+            return students.map(student => student._id);
+        };
+
+        let updatedIds;
+        if (supportsTransactions) {
+            const session = await mongoose.startSession();
+            try {
+                updatedIds = await session.withTransaction(() => apply(session));
+            } finally {
+                await session.endSession();
+            }
+        } else {
+            updatedIds = await apply();
+        }
+        if (action !== "RENEW") {
+            for (const id of updatedIds) {
+                try { disconnectUserSockets(id); } catch (_) {}
             }
         }
+        const updatedCount = updatedIds.length;
 
-        await ResidentAuditLog.create({
-            action: "BULK_TERM_TURNOVER",
-            performedBy: req.user.id,
-            adminName,
-            adminRole: req.user.role,
-            adminEmail: req.user.email || "",
-            details: { action, academicTerm, nextYear, reason, updatedCount, residentIds },
-            ipAddress: req.ip || ""
-        });
 
         res.json({
             success: true,
@@ -1595,61 +1670,80 @@ exports.reverseCheckoutResident = async (req, res) => {
         }
         const cleanReason = String(reason).trim();
 
-        const student = await Student.findOne({ _id: id, role: "STUDENT" });
-        if (!student) return res.status(404).json({ message: "Resident not found." });
-        if (student.hostelAdmissionStatus !== "CHECKED_OUT") {
-            return res.status(400).json({ message: "Resident is not in CHECKED_OUT status.", code: "NOT_CHECKED_OUT" });
-        }
-
         const adminName = req.user?.name || req.user?.email || "Administrator";
-        let allocatedRoom = null;
-        if (restoreRoom) {
-            const { assignStudentRoomAtomic } = require("../services/roomOccupancyService");
-            const allocRes = await assignStudentRoomAtomic({
-                studentId: student._id,
-                newRoom: String(restoreRoom).trim().toUpperCase(),
-                adminName,
-                reason: `Check-out reversed: ${cleanReason}`
-            });
-            allocatedRoom = allocRes?.newRoom || String(restoreRoom).trim().toUpperCase();
-        }
+        const applyReversal = async (session = null) => {
+            let student = await Student.findOne({ _id: id, role: "STUDENT" }).session(session);
+            if (!student) throw Object.assign(new Error("Resident not found."), { statusCode: 404 });
+            if (student.hostelAdmissionStatus !== "CHECKED_OUT") {
+                throw Object.assign(new Error("Resident is not in CHECKED_OUT status."), { code: "NOT_CHECKED_OUT" });
+            }
+            let allocatedRoom = null;
+            if (restoreRoom) {
+                const allocation = await assignStudentRoomAtomic({
+                    studentId: student._id,
+                    newRoom: String(restoreRoom).trim().toUpperCase(),
+                    adminName,
+                    reason: `Check-out reversed: ${cleanReason}`,
+                    updateAdmissionRoster: true,
+                    session
+                });
+                student = allocation.student;
+                allocatedRoom = student.doorNumber;
+            }
 
-        student.hostelAdmissionStatus = "ACTIVE";
-        student.isHostelResident = true;
-        student.departureDate = null;
-        student.checkoutReason = "";
-        await student.save();
+            student.hostelAdmissionStatus = "ACTIVE";
+            student.isHostelResident = true;
+            student.departureDate = null;
+            student.checkoutReason = "";
+            await student.save({ session });
 
-        const StudentRoster = require("../models/StudentRoster");
-        if (student.email || student.prn) {
-            await StudentRoster.updateOne(
-                { $or: [...(student.email ? [{ email: student.email.toLowerCase() }] : []), ...(student.prn ? [{ prn: student.prn.toUpperCase() }] : [])] },
-                {
-                    $set: { departureDate: null, isHostelResident: true },
-                    $push: {
-                        auditTrail: {
-                            action: "STUDENT_CHECKOUT_REVERSED",
-                            performedBy: { id: req.user.id, name: adminName, role: req.user.role },
-                            details: { reason: cleanReason, allocatedRoom },
-                            timestamp: new Date()
+            const StudentRoster = require("../models/StudentRoster");
+            if (student.email || student.prn) {
+                await StudentRoster.updateOne(
+                    { $or: [...(student.email ? [{ email: student.email.toLowerCase() }] : []), ...(student.prn ? [{ prn: student.prn.toUpperCase() }] : [])] },
+                    {
+                        $set: { departureDate: null, isHostelResident: true, ...(allocatedRoom ? { doorNumber: allocatedRoom } : {}) },
+                        $push: {
+                            auditTrail: {
+                                action: "STUDENT_CHECKOUT_REVERSED",
+                                performedBy: { id: req.user.id, name: adminName, role: req.user.role },
+                                details: { reason: cleanReason, allocatedRoom },
+                                timestamp: new Date()
+                            }
                         }
-                    }
-                }
-            ).catch(() => {});
-        }
+                    },
+                    { session }
+                );
+            }
 
-        await ResidentAuditLog.create({
-            action: "STUDENT_CHECKOUT_REVERSED",
-            performedBy: req.user.id,
-            adminName,
-            adminRole: req.user.role,
-            adminEmail: req.user.email || "",
-            targetStudent: student._id,
-            studentName: student.fullName || student.name || "",
-            studentPRN: student.prn || "",
-            details: { reason: cleanReason, allocatedRoom },
-            ipAddress: req.ip || ""
-        });
+            const audit = new ResidentAuditLog({
+                action: "STUDENT_CHECKOUT_REVERSED",
+                performedBy: req.user.id,
+                adminName,
+                adminRole: req.user.role,
+                adminEmail: req.user.email || "",
+                targetStudent: student._id,
+                studentName: student.fullName || student.name || "",
+                studentPRN: student.prn || "",
+                details: { reason: cleanReason, allocatedRoom },
+                ipAddress: req.ip || ""
+            });
+            await audit.save({ session });
+            return { student, allocatedRoom };
+        };
+
+        let result;
+        if ((await getMongoTopologyStatus()).supportsTransactions) {
+            const session = await mongoose.startSession();
+            try {
+                result = await session.withTransaction(() => applyReversal(session));
+            } finally {
+                await session.endSession();
+            }
+        } else {
+            result = await applyReversal();
+        }
+        const { student, allocatedRoom } = result;
 
         res.json({
             success: true,
@@ -1663,6 +1757,6 @@ exports.reverseCheckoutResident = async (req, res) => {
             }
         });
     } catch (err) {
-        res.status(err.statusCode || 400).json({ message: err.message });
+        res.status(err.statusCode || 400).json({ message: err.message, ...(err.code === "NOT_CHECKED_OUT" ? { code: err.code } : {}) });
     }
 };

@@ -1,0 +1,33 @@
+{
+  "employeeVisible": true,
+  "rows": [
+    "2 1 0 0 0 1 —",
+    "Inspect →",
+    "QA Visible Delegate — Resolution History",
+    "Technician",
+    "Complete historical record of assigned complaints, resolution attempts, and student feedback.",
+    "Total Handled",
+    "2",
+    "1st Try Success",
+    "0",
+    "Not Solved 1st Try",
+    "0",
+    "Reopened",
+    "0",
+    "No water supply in room",
+    "Room 505",
+    "Plumbing",
+    "Predefined quick report for No Water Supply in room 505.",
+    "Pending",
+    "Created: 01/01/2027 · Attempts: 0",
+    "View Timeline",
+    "No water supply in room",
+    "Room 504",
+    "Plumbing",
+    "Predefined quick report for No Water Supply in room 504.",
+    "Awaiting Feedback",
+    "Created: 01/01/2027 · Attempts: 1 · Duration: 0h",
+    "View Timeline",
+    "Close"
+  ]
+}

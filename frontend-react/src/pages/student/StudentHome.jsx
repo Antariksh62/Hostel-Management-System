@@ -9,7 +9,7 @@ import { StatCard } from "@/components/hms/stat-card";
 import { Button } from "@/components/ui/button";
 import QuickServiceReporter from "@/components/hms/QuickServiceReporter";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 
 export default function StudentHome() {
@@ -93,21 +93,23 @@ export default function StudentHome() {
     socket.on("complaint:status-updated", handleStatusUpdated);
     socket.on("complaint:assigned", handleAssigned);
     socket.on("complaint:deleted", handleDeleted);
+    socket.on("security:report-updated", fetchMyComplaints);
 
     return () => {
       socket.off("complaint:created", handleCreated);
       socket.off("complaint:status-updated", handleStatusUpdated);
       socket.off("complaint:assigned", handleAssigned);
       socket.off("complaint:deleted", handleDeleted);
+      socket.off("security:report-updated", fetchMyComplaints);
     };
-  }, [socket, user]);
+  }, [socket, user, fetchMyComplaints]);
 
-  const open = complaints.filter(
-    (c) => c.status !== "Resolved" && c.status !== "resolved"
-  );
-  const resolved = complaints.filter(
-    (c) => c.status === "Resolved" || c.status === "resolved"
-  );
+  const isResolved = (complaint) => complaint.securityDeskIntake
+    ? ["RESOLVED", "CLOSED"].includes(complaint.securityIncident?.status)
+    : complaint.status?.toLowerCase() === "resolved";
+  const open = complaints.filter((complaint) => !isResolved(complaint));
+  const resolved = complaints.filter(isResolved);
+  const awaitingResponse = complaints.filter((c) => c.lifecycleState === "AWAITING_STUDENT_CONFIRMATION");
 
   const firstName = (user?.fullName || user?.name || "").split(" ")[0] || "there";
   const isResident = user?.isHostelResident !== false;
@@ -150,6 +152,18 @@ export default function StudentHome() {
           hint={isResident ? "Current allotment" : "Institutional (PICT)"}
         />
       </div>
+
+      {awaitingResponse.length > 0 && (
+        <section aria-labelledby="repair-response-heading" className="mt-6 rounded-xl border border-border bg-card p-4">
+          <h2 id="repair-response-heading" className="font-semibold">Repairs awaiting your response</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Review your completed repairs and let the team know if the problem is fixed.
+          </p>
+          <Link className="mt-2 inline-block text-sm font-medium text-primary hover:underline" to="/student-dashboard/complaints">
+            Review repairs ({awaitingResponse.length})
+          </Link>
+        </section>
+      )}
 
       {isResident ? (
         <div className="mt-6">

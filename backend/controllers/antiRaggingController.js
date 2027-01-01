@@ -1,7 +1,18 @@
 const AntiRaggingCase = require("../models/AntiRaggingCase");
+const Complaint = require("../models/Complaint");
 const SystemCounter = require("../models/SystemCounter");
 const AuditLog = require("../models/AuditLog");
 const { broadcastNotification } = require("../services/notificationService");
+const { getIO } = require("../socket");
+const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
+
+function refreshVault(event) {
+    try {
+        getIO().to("clearance:ANTI_RAGGING").emit(event);
+    } catch (_) {
+        // Realtime is optional for isolated controller runs.
+    }
+}
 
 // Helper to atomically generate sequential professional reference IDs: AR-YYYY-XXX
 const generateNextReferenceId = async (year) => {
@@ -80,6 +91,34 @@ exports.getAllCases = async (req, res) => {
     }
 };
 
+exports.listStudentReports = async (req, res) => {
+    try {
+        const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+        const limit = 50;
+        const [result] = await Complaint.aggregate([
+            { $match: {
+                isArchived: { $ne: true },
+                $or: [{ isAntiRagging: true }, { category: "Anti-Ragging" }, { quickCategory: "ANTI_RAGGING" }]
+            } },
+            { $project: { title: 1, description: 1, doorNumber: 1, studentId: 1, createdAt: 1 } },
+            { $lookup: { from: AntiRaggingCase.collection.name, localField: "_id", foreignField: "sourceComplaintId", as: "existingCase" } },
+            { $match: { "existingCase.0": { $exists: false } } },
+            { $sort: { createdAt: -1, _id: -1 } },
+            { $facet: {
+                reports: [
+                    { $skip: (page - 1) * limit }, { $limit: limit }, { $unset: "existingCase" }
+                ],
+                total: [{ $count: "count" }]
+            } }
+        ]);
+        const { Student } = require("../models/User");
+        const reports = await Student.populate(result.reports, { path: "studentId", model: Student, select: "name fullName" });
+        res.json({ reports, page, pages: Math.ceil((result.total[0]?.count || 0) / limit) });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to load confidential student reports." });
+    }
+};
+
 exports.getCaseById = async (req, res) => {
     try {
         const { id } = req.params;
@@ -120,7 +159,7 @@ exports.getCaseById = async (req, res) => {
 
 exports.createCase = async (req, res) => {
     try {
-        const { title, description, incidentDate, location, victimInfo, accusedInfo, severity = "SERIOUS", assignedOfficer } = req.body;
+        const { title, description, incidentDate, location, victimInfo, accusedInfo, severity = "SERIOUS", assignedOfficer, isAnonymous } = req.body;
         if (!title || !description) {
             return res.status(400).json({ message: "Case title and description are required." });
         }
@@ -142,7 +181,7 @@ exports.createCase = async (req, res) => {
                     description: description.trim(),
                     incidentDate: incidentDate || new Date(),
                     location: location || "Hostel Campus",
-                    victimInfo: victimInfo || { isAnonymous: false },
+                    victimInfo: victimInfo || { isAnonymous: Boolean(isAnonymous) },
                     accusedInfo: accusedInfo || [],
                     severity,
                     status: "CONFIDENTIAL_REPORTED",
@@ -157,15 +196,15 @@ exports.createCase = async (req, res) => {
             }
         }
 
-        // Notify strictly MAIN_ADMIN and specifically cleared Anti-Ragging committee members
         broadcastNotification({
-            roles: ["MAIN_ADMIN"],
-            permission: "ANTI_RAGGING",
+            roles: ["ANTI_RAGGING"],
+            category: "ANTI_RAGGING",
             type: "CONFIDENTIAL_ANTI_RAGGING_ALERT",
             title: `🔒 Anti-Ragging Case Reported: ${referenceId}`,
             message: `Confidential incident filed with severity ${severity}. Direct investigation mandated.`,
             link: "/anti-ragging-dashboard"
         }).catch(() => {});
+        refreshVault("antiragging:created");
 
         res.status(201).json({ success: true, caseRecord });
     } catch (err) {
@@ -196,6 +235,7 @@ exports.updateCaseStatus = async (req, res) => {
             details: { newStatus: status }
         });
 
+        refreshVault("antiragging:updated");
         res.json({ success: true, caseRecord });
     } catch (err) {
         res.status(500).json({ message: "Failed to update case status", error: err.message });
@@ -221,6 +261,7 @@ exports.addInvestigationNote = async (req, res) => {
         });
 
         await caseRecord.save();
+        refreshVault("antiragging:updated");
         res.json({ success: true, notes: caseRecord.investigationNotes });
     } catch (err) {
         res.status(500).json({ message: "Failed to add investigation note", error: err.message });
@@ -245,6 +286,7 @@ exports.recordActionTaken = async (req, res) => {
         });
 
         await caseRecord.save();
+        refreshVault("antiragging:updated");
         res.json({ success: true, actionsTaken: caseRecord.actionsTaken });
     } catch (err) {
         res.status(500).json({ message: "Failed to record action taken", error: err.message });
@@ -260,6 +302,9 @@ exports.assignCaseOfficer = async (req, res) => {
         const { User } = require("../models/User");
         const officer = await User.findById(officerId);
         if (!officer) return res.status(404).json({ message: "Investigation officer not found." });
+        if (!officer.isActive || officer.role === "STUDENT" || !hasAntiRaggingAccess(officer)) {
+            return res.status(400).json({ message: "Select an active officer with Anti-Ragging clearance." });
+        }
 
         const caseRecord = await AntiRaggingCase.findById(id);
         if (!caseRecord) return res.status(404).json({ message: "Case not found" });
@@ -288,6 +333,7 @@ exports.assignCaseOfficer = async (req, res) => {
             details: { previousOfficer, assignedOfficer: officer.name, officerId: officer._id }
         });
 
+        refreshVault("antiragging:updated");
         res.json({ success: true, caseRecord });
     } catch (err) {
         res.status(500).json({ message: "Failed to assign investigation officer", error: err.message });
@@ -322,6 +368,7 @@ exports.addEvidence = async (req, res) => {
             details: { evidenceType: type, url }
         });
 
+        refreshVault("antiragging:updated");
         res.json({ success: true, evidenceMedia: caseRecord.evidenceMedia });
     } catch (err) {
         res.status(500).json({ message: "Failed to add evidence", error: err.message });
@@ -370,7 +417,7 @@ exports.exportCaseReport = async (req, res) => {
             resolvedAt: caseRecord.resolvedAt || null
         };
 
-        res.json({ success: true, report });
+        res.set("Cache-Control", "no-store").json({ success: true, report });
     } catch (err) {
         res.status(500).json({ message: "Failed to export case report", error: err.message });
     }
@@ -438,6 +485,7 @@ exports.createCaseFromComplaint = async (req, res) => {
             details: { sourceComplaintId: complaint._id, referenceId }
         });
 
+        refreshVault("antiragging:created");
         res.status(201).json({ success: true, case: newCase });
     } catch (err) {
         if (err.code === 11000) {

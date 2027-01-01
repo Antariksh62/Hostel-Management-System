@@ -1,0 +1,4 @@
+{"name":"Full sync auto-approves the reviewed workbook and reserves each bed once","status":"PASS","detail":{"approved":2,"confirmedAbsenceRevoked":true,"staffDenied":403,"inchargeRead":200}}
+{"name":"Reimporting the same roster at full capacity preserves its existing reservations","status":"PASS","detail":{"valid":2,"occupancy":2}}
+{"name":"Auto-approved roster room change keeps one reservation at the destination","status":"PASS","detail":{"newReservation":"504","oldReservationReleased":true}}
+{"name":"Rejected auto-approval batch rolls back earlier rows, reservations and batch history","status":"PASS","detail":{"status":400,"noEarlierRow":true,"noBedReserved":true,"noBatchSaved":true}}

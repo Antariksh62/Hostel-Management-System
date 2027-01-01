@@ -5,7 +5,7 @@ import { Droplet, Flame, Layers, Loader2, Wrench } from "lucide-react";
 import { PageHeader } from "@/components/hms/app-shell";
 import HostelFloorMap from "@/components/hms/HostelFloorMap";
 import RoomDetailDrawer from "@/components/hms/RoomDetailDrawer";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 
 export default function StaffHeatmap() {
@@ -33,13 +33,13 @@ export default function StaffHeatmap() {
       queryClient.invalidateQueries({ queryKey: ["service-heatmap"] });
     };
 
-    socket.on("complaint:new", handleUpdate);
-    socket.on("complaint:updated", handleUpdate);
+    socket.on("complaint:created", handleUpdate);
+    socket.on("complaint:status-updated", handleUpdate);
     socket.on("service:heatmap-update", handleUpdate);
 
     return () => {
-      socket.off("complaint:new", handleUpdate);
-      socket.off("complaint:updated", handleUpdate);
+      socket.off("complaint:created", handleUpdate);
+      socket.off("complaint:status-updated", handleUpdate);
       socket.off("service:heatmap-update", handleUpdate);
     };
   }, [socket, queryClient]);

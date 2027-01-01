@@ -1,0 +1,27 @@
+{
+  "response": {
+    "message": "Check-out reversed for QA Visible Residency.",
+    "room": "506",
+    "status": 200
+  },
+  "roster": {
+    "_id": "6b36c90bd85702574f1c10e2",
+    "doorNumber": "506",
+    "isHostelResident": true,
+    "departureDate": null
+  },
+  "resident": {
+    "_id": "6b36c957d49902be298c780d",
+    "doorNumber": "506",
+    "isHostelResident": true,
+    "hostelAdmissionStatus": "ACTIVE"
+  },
+  "occupancy506": {
+    "_id": "6b36c8d39f9f3c407edff770",
+    "occupantCount": 1,
+    "occupants": [
+      "6b36c957d49902be298c780d"
+    ]
+  },
+  "duplicateStatus": 400
+}

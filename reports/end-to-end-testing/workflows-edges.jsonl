@@ -1,0 +1,5 @@
+{"name":"PNG upload, authenticated owner download and anonymous denial","status":"PASS","details":{"upload":201,"owner":200,"anonymous":401,"bytes":92536}}
+{"name":"Roommate cannot discover or read another student's report or media","status":"PASS","details":{"duplicateFound":false,"detail":403,"media":403,"contact":403}}
+{"name":"Unsupported attachment and missing title are rejected without records","status":"PASS","details":{"unsupported":400,"missingTitle":400}}
+{"name":"Invalid record ID and missing valid-format ID","status":"PASS","details":{"malformed":400,"missing":404}}
+{"name":"Student pagination and protected roster download","status":"PASS","details":{"first":200,"second":200,"total":42,"template":200,"wardenTemplate":403}}

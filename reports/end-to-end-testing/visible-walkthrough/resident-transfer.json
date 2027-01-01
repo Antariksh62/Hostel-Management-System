@@ -1,0 +1,31 @@
+{
+  "baseline": {
+    "resident": "508",
+    "roster": "101"
+  },
+  "retest": {
+    "workflow": "R02",
+    "residentRoom": "507",
+    "rosterRoom": "507",
+    "rooms": [
+      {
+        "room": "507",
+        "count": 1,
+        "residentPresent": true
+      },
+      {
+        "room": "508",
+        "count": 0,
+        "residentPresent": false
+      }
+    ],
+    "lastMove": "507",
+    "rollback": {
+      "residentRoom": "507",
+      "rosterRoom": "507",
+      "historyLengthUnchanged": true,
+      "newRoomContainsStudent": false,
+      "originalRoomContainsStudent": true
+    }
+  }
+}

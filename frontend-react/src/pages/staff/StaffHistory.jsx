@@ -16,7 +16,7 @@ import {
   DialogHeader,
 } from "@/components/ui/dialog";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import { translateComplaintText } from "@/utils/complaintTranslator";
 import api from "@/services/api";
 

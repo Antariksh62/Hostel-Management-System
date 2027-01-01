@@ -29,6 +29,9 @@ const SocketOutboxSchema = new mongoose.Schema({
     lastAttemptAt: {
         type: Date
     },
+    dispatchLeaseUntil: {
+        type: Date
+    },
     error: {
         type: String
     },

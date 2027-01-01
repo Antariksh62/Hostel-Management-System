@@ -1,0 +1,6 @@
+{
+  "reasonGuard": true,
+  "originalThreshold": 5,
+  "temporaryThreshold": 2,
+  "restoredThreshold": 5
+}

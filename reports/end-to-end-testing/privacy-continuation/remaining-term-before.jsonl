@@ -1,0 +1,2 @@
+{"name":"Admission rejection requires a reason and removes roster eligibility","status":"PASS","details":{"missingReason":400,"rejected":200,"otp":403,"persistedStatus":"REJECTED"}}
+{"name":"Term renewal validates the action and updates resident and roster without moving the bed","status":"FAIL","details":"Apply accepted an action outside the preview contract.\n\n200 !== 400\n"}

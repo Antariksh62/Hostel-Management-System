@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import HostelFloorMap from "@/components/hms/HostelFloorMap";
 import RoomDetailDrawer from "@/components/hms/RoomDetailDrawer";
 import SharedIncidentModal from "@/components/hms/SharedIncidentModal";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 import { cn } from "@/lib/utils";
 

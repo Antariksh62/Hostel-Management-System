@@ -223,7 +223,7 @@ export default function QuickServiceReporter({ onComplaintSubmitted }) {
             <div className="space-y-3 py-2 text-sm">
               <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 space-y-1.5 text-xs text-foreground">
                 <p className="font-semibold text-amber-600 dark:text-amber-400">
-                  Active Ticket: {duplicateWarning.existing.title || duplicateWarning.existing.category || 'Maintenance Issue'} — Room {duplicateWarning.existing.doorNumber || 'Your Room'}
+                  Active Ticket: {duplicateWarning.existing.title || duplicateWarning.existing.category || 'Maintenance Issue'} — Room {duplicateWarning.existing.doorNumber || user?.doorNumber}
                 </p>
                 <div className="grid grid-cols-2 gap-1 text-muted-foreground">
                   <div>Status: <span className="font-medium text-foreground">{duplicateWarning.existing.status}</span></div>

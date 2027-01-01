@@ -1,8 +1,6 @@
 /**
  * Category intake and workflow checks. Empty config keeps today's complaint behaviour.
  */
-const Complaint = require("../models/Complaint");
-
 const FIELD_TYPES = ["text", "number", "select"];
 
 function validateIntakeConfig(intakeSchema, workflow) {
@@ -82,41 +80,9 @@ function snapshotFromCategory(category) {
     return {
         requireAfterPhoto: Boolean(workflow.requireAfterPhoto),
         requiresStudentConfirmation: workflow.requireStudentConfirmation !== false,
-        autoCloseDays: workflow.autoCloseDays || null,
         reopenLimit: workflow.reopenLimit === 0 || workflow.reopenLimit ? Number(workflow.reopenLimit) : null,
         subStatuses: Array.isArray(workflow.subStatuses) ? workflow.subStatuses.map((s) => String(s).trim()).filter(Boolean) : []
     };
-}
-
-/**
- * Confirms complaints whose category set an auto-close and whose student
- * confirmation window has elapsed. ponytail: scans awaiting-confirmation rows;
- * upgrade path is an index on { lifecycleState, resolvedAt } if that set grows large.
- */
-async function autoCloseAwaitingConfirmation(options = {}) {
-    const now = new Date();
-    const query = {
-        lifecycleState: "AWAITING_STUDENT_CONFIRMATION",
-        autoCloseDays: { $gte: 1 },
-        resolvedAt: { $ne: null }
-    };
-    if (options.complaintId) query._id = options.complaintId;
-    const waiting = await Complaint.find(query);
-    let closed = 0;
-    for (const complaint of waiting) {
-        const dueAt = new Date(complaint.resolvedAt).getTime() + complaint.autoCloseDays * 24 * 60 * 60 * 1000;
-        if (now.getTime() < dueAt) continue;
-        complaint.lifecycleState = "CONFIRMED";
-        complaint.statusHistory.push({
-            status: complaint.status,
-            timestamp: now,
-            actor: "Intake Workflow",
-            note: `Auto-closed after ${complaint.autoCloseDays} days without a student response.`
-        });
-        await complaint.save();
-        closed += 1;
-    }
-    return { closed };
 }
 
 module.exports = {
@@ -124,6 +90,5 @@ module.exports = {
     validateIntakeConfig,
     parseCustomFields,
     validateSubmission,
-    snapshotFromCategory,
-    autoCloseAwaitingConfirmation
+    snapshotFromCategory
 };

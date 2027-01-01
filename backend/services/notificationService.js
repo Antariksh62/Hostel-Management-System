@@ -1,6 +1,82 @@
 const Notification = require("../models/Notification");
 const { getIO } = require("../socket");
 const logger = require("../utils/logger");
+const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
+
+function isConfidentialNotice({ category, metadata, recipientRole }) {
+    return category === "ANTI_RAGGING" || metadata?.isConfidential || recipientRole === "ANTI_RAGGING";
+}
+
+const excludeConfidentialNotices = {
+    category: { $ne: "ANTI_RAGGING" },
+    "metadata.isConfidential": { $ne: true },
+    recipientRole: { $ne: "ANTI_RAGGING" }
+};
+
+const recordSpecificTypes = [
+    "REASSIGNED_JOB",
+    "NEW_ASSIGNMENT",
+    "COMPLAINT_RESOLVED_PENDING_CONFIRMATION",
+    "UNROUTED_COMPLAINT_MANAGEMENT_REVIEW",
+    "ACK_DEADLINE_BREACHED",
+    "SLA_BREACHED"
+];
+const complaintCategories = ["COMPLAINT", "ESCALATION"];
+const complaintNotice = {
+    entityType: "complaint",
+    category: { $ne: "ANTI_RAGGING" },
+    "metadata.type": { $ne: "SECURITY_INCIDENT_ESCALATED" },
+    $or: [
+        { entityId: { $nin: [null, ""] } },
+        { category: { $in: complaintCategories } },
+        { "metadata.type": { $in: recordSpecificTypes } }
+    ]
+};
+
+async function complaintNoticeGuard(user) {
+    const Complaint = require("../models/Complaint");
+    const { complaintVisibility } = require("./complaintVisibility");
+    const ids = await Complaint.distinct("_id", await complaintVisibility(user));
+    return { $or: [{ $nor: [complaintNotice] }, { entityId: { $in: ids.map(String) } }] };
+}
+
+async function notificationRooms(notification) {
+    const { recipient, recipientRole, entityType, entityId, category, metadata } = notification;
+    const { User } = require("../models/User");
+    const confidential = isConfidentialNotice(notification);
+    if (confidential && !recipient) return ["clearance:ANTI_RAGGING"];
+    if (confidential) {
+        const user = await User.findOne({ _id: recipient, isActive: true }).lean();
+        return hasAntiRaggingAccess(user) ? [`user:${recipient}`] : [];
+    }
+    const complaintLinked = entityType === "complaint" && metadata?.type !== "SECURITY_INCIDENT_ESCALATED" &&
+        Boolean(entityId || complaintCategories.includes(category) || recordSpecificTypes.includes(metadata?.type));
+    if (complaintLinked) {
+        if (!require("mongoose").isValidObjectId(entityId) || (!recipient && !recipientRole)) return [];
+        const Complaint = require("../models/Complaint");
+        const { canViewComplaint } = require("./complaintVisibility");
+        const complaint = await Complaint.findById(entityId).lean();
+        if (!complaint) return [];
+        const accounts = await User.find({ isActive: true, ...(recipient ? { _id: recipient } : { role: recipientRole }) }).lean();
+        const decisions = await Promise.all(accounts.map(account => canViewComplaint(account, complaint)));
+        return accounts.filter((_, i) => decisions[i]).map(account => `user:${account._id}`);
+    }
+    if (recipient) return [`user:${recipient}`];
+    if (recipientRole === "ADMISSION_ADMINS") return ["role:HEADWARDEN", "role:INCHARGE"];
+    return recipientRole ? [`role:${recipientRole}`] : [];
+}
+
+async function notificationAudience(userId, userRole) {
+    const { User } = require("../models/User");
+    const user = await User.findById(userId).select("role dashboardPermissions grantedPermissions revokedPermissions isActive assignedFloors assignedBlocks").lean();
+    const canReadConfidential = Boolean(user && user.isActive !== false && hasAntiRaggingAccess(user));
+    const roles = [userRole].filter(role => role !== "ANTI_RAGGING");
+    if (["HEADWARDEN", "INCHARGE"].includes(userRole)) roles.push("ADMISSION_ADMINS");
+    if (canReadConfidential) roles.push("ANTI_RAGGING");
+    const clearance = canReadConfidential ? {} : excludeConfidentialNotices;
+    const guards = { $and: [clearance, await complaintNoticeGuard(user)] };
+    return { roles, guards };
+}
 
 /**
  * Creates and persists a role-aware administrative notification,
@@ -76,22 +152,11 @@ async function createNotification({
                 read: false
             };
 
-            if (recipient) {
-                io.to(`user:${recipient}`).emit("notification:new", payload);
-                socketDelivered = true;
-            } else if (recipientRole) {
-                // Scoped role delivery
-                if (recipientRole === "ADMISSION_ADMINS") {
-                    io.to("role:HEADWARDEN").to("role:INCHARGE").emit("notification:new", payload);
-                } else if (recipientRole === "ANTI_RAGGING") {
-                    io.to("clearance:ANTI_RAGGING").emit("notification:new", payload);
-                } else {
-                    io.to(`role:${recipientRole}`).emit("notification:new", payload);
-                }
-                socketDelivered = true;
-            }
+            const rooms = await notificationRooms(notification);
+            if (rooms.length) io.to(rooms).emit("notification:new", payload);
+            socketDelivered = rooms.length > 0;
             // Honest delivery semantics: DISPATCHED_SOCKET means emitted to Socket.IO engine (client ACK not guaranteed)
-            deliveryStatus = socketDelivered ? "DISPATCHED_SOCKET" : "PENDING_SOCKET";
+            deliveryStatus = socketDelivered ? "DISPATCHED_SOCKET" : "WITHHELD";
         } catch (socketErr) {
             // Socket might not be initialized in test or background environments
             logger.warn("Socket notification broadcast skipped: " + socketErr.message);
@@ -122,27 +187,24 @@ async function createNotification({
  * Retrieve notifications for a specific user and their role.
  */
 async function getUserNotifications(userId, userRole, { limit = 30, page = 1, unreadOnly = false } = {}) {
+    const { roles, guards } = await notificationAudience(userId, userRole);
     const query = {
+        ...guards,
         $or: [
             { recipient: userId },
-            { recipientRole: userRole }
+            { recipient: null, recipientRole: { $in: roles } }
         ]
     };
 
-    // If role is HEADWARDEN or INCHARGE, also include notifications with recipientRole 'ADMISSION_ADMINS'
-    if (["HEADWARDEN", "INCHARGE"].includes(userRole)) {
-        query.$or.push({ recipientRole: "ADMISSION_ADMINS" });
-    }
-
     if (unreadOnly) {
-        query.$and = [
+        query.$and.push(
             {
                 $or: [
                     { recipient: userId, read: false },
-                    { recipientRole: { $in: [userRole, "ADMISSION_ADMINS"] }, readBy: { $ne: userId } }
+                    { recipient: null, recipientRole: { $in: roles }, readBy: { $ne: userId } }
                 ]
             }
-        ];
+        );
     }
 
     const skip = (page - 1) * limit;
@@ -175,15 +237,12 @@ async function getUserNotifications(userId, userRole, { limit = 30, page = 1, un
  * Fast query for unread notification count.
  */
 async function getUnreadCount(userId, userRole) {
-    const roles = [userRole];
-    if (["HEADWARDEN", "INCHARGE"].includes(userRole)) {
-        roles.push("ADMISSION_ADMINS");
-    }
-
+    const { roles, guards } = await notificationAudience(userId, userRole);
     const count = await Notification.countDocuments({
+        ...guards,
         $or: [
             { recipient: userId, read: false },
-            { recipientRole: { $in: roles }, readBy: { $ne: userId } }
+            { recipient: null, recipientRole: { $in: roles }, readBy: { $ne: userId } }
         ]
     });
 
@@ -197,9 +256,12 @@ async function markAsRead(notificationId, userId, userRole) {
     const notif = await Notification.findById(notificationId);
     if (!notif) return null;
 
+    const { roles, guards } = await notificationAudience(userId, userRole);
+    if (!await Notification.exists({ _id: notificationId, ...guards })) {
+        return { success: false, unauthorized: true };
+    }
     const isDirectRecipient = notif.recipient && String(notif.recipient) === String(userId);
-    const isRoleRecipient = notif.recipientRole === userRole ||
-        (["HEADWARDEN", "INCHARGE"].includes(userRole) && notif.recipientRole === "ADMISSION_ADMINS");
+    const isRoleRecipient = !notif.recipient && roles.includes(notif.recipientRole);
 
     if (!isDirectRecipient && !isRoleRecipient) {
         return { success: false, unauthorized: true };
@@ -223,18 +285,15 @@ async function markAsRead(notificationId, userId, userRole) {
  * Mark all notifications for this user as read.
  */
 async function markAllAsRead(userId, userRole) {
-    const roles = [userRole];
-    if (["HEADWARDEN", "INCHARGE"].includes(userRole)) {
-        roles.push("ADMISSION_ADMINS");
-    }
+    const { roles, guards } = await notificationAudience(userId, userRole);
 
     await Promise.all([
         Notification.updateMany(
-            { recipient: userId, read: false },
+            { ...guards, recipient: userId, read: false },
             { $set: { read: true, readAt: new Date() } }
         ),
         Notification.updateMany(
-            { recipientRole: { $in: roles }, readBy: { $ne: userId } },
+            { $and: [guards, { recipient: null, recipientRole: { $in: roles }, readBy: { $ne: userId } }] },
             { $addToSet: { readBy: userId } }
         )
     ]);
@@ -368,13 +427,15 @@ async function notifyDepartmentStakeholders({
                     .filter(hasAntiRaggingAccess)
                     .map(u => String(u._id));
             } else {
-                activeRecipientIds = activeUsers.map(u => String(u._id));
+                const { canViewComplaint } = require("./complaintVisibility");
+                const visible = await Promise.all(activeUsers.map(u => !complaint || canViewComplaint(u, complaint)));
+                activeRecipientIds = activeUsers.filter((_, index) => visible[index]).map(u => String(u._id));
             }
         }
 
         // 5. Determine operational role broadcasts
         const targetRoles = [];
-        if (!isAntiRagging) {
+        if (!isAntiRagging && !complaint) {
             if (config.notifyIncharge !== false) {
                 targetRoles.push("INCHARGE");
                 // For unassigned alerts or escalations, also notify Wardens
@@ -382,7 +443,7 @@ async function notifyDepartmentStakeholders({
                     targetRoles.push("WARDEN", "HEADWARDEN");
                 }
             }
-        } else {
+        } else if (isAntiRagging) {
             // Anti-Ragging strictly isolated to ANTI_RAGGING committee
             targetRoles.push("ANTI_RAGGING");
         }
@@ -427,10 +488,18 @@ async function notifyDepartmentStakeholders({
 /**
  * Retries delivery of a failed or pending notification via Socket.IO
  */
-async function retryNotificationDelivery(notificationId) {
+async function retryNotificationDelivery(notificationId, actor = null) {
     const notification = await Notification.findById(notificationId);
     if (!notification) {
         return { success: false, reason: "Notification not found" };
+    }
+    if (actor && isConfidentialNotice(notification) && !hasAntiRaggingAccess(actor)) {
+        return { success: false, deliveryStatus: "WITHHELD", reason: "Confidential notice clearance is required." };
+    }
+    if (await Notification.exists({ _id: notificationId, ...complaintNotice })) {
+        if (actor && !await Notification.exists({ _id: notificationId, ...await complaintNoticeGuard(actor) })) {
+            return { success: false, deliveryStatus: "WITHHELD", reason: "Complaint audience must be reauthorized." };
+        }
     }
 
     const currentAttempts = (notification.metadata?.deliveryAttempts || 1) + 1;
@@ -453,20 +522,10 @@ async function retryNotificationDelivery(notificationId) {
             read: notification.read
         };
 
-        if (notification.recipient) {
-            io.to(`user:${notification.recipient}`).emit("notification:new", payload);
-            socketDelivered = true;
-        } else if (notification.recipientRole) {
-            if (notification.recipientRole === "ADMISSION_ADMINS") {
-                io.to("role:HEADWARDEN").to("role:INCHARGE").emit("notification:new", payload);
-            } else if (notification.recipientRole === "ANTI_RAGGING") {
-                io.to("clearance:ANTI_RAGGING").emit("notification:new", payload);
-            } else {
-                io.to(`role:${notification.recipientRole}`).emit("notification:new", payload);
-            }
-            socketDelivered = true;
-        }
-        deliveryStatus = socketDelivered ? "DISPATCHED_SOCKET" : "PENDING_SOCKET";
+        const rooms = await notificationRooms(notification);
+        if (rooms.length) io.to(rooms).emit("notification:new", payload);
+        socketDelivered = rooms.length > 0;
+        deliveryStatus = socketDelivered ? "DISPATCHED_SOCKET" : "WITHHELD";
     } catch (socketErr) {
         deliveryStatus = "FAILED";
         deliveryError = socketErr.message;
@@ -496,8 +555,9 @@ async function retryNotificationDelivery(notificationId) {
  * Lists failed notifications for Main Admin operational recovery,
  * sanitizing confidential Anti-Ragging payloads.
  */
-async function getFailedNotifications({ limit = 50 } = {}) {
-    const docs = await Notification.find({ "metadata.deliveryStatus": "FAILED" })
+async function getFailedNotifications({ limit = 50, user } = {}) {
+    const clearance = hasAntiRaggingAccess(user) ? {} : excludeConfidentialNotices;
+    const docs = await Notification.find({ "metadata.deliveryStatus": "FAILED", ...clearance, ...await complaintNoticeGuard(user) })
         .sort({ createdAt: -1 })
         .limit(Math.min(Number(limit) || 50, 100))
         .lean();

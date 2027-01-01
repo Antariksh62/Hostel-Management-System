@@ -1,0 +1,7 @@
+{
+  "workflow": "C07",
+  "state": "AWAITING_STUDENT_CONFIRMATION",
+  "priorResponse": false,
+  "visibleBeforeFix": "Marked unsatisfied by you",
+  "actionMissing": "Yes, satisfied"
+}

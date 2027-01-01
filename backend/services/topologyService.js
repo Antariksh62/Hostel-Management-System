@@ -83,6 +83,11 @@ async function listRooms() {
     return rooms.map((r) => ({ ...r, occupantCount: occ.get(r.roomNumber) || 0 }));
 }
 
+async function listOverCapacityRooms() {
+    const rooms = await listRooms();
+    return rooms.filter(room => room.status !== "RETIRED" && room.occupantCount > room.capacity);
+}
+
 async function addRoom({ actor, roomNumber, floor, capacity, roomType = "STANDARD", block = "", notes = "" }) {
     const number = cleanRoomNumber(roomNumber);
     if (!/^[A-Z0-9-]{1,12}$/.test(number)) throw statusError("Room number must be 1–12 letters, digits or hyphens.", 400, "INVALID_ROOM_NUMBER");
@@ -195,6 +200,7 @@ module.exports = {
     initTopology,
     getLiveOccupancy,
     listRooms,
+    listOverCapacityRooms,
     addRoom,
     updateRoom,
     blockRoom,

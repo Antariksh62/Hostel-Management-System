@@ -1,0 +1,7 @@
+{
+  "bothAccessSessionsAcceptedBeforeLogout": true,
+  "logoutStatus": 200,
+  "secondDeviceAccessImmediatelyAfterLogout": 200,
+  "secondDeviceRefreshStatus": 403,
+  "secondDeviceRefreshCode": "TOKEN_REUSE_DETECTED"
+}

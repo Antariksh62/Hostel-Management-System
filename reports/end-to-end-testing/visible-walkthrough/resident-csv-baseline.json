@@ -1,0 +1,19 @@
+{
+  "cancelNoChange": true,
+  "previewDisplayedRoomChanges": 2,
+  "previewValidRows": 1,
+  "student": {
+    "_id": "6b36c957d49902be298c780d",
+    "branch": "IT",
+    "doorNumber": "505"
+  },
+  "roster": {
+    "_id": "6b36c90bd85702574f1c10e2",
+    "branch": "CE",
+    "doorNumber": "506"
+  },
+  "destination": {
+    "_id": "6b36c8d39f9f3c407edff76e",
+    "occupantCount": 1
+  }
+}

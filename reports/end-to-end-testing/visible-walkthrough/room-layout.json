@@ -1,0 +1,14 @@
+{
+  "occupiedRetireDisabled": true,
+  "roomSelectionBlocked": true,
+  "retiredStatus": "RETIRED",
+  "capacity": 3,
+  "roomType": "TRIPLE",
+  "auditActions": [
+    "ROOM_RETIRED",
+    "ROOM_UNBLOCKED",
+    "ROOM_BLOCKED",
+    "ROOM_UPDATED",
+    "ROOM_CREATED"
+  ]
+}

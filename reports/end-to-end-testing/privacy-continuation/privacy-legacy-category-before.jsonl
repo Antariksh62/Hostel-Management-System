@@ -1,0 +1,1 @@
+{"name":"Legacy free-text confidential categories stay within the vault boundary","status":"FAIL","detail":"Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   audit: true,\n+   notice: true\n-   audit: false,\n-   notice: false\n  }\n"}

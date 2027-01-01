@@ -1,11 +1,100 @@
 const SecurityIncident = require("../models/SecurityIncident");
+const Complaint = require("../models/Complaint");
 const { User } = require("../models/User");
 const { broadcastNotification } = require("../services/notificationService");
-const { getIO } = require("../socket");
+const { getIO, emitSecurityReportsChanged } = require("../socket");
+const { canHandleSecurity: canHandleStudentReports } = require("../services/complaintVisibility");
+
+exports.requireStudentReportHandler = (req, res, next) => {
+    if (canHandleStudentReports(req.user)) return next();
+    res.status(403).json({ message: "Student reports require Security officer access." });
+};
+
+function notifyStudentReportUpdated(report) {
+    emitSecurityReportsChanged();
+    try {
+        getIO().to(`user:${report.studentId}`).emit("security:report-updated");
+    } catch (_) {
+        // Student pages also load the stored status when reopened.
+    }
+}
+
+exports.listStudentReports = async (req, res) => {
+    try {
+        const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+        const limit = 50;
+        const filter = { securityDeskIntake: true, isArchived: { $ne: true } };
+        const [reports, total] = await Promise.all([
+            Complaint.find(filter)
+                .select("title description doorNumber studentId createdAt securityAcknowledgedAt media")
+                .populate("studentId", "fullName name")
+                .populate("securityIncident", "sourceComplaintId incidentNumber status")
+                .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+            Complaint.countDocuments(filter)
+        ]);
+        res.json({ reports, page, pages: Math.ceil(total / limit) });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to load student Security reports." });
+    }
+};
+
+exports.acknowledgeStudentReport = async (req, res) => {
+    try {
+        const report = await Complaint.findOneAndUpdate({
+            _id: req.params.id, securityDeskIntake: true, securityAcknowledgedAt: null
+        }, { $set: { securityAcknowledgedAt: new Date(), securityAcknowledgedBy: req.user.id } }, {
+            new: true
+        }).select("studentId securityAcknowledgedAt") ||
+            await Complaint.findOne({ _id: req.params.id, securityDeskIntake: true }).select("studentId securityAcknowledgedAt");
+        if (!report) return res.status(404).json({ message: "Student Security report not found." });
+        notifyStudentReportUpdated(report);
+        res.json({ acknowledgedAt: report.securityAcknowledgedAt });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to acknowledge the Security report." });
+    }
+};
+
+exports.openIncidentForReport = async (req, res) => {
+    try {
+        const report = await Complaint.findOne({ _id: req.params.id, securityDeskIntake: true }).lean();
+        if (!report) return res.status(404).json({ message: "Student Security report not found." });
+        if (!report.securityAcknowledgedAt) return res.status(409).json({ message: "Acknowledge the report before opening an incident." });
+        const sourceComplaintId = report._id;
+        const incident = await SecurityIncident.findOneAndUpdate({ sourceComplaintId }, {
+            $setOnInsert: {
+                sourceComplaintId,
+                incidentNumber: `SEC-${sourceComplaintId}`.toUpperCase(),
+                title: report.title,
+                description: report.description,
+                location: report.doorNumber || "Hostel campus",
+                reportedBy: { id: report.studentId, role: "STUDENT", name: "Student reporter" },
+                assignedTo: req.user.id,
+                assignedAt: new Date(),
+                status: "INVESTIGATING",
+                auditHistory: [{
+                    action: "OPENED_FROM_STUDENT_REPORT",
+                    actor: req.user.name || "Security officer",
+                    actorId: req.user.id
+                }]
+            }
+        }, { upsert: true, new: true, runValidators: true }).catch(err => {
+            if (err.code !== 11000) throw err;
+            return SecurityIncident.findOne({ sourceComplaintId });
+        });
+        notifyStudentReportUpdated(report);
+        res.json({ incident });
+    } catch (err) {
+        res.status(500).json({ message: "Failed to open the linked Security incident." });
+    }
+};
 
 function emitSecurityEvent(eventName, incident) {
     try {
         const io = getIO();
+        if (incident.sourceComplaintId) {
+            io.to("role:SECURITY").to("dept:SECURITY").emit(eventName);
+            return;
+        }
         io.to("dept:SECURITY").to("management").emit(eventName, {
             incidentId: String(incident._id),
             incident,
@@ -112,6 +201,9 @@ exports.updateIncidentStatus = async (req, res) => {
 
         const incident = await SecurityIncident.findById(id);
         if (!incident) return res.status(404).json({ message: "Security incident not found" });
+        if (incident.sourceComplaintId && !canHandleStudentReports(req.user)) {
+            return res.status(403).json({ message: "Only a Security officer may update a student report's incident." });
+        }
 
         const now = new Date();
         const prevStatus = incident.status;
@@ -142,6 +234,20 @@ exports.updateIncidentStatus = async (req, res) => {
         await incident.save();
 
         emitSecurityEvent("incident:updated", incident);
+        if (incident.sourceComplaintId) {
+            if (status === "ESCALATED" && prevStatus !== "ESCALATED") {
+                await broadcastNotification({
+                    roles: ["WARDEN"],
+                    category: "SECURITY",
+                    type: "SECURITY_INCIDENT_ESCALATED",
+                    title: `Security incident ${incident.incidentNumber} escalated`,
+                    message: "A Security officer escalated a student report for Warden attention.",
+                    entityId: String(incident.sourceComplaintId),
+                    link: "/admin-dashboard"
+                });
+            }
+            notifyStudentReportUpdated({ studentId: incident.reportedBy.id });
+        }
         res.json({ success: true, incident });
     } catch (err) {
         res.status(500).json({ message: "Failed to update incident status", error: err.message });
@@ -156,6 +262,9 @@ exports.addIncidentNote = async (req, res) => {
 
         const incident = await SecurityIncident.findById(id);
         if (!incident) return res.status(404).json({ message: "Security incident not found" });
+        if (incident.sourceComplaintId && !canHandleStudentReports(req.user)) {
+            return res.status(403).json({ message: "Only a Security officer may add notes to a student report's incident." });
+        }
 
         const now = new Date();
         incident.notes.push({

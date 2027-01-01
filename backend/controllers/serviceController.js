@@ -2,6 +2,7 @@
 const Complaint = require("../utils/antiRaggingAccess").withConfidentialExcluded(require("../models/Complaint"));
 const Incident  = require("../models/Incident");
 const logger    = require("../utils/logger");
+const { complaintVisibility } = require("../services/complaintVisibility");
 
 // Helper to check category matching service
 function matchCategoryForService(complaint, service) {
@@ -24,7 +25,7 @@ exports.getServiceHeatMap = async (req, res) => {
     try {
         const { service = "all" } = req.query;
         const userRole = req.user?.role;
-        const isWifiSpecialist = userRole === "WIFI_INCHARGE";
+        const isWifiSpecialist = userRole === "WIFI_INCHARGE" || (userRole === "MAIN_ADMIN" && req.query.service === "wifi");
 
         // Filter active complaints based on authorized role
         const complaintFilter = {
@@ -165,7 +166,7 @@ exports.getRoomComplaints = async (req, res) => {
         const { roomNumber } = req.params;
         const { service = "all" } = req.query;
         const userRole = req.user?.role;
-        const isWifiSpecialist = userRole === "WIFI_INCHARGE";
+        const isWifiSpecialist = userRole === "WIFI_INCHARGE" || (userRole === "MAIN_ADMIN" && req.query.service === "wifi");
 
         const filter = {
             doorNumber: String(roomNumber).trim()
@@ -188,6 +189,7 @@ exports.getRoomComplaints = async (req, res) => {
             }
         }
 
+        filter.$and = [...(filter.$and || []), await complaintVisibility(req.user)];
         const complaints = await Complaint.find(filter)
             .populate("studentId", "name fullName prn doorNumber")
             .populate("assignedTo", "name email role")

@@ -1,0 +1,6 @@
+{
+  "selfDenied": true,
+  "independentApproval": true,
+  "independentRejection": true,
+  "decisionAudit": 2
+}

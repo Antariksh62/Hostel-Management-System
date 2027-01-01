@@ -22,7 +22,7 @@ export function hasAntiRaggingAccess(user) {
   if (!user || upper(user.revokedPermissions).includes('ANTIRAGGING:VIEW')) return false;
   return (
     user.role === 'MAIN_ADMIN' ||
-    user.role === 'ANTI_RAGGING' ||
+    user.role === 'INCHARGE' ||
     upper(user.dashboardPermissions).includes('ANTI_RAGGING') ||
     upper(user.grantedPermissions).includes('ANTIRAGGING:VIEW')
   );
@@ -34,12 +34,14 @@ export function getHomeRoute(user) {
   const perms = upper(user.dashboardPermissions);
   if (user.role === 'MAIN_ADMIN') return '/main-admin-dashboard';
   if (user.role === 'SECURITY' || perms.includes('SECURITY')) return '/security-dashboard';
-  if (user.role === 'ANTI_RAGGING' || perms.includes('ANTI_RAGGING')) return '/anti-ragging-dashboard';
+  if (user.role !== 'INCHARGE' && (user.role === 'ANTI_RAGGING' || perms.includes('ANTI_RAGGING')) &&
+      hasAntiRaggingAccess(user)) return '/anti-ragging-dashboard';
   if (user.role === 'WIFI_INCHARGE') return '/wifi-dashboard';
   if (user.role === 'HEADWARDEN') return '/headwarden-dashboard';
   if (user.role === 'INCHARGE') return '/incharge-dashboard';
   if (user.role === 'WARDEN') return '/admin-dashboard';
   if (user.role === 'STAFF') return '/staff-dashboard';
+  if (user.role === 'ANTI_RAGGING') return '/no-access';
   if (isCustomRole(user)) {
     const portal = CAPABILITY_PORTALS.find(([cap]) => hasCapability(user, cap));
     return portal ? portal[1] : '/no-access';

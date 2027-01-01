@@ -3,6 +3,7 @@ const router = express.Router();
 const { authMiddleware, wifiInchargeOrWardenMiddleware } = require("../middleware/auth");
 const { validate, validateObjectId, schemas } = require("../middleware/validate");
 const controller = require("../controllers/departmentStaffController");
+const { upload, validateFileMagicBytes } = require("../middleware/upload");
 
 router.use(authMiddleware);
 router.use(wifiInchargeOrWardenMiddleware);
@@ -22,8 +23,9 @@ router.post("/complaint/:id/start", validateObjectId("id"), controller.startWork
 router.post("/complaint/:id/start-work", validateObjectId("id"), controller.startWork);
 router.post("/complaint/:id/note", validateObjectId("id"), validate(schemas.addNote), controller.addWorkNote);
 router.post("/complaint/:id/delay", validateObjectId("id"), controller.recordDelay);
-router.post("/complaint/:id/complete", validateObjectId("id"), controller.completeWork);
-router.post("/complaint/:id/complete-work", validateObjectId("id"), controller.completeWork);
+const completionPhoto = upload.fields([{ name: "images", maxCount: 1 }]);
+router.post("/complaint/:id/complete", validateObjectId("id"), completionPhoto, validateFileMagicBytes, controller.completeWork);
+router.post("/complaint/:id/complete-work", validateObjectId("id"), completionPhoto, validateFileMagicBytes, controller.completeWork);
 router.get("/complaint/:id/events", validateObjectId("id"), controller.getComplaintTimeline);
 
 module.exports = router;

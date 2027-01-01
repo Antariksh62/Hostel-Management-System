@@ -1,0 +1,23 @@
+{
+  "approvalReservedOne": true,
+  "revocationReasonRequired": true,
+  "revokedRoom": {
+    "occupied": 0,
+    "reserved": [],
+    "students": []
+  },
+  "restoredRoom": {
+    "occupied": 1,
+    "reserved": [
+      "6b36c90bd85702574f1c10e2"
+    ],
+    "students": []
+  },
+  "occupiedRoom": {
+    "occupied": 1,
+    "reserved": [],
+    "students": [
+      "6b36c957d49902be298c780d"
+    ]
+  }
+}

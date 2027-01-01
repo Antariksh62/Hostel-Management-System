@@ -149,15 +149,33 @@ const tokenFor = (u) => jwt.sign({ id: u._id, role: u.role, email: u.email, toke
             );
         });
 
-        await runTest("5. DEPARTMENT-scoped custom role only sees complaints in its departments", async () => {
-            const res = await httpReq("GET", `/api/complaints/all?search=${suffix}`, { token: T.dept });
-            assert.strictEqual(res.status, 200, `got ${res.status}`);
-            const titles = (Array.isArray(res.data) ? res.data : res.data?.complaints || []).map((c) => c.title);
-            assert.ok(titles.includes(plumbComplaint.title), `missing plumbing complaint: ${titles}`);
-            assert.ok(!titles.includes(elecComplaint.title), "electrical complaint leaked outside department scope");
+        async function assertHandlingRequired(viewer, token) {
+            const queue = () => httpReq("GET", `/api/complaints/all?search=${suffix}`, { token });
+            const detail = id => httpReq("GET", `/api/complaints/${id}`, { token });
+            const titles = res => {
+                assert.strictEqual(res.status, 200);
+                return (Array.isArray(res.data) ? res.data : res.data.complaints).map(complaint => complaint.title);
+            };
+
+            // Workflow audit §25: scope alone does not make the viewer a handler.
+            assert.deepStrictEqual(titles(await queue()), []);
+            assert.strictEqual((await detail(plumbComplaint._id)).status, 403);
+
+            await Complaint.updateOne({ _id: plumbComplaint._id }, { $set: { assignedTo: viewer._id } });
+            try {
+                assert.deepStrictEqual(titles(await queue()), [plumbComplaint.title]);
+                assert.strictEqual((await detail(plumbComplaint._id)).status, 200);
+                assert.strictEqual((await detail(elecComplaint._id)).status, 403);
+            } finally {
+                await Complaint.updateOne({ _id: plumbComplaint._id }, { $unset: { assignedTo: 1 } });
+            }
+        }
+
+        await runTest("5. Department scope requires a complaint handling relationship", async () => {
+            await assertHandlingRequired(deptUser, T.dept);
         });
 
-        await runTest("6. Acting-warden delegation floor scope flows into the unified scope and restricts the complaint queue", async () => {
+        await runTest("6. Acting Warden floor scope preserves the complaint handling requirement", async () => {
             const d = await ActingDelegation.create({
                 grantedBy: admin._id, delegatee: delegatedWarden._id, responsibility: "ACTING_WARDEN", floorScope: ["3"],
                 startsAt: new Date(Date.now() - 60000), endsAt: new Date(Date.now() + 3600000), reason: "P2 test", status: "ACTIVE"
@@ -165,9 +183,7 @@ const tokenFor = (u) => jwt.sign({ id: u._id, role: u.role, email: u.email, toke
             created.delegations.push(d._id);
             const scope = await getUserScope(delegatedWarden);
             assert.deepStrictEqual(scope.floors, ["3"]);
-            const res = await httpReq("GET", `/api/complaints/all?search=${suffix}`, { token: T.delegated });
-            const titles = (Array.isArray(res.data) ? res.data : res.data?.complaints || []).map((c) => c.title);
-            assert.ok(titles.includes(plumbComplaint.title) && !titles.includes(elecComplaint.title), `titles: ${titles}`);
+            await assertHandlingRequired(delegatedWarden, T.delegated);
         });
 
         await runTest("7. Explain Access reports gate decisions with sources and a capability trail", async () => {

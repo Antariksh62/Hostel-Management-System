@@ -14,18 +14,24 @@ import {
   MessageSquare
 } from "lucide-react";
 import { AppShell, PageHeader } from "@/components/hms/app-shell";
+import { MediaGallery } from "@/components/hms/media-gallery";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+
+import { LogOut } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 export default function SecurityDashboard() {
-  const { user } = useContext(AuthContext);
+  const { user, logout } = useContext(AuthContext);
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { socket } = useSocket();
 
@@ -36,6 +42,9 @@ export default function SecurityDashboard() {
   const [activeIncident, setActiveIncident] = useState(null);
   const [noteText, setNoteText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reportPage, setReportPage] = useState(1);
+  const [pendingReport, setPendingReport] = useState(null);
+  const canHandleReports = user?.role === "SECURITY" || user?.dashboardPermissions?.includes("SECURITY");
 
   // New incident form state
   const [form, setForm] = useState({
@@ -45,20 +54,50 @@ export default function SecurityDashboard() {
     severity: "MEDIUM",
   });
 
-  const { data: incidents = [], isLoading } = useQuery({
+  const { data: incidents = [], isLoading, isError, refetch } = useQuery({
     queryKey: ["security-incidents"],
     queryFn: () => api.get("/security/incidents").then((r) => (Array.isArray(r.data) ? r.data : (r.data?.incidents || []))),
   });
+  const { data: studentReports, isLoading: reportsLoading, isError: reportsError, refetch: refetchReports } = useQuery({
+    queryKey: ["security-student-reports", reportPage],
+    queryFn: () => api.get("/security/reports", { params: { page: reportPage } }).then(r => r.data),
+    enabled: Boolean(canHandleReports),
+    refetchInterval: 15000
+  });
+
+  const updateStudentReport = async (report, operation) => {
+    setPendingReport(report._id);
+    try {
+      if (operation === "acknowledge") {
+        await api.patch(`/security/reports/${report._id}/acknowledge`);
+        toast.success("Student report acknowledged");
+      } else {
+        await api.post(`/security/reports/${report._id}/incident`);
+        toast.success("Linked Security incident opened");
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["security-student-reports"] }),
+        queryClient.invalidateQueries({ queryKey: ["security-incidents"] })
+      ]);
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not update the student report.");
+    } finally {
+      setPendingReport(null);
+    }
+  };
 
   // Socket updates
   useEffect(() => {
     if (!socket) return;
     const handleUpdate = () => queryClient.invalidateQueries({ queryKey: ["security-incidents"] });
+    const handleReportUpdate = () => queryClient.invalidateQueries({ queryKey: ["security-student-reports"] });
     socket.on("incident:created", handleUpdate);
     socket.on("incident:updated", handleUpdate);
+    socket.on("security:reports-changed", handleReportUpdate);
     return () => {
       socket.off("incident:created", handleUpdate);
       socket.off("incident:updated", handleUpdate);
+      socket.off("security:reports-changed", handleReportUpdate);
     };
   }, [socket, queryClient]);
 
@@ -81,8 +120,9 @@ export default function SecurityDashboard() {
       setIsReportOpen(false);
       setForm({ title: "", description: "", location: "", severity: "MEDIUM" });
       queryClient.invalidateQueries({ queryKey: ["security-incidents"] });
+      toast.success("Security incident logged");
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to log incident");
+      toast.error(err.response?.data?.message || "Failed to log incident");
     } finally {
       setBusy(false);
     }
@@ -92,8 +132,10 @@ export default function SecurityDashboard() {
     try {
       await api.patch(`/security/incidents/${id}/status`, { status });
       queryClient.invalidateQueries({ queryKey: ["security-incidents"] });
+      queryClient.invalidateQueries({ queryKey: ["security-student-reports"] });
+      toast.success(status === "ESCALATED" ? "Warden alerted" : "Incident status updated");
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to update incident status");
+      toast.error(err.response?.data?.message || "Failed to update incident status");
     }
   };
 
@@ -106,8 +148,9 @@ export default function SecurityDashboard() {
       setIsNoteOpen(false);
       setNoteText("");
       queryClient.invalidateQueries({ queryKey: ["security-incidents"] });
+      toast.success("Officer note saved");
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to add note");
+      toast.error(err.response?.data?.message || "Failed to add note");
     } finally {
       setBusy(false);
     }
@@ -124,6 +167,19 @@ export default function SecurityDashboard() {
       userName={user?.fullName || "Security Officer"}
       userSubtitle={user?.email}
       nav={nav}
+      actions={
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-1.5 text-xs"
+          onClick={async () => {
+            await logout();
+            navigate("/");
+          }}
+        >
+          <LogOut className="size-3.5" /> Sign out
+        </Button>
+      }
     >
       <PageHeader
         title="Hostel Security Operations Desk"
@@ -165,11 +221,50 @@ export default function SecurityDashboard() {
         </div>
       </div>
 
+      {canHandleReports && (
+        <section className="mt-8 space-y-3" aria-labelledby="student-security-heading">
+          <h2 id="student-security-heading" className="text-lg font-semibold">Earlier desk reports</h2>
+          {reportsLoading && <p role="status">Loading student reports…</p>}
+          {reportsError && (
+            <p role="alert">Could not load student reports. <Button variant="outline" onClick={() => refetchReports()}>Retry</Button></p>
+          )}
+          {studentReports?.reports.length === 0 && <p className="text-sm text-muted-foreground">No earlier desk reports.</p>}
+          {studentReports?.reports.map(report => (
+            <article key={report._id} className="space-y-2 rounded-xl border border-border bg-card p-4">
+              <h3 className="font-medium">{report.title}</h3>
+              <p className="text-sm">{report.description}</p>
+              <p className="text-sm text-muted-foreground">
+                {report.studentId?.fullName || report.studentId?.name || "Student"} · {report.doorNumber}
+              </p>
+              {report.media?.length > 0 && <MediaGallery media={report.media} />}
+              {report.securityIncident ? (
+                <p className="text-sm">Incident {report.securityIncident.incidentNumber} · {report.securityIncident.status}</p>
+              ) : report.securityAcknowledgedAt ? (
+                <Button variant="outline" disabled={pendingReport !== null} onClick={() => updateStudentReport(report, "incident")}>
+                  Open linked incident
+                </Button>
+              ) : (
+                <Button variant="outline" disabled={pendingReport !== null} onClick={() => updateStudentReport(report, "acknowledge")}>
+                  Acknowledge report
+                </Button>
+              )}
+            </article>
+          ))}
+          {(reportPage > 1 || studentReports?.pages > 1) && (
+            <div className="flex items-center gap-3">
+              <Button variant="outline" disabled={reportPage <= 1} onClick={() => setReportPage(page => page - 1)}>Previous reports</Button>
+              <span className="text-sm">Page {reportPage}</span>
+              <Button variant="outline" disabled={reportPage >= (studentReports?.pages || 1)} onClick={() => setReportPage(page => page + 1)}>Next reports</Button>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Filter Bar */}
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Status:</span>
-          {["ALL", "REPORTED", "UNDER_INVESTIGATION", "ACTION_TAKEN", "RESOLVED", "CLOSED"].map((s) => (
+          {["ALL", "REPORTED", "INVESTIGATING", "ESCALATED", "RESOLVED", "CLOSED"].map((s) => (
             <Button
               key={s}
               size="sm"
@@ -182,7 +277,7 @@ export default function SecurityDashboard() {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Severity:</span>
           {["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW"].map((sev) => (
             <Button
@@ -203,6 +298,11 @@ export default function SecurityDashboard() {
         {isLoading ? (
           <div className="flex justify-center p-12">
             <Loader2 className="size-6 animate-spin text-primary" />
+          </div>
+        ) : isError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3">
+            <p>Could not load Security incidents.</p>
+            <Button variant="outline" onClick={() => refetch()}>Retry</Button>
           </div>
         ) : filteredIncidents.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-12 text-center text-muted-foreground">
@@ -225,7 +325,7 @@ export default function SecurityDashboard() {
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-base text-foreground">{inc.title}</span>
                     <Badge
                       variant={
@@ -243,7 +343,7 @@ export default function SecurityDashboard() {
                       {inc.status.replace("_", " ")}
                     </Badge>
                   </div>
-                  <p className="text-xs text-muted-foreground flex items-center gap-3">
+                  <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-3">
                     <span className="inline-flex items-center gap-1">
                       <MapPin className="size-3 text-primary" /> {inc.location}
                     </span>
@@ -253,20 +353,27 @@ export default function SecurityDashboard() {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="text-xs h-8 gap-1.5"
-                    onClick={() => {
-                      setActiveIncident(inc);
-                      setIsNoteOpen(true);
-                    }}
-                  >
-                    <MessageSquare className="size-3.5" /> Log Note
-                  </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(!inc.sourceComplaintId || canHandleReports) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-xs h-8 gap-1.5"
+                      onClick={() => {
+                        setActiveIncident(inc);
+                        setIsNoteOpen(true);
+                      }}
+                    >
+                      <MessageSquare className="size-3.5" /> Log Note
+                    </Button>
+                  )}
 
-                  {inc.status !== "RESOLVED" && inc.status !== "CLOSED" && (
+                  {inc.sourceComplaintId && canHandleReports && inc.status === "INVESTIGATING" && (
+                    <Button size="sm" variant="outline" onClick={() => handleStatusUpdate(inc._id, "ESCALATED")}>
+                      Alert Warden
+                    </Button>
+                  )}
+                  {(!inc.sourceComplaintId || canHandleReports) && inc.status !== "RESOLVED" && inc.status !== "CLOSED" && (
                     <Button
                       size="sm"
                       className="text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white"
@@ -291,9 +398,9 @@ export default function SecurityDashboard() {
                   <div className="space-y-1">
                     {inc.notes.map((n, idx) => (
                       <div key={idx} className="text-xs text-muted-foreground flex items-center gap-2">
-                        <span className="font-semibold text-foreground">{n.officerName || "Officer"}:</span>
+                        <span className="font-semibold text-foreground">{n.addedByName || n.officerName || "Officer"}:</span>
                         <span>{n.note}</span>
-                        <span className="text-[10px] opacity-70">({new Date(n.timestamp).toLocaleTimeString()})</span>
+                        <span className="text-[10px] opacity-70">({(n.addedAt || n.timestamp) ? new Date(n.addedAt || n.timestamp).toLocaleTimeString() : ""})</span>
                       </div>
                     ))}
                   </div>
@@ -309,6 +416,7 @@ export default function SecurityDashboard() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Log Campus Security Incident</DialogTitle>
+            <DialogDescription>Record where the incident took place and how severe it was.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateIncident} className="space-y-4 mt-2">
             <div className="space-y-1.5">
@@ -377,6 +485,7 @@ export default function SecurityDashboard() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add Officer Note</DialogTitle>
+            <DialogDescription>Record an observation or follow-up on this incident.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleAddNote} className="space-y-4 mt-2">
             <div className="space-y-1.5">

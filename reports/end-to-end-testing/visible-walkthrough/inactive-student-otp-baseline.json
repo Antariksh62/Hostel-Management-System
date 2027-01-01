@@ -1,0 +1,6 @@
+{
+  "deactivate": 200,
+  "sendWhileInactive": 200,
+  "reportedDelivered": true,
+  "pendingRepair": "AWAITING_STUDENT_CONFIRMATION"
+}

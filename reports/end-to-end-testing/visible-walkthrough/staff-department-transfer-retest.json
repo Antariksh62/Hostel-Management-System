@@ -1,0 +1,7 @@
+{
+  "http": 200,
+  "staffNewDepartment": true,
+  "oldWorkStillInOldDepartment": true,
+  "oldWorkNoLongerOwnedByMover": true,
+  "restored": true
+}

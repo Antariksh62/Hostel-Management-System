@@ -1,0 +1,8 @@
+{
+  "listener": 5521,
+  "configuration": "MONGODB_URI only",
+  "database": "hostelVisibleQA_restore_c89b5561",
+  "health": "ok",
+  "databaseConnected": true,
+  "socketInitialized": true
+}

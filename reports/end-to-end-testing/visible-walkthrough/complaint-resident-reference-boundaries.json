@@ -1,0 +1,6 @@
+{
+  "complaintMalformed": 400,
+  "complaintMissing": 404,
+  "residentMalformed": 400,
+  "residentMissing": 404
+}

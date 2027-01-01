@@ -1,0 +1,5 @@
+{
+  "responseStatus": 200,
+  "lifecycleAfterRequest": "ASSIGNED",
+  "assignedAfterRequest": true
+}

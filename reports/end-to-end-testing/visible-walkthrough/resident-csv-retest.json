@@ -1,0 +1,23 @@
+{
+  "previewChanges": 1,
+  "validRows": 1,
+  "invalidRows": 2,
+  "roomMatches": true,
+  "branchMatches": true,
+  "contactsMatch": true,
+  "rooms": [
+    [
+      "503",
+      0
+    ],
+    [
+      "504",
+      1
+    ],
+    [
+      "505",
+      0
+    ]
+  ],
+  "templateHeader": "PRN,Branch,Room,Parent Contact Number,Student Contact Number"
+}

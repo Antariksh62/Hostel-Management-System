@@ -1,0 +1,7 @@
+{
+  "outsider": 403,
+  "authorized": 200,
+  "pendingAfterDenied": true,
+  "pendingAfterAccepted": false,
+  "removalNotice": true
+}

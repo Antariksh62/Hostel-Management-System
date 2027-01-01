@@ -1,0 +1,3 @@
+{"name":"Full sync auto-approves the reviewed workbook and reserves each bed once","status":"PASS","detail":{"approved":2,"confirmedAbsenceRevoked":true,"staffDenied":403,"inchargeRead":200}}
+{"name":"Reimporting the same roster at full capacity preserves its existing reservations","status":"FAIL","detail":"Existing reservations counted as new beds in preview\n\n0 !== 2\n"}
+{"name":"Auto-approved roster room change keeps one reservation at the destination","status":"FAIL","detail":"Expected values to be strictly deep-equal:\n+ actual - expected\n\n  [\n+   '501',\n    '502'\n  ]\n"}

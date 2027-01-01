@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
@@ -96,18 +96,18 @@ function PolicyToggle({ id, label, hint, checked, onChange, disabled }) {
   );
 }
 
-export default function DepartmentDetailModal({ departmentId, open, onOpenChange, onComplaintClick, onStaffClick, readOnly = false, initialTab = "overview" }) {
+export default function DepartmentDetailModal({ departmentId, open, onOpenChange, onComplaintClick, readOnly = false, initialTab = "overview" }) {
   const queryClient = useQueryClient();
+  const [renderTimestamp] = useState(Date.now);
   const [activeTab, setActiveTab] = useState(initialTab); // "overview" | "staff" | "complaints" | "settings" | "history"
   const [complaintStatusFilter, setComplaintStatusFilter] = useState("all");
   const [showAssignStaff, setShowAssignStaff] = useState(false);
-  const [selectedStaffToAssign, setSelectedStaffToAssign] = useState("");
+
   const [statusConfirmTargetActive, setStatusConfirmTargetActive] = useState(null);
   const [holidayDraft, setHolidayDraft] = useState(null);
   const [intakeCategoryId, setIntakeCategoryId] = useState("");
   const [intakeFieldLabel, setIntakeFieldLabel] = useState("");
   const [intakeReopenLimit, setIntakeReopenLimit] = useState("");
-  const [intakeAutoCloseDays, setIntakeAutoCloseDays] = useState("");
   const [intakeAfterPhoto, setIntakeAfterPhoto] = useState(false);
   const [transferTarget, setTransferTarget] = useState(null); // staff member being transferred
   const [transferForm, setTransferForm] = useState({
@@ -172,14 +172,18 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
     enabled: Boolean(departmentId && open)
   });
 
-  useEffect(() => {
+  const tabKey = JSON.stringify([open, departmentId, initialTab]);
+  const [previousTabKey, setPreviousTabKey] = useState(tabKey);
+  if (tabKey !== previousTabKey) {
+    setPreviousTabKey(tabKey);
     if (open) {
       setActiveTab(initialTab || "overview");
     }
-  }, [open, departmentId, initialTab]);
+  }
 
-  useEffect(() => {
-    if (!deptData) return;
+  const [previousDeptData, setPreviousDeptData] = useState(null);
+  if (deptData && deptData !== previousDeptData) {
+    setPreviousDeptData(deptData);
     const notifCfg = deptData.notificationConfig || {};
     const eventsCfg = notifCfg.events || {};
     const wl = deptData.workloadPolicy || {};
@@ -231,7 +235,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
         }
       }
     });
-  }, [deptData]);
+  }
 
   const { data: allStaff = [] } = useQuery({
     queryKey: ["admin-staff"],
@@ -277,8 +281,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
         : [],
       workflow: {
         requireAfterPhoto: intakeAfterPhoto,
-        reopenLimit: intakeReopenLimit === "" ? null : Number(intakeReopenLimit),
-        autoCloseDays: intakeAutoCloseDays === "" ? null : Number(intakeAutoCloseDays)
+        reopenLimit: intakeReopenLimit === "" ? null : Number(intakeReopenLimit)
       },
       reason: "Updated category intake"
     }),
@@ -296,17 +299,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
   });
 
   // Assign staff mutation
-  const assignStaffMutation = useMutation({
-    mutationFn: (staffId) => api.post(`/admin/departments/${departmentId}/assign-staff`, { staffId }),
-    onSuccess: () => {
-      toast.success("Staff assigned to department");
-      setShowAssignStaff(false);
-      setSelectedStaffToAssign("");
-      refetch();
-      queryClient.invalidateQueries({ queryKey: ["admin-departments"] });
-    },
-    onError: (err) => toast.error(err.response?.data?.message || err.message)
-  });
+
 
   // Transfer staff mutation
   const transferStaffMutation = useMutation({
@@ -365,9 +358,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
   const complaints = dept?.complaints || [];
 
   // Candidates who can be assigned to this department
-  const assignableStaff = allStaff.filter(s =>
-    s.isActive && !staffMembers.some(sm => String(sm.id) === String(s.id))
-  );
+
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -920,7 +911,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                           if (complaintStatusFilter === "Pending") return c.status !== "Resolved" && c.status !== "In Progress" && c.status !== "Reopened";
                           if (complaintStatusFilter === "In Progress") return c.status === "In Progress";
                           if (complaintStatusFilter === "Resolved") return c.status === "Resolved";
-                          if (complaintStatusFilter === "Overdue") return (c.escalationLevel || 0) > 0 || (Date.now() - new Date(c.createdAt)) / 3600000 > 48;
+                          if (complaintStatusFilter === "Overdue") return (c.escalationLevel || 0) > 0 || (renderTimestamp - new Date(c.createdAt)) / 3600000 > 48;
                           return true;
                         }).length === 0 ? (
                           <tr>
@@ -934,7 +925,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                             if (complaintStatusFilter === "Pending") return c.status !== "Resolved" && c.status !== "In Progress" && c.status !== "Reopened";
                             if (complaintStatusFilter === "In Progress") return c.status === "In Progress";
                             if (complaintStatusFilter === "Resolved") return c.status === "Resolved";
-                            if (complaintStatusFilter === "Overdue") return (c.escalationLevel || 0) > 0 || (Date.now() - new Date(c.createdAt)) / 3600000 > 48;
+                            if (complaintStatusFilter === "Overdue") return (c.escalationLevel || 0) > 0 || (renderTimestamp - new Date(c.createdAt)) / 3600000 > 48;
                             return true;
                           }).map((c) => (
                             <tr
@@ -1119,12 +1110,8 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                           </select>
                           <Input value={intakeFieldLabel} disabled={readOnly} placeholder="Required extra question, e.g. Leak location"
                             onChange={(e) => setIntakeFieldLabel(e.target.value)} className="h-9 text-xs" />
-                          <div className="grid grid-cols-2 gap-2">
-                            <Input value={intakeReopenLimit} disabled={readOnly} placeholder="Reopen limit (0-10)"
-                              onChange={(e) => setIntakeReopenLimit(e.target.value)} className="h-9 text-xs" />
-                            <Input value={intakeAutoCloseDays} disabled={readOnly} placeholder="Auto-close days (1-90)"
-                              onChange={(e) => setIntakeAutoCloseDays(e.target.value)} className="h-9 text-xs" />
-                          </div>
+                          <Input value={intakeReopenLimit} disabled={readOnly} placeholder="Reopen limit (0-10)"
+                            onChange={(e) => setIntakeReopenLimit(e.target.value)} className="h-9 text-xs" />
                           <label className="flex items-center gap-2 text-xs font-semibold">
                             <input type="checkbox" checked={intakeAfterPhoto} disabled={readOnly} onChange={(e) => setIntakeAfterPhoto(e.target.checked)} />
                             Require an after photo before resolve

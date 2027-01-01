@@ -42,7 +42,7 @@ export default function LanguageSwitcher({ className, compact = false, variant =
     try {
       localStorage.setItem(LANGUAGE_STORAGE_KEY, code);
       localStorage.setItem('i18nextLng', code);
-    } catch (_) {}
+    } catch { /* Optional operation failed. */ }
 
     // 3. If authenticated, persist to user account
     if (user?.id || user?._id) {

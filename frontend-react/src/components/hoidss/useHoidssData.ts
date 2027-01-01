@@ -311,9 +311,7 @@ export function useComplaints() {
     const COMPLAINT_TREND = (analytics.dailyTrend || []).map((d: any) => ({
         day: d.date,
         all: d.count,
-        // UI expects 'electrical' but we can just map the top category dynamically if needed, 
-        // for now mapping it to the first category to keep UI working
-        electrical: Math.round(d.count * 0.4) // Mocked electrical share for the trend line if actual daily-by-category is unavailable
+        electrical: d.electrical ?? null
     }));
 
     // Calculate aging buckets

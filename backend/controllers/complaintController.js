@@ -33,6 +33,7 @@ const { getDepartmentFlags, getConfidentialDepartmentIds } = require("../utils/d
 const { escapeRegex } = require("../utils/sanitize");
 
 const { getUserScope, roomInScope, isSystemRole } = require("../services/accessPolicy");
+const { canViewComplaint, complaintVisibility, omitAdministrativeNotes } = require("../services/complaintVisibility");
 
 /** Wardens and custom roles see complaints through their unified floor/block/department scope. */
 const isScopedViewer = (user) => user?.role === "WARDEN" || (user?.role && !isSystemRole(user.role));
@@ -59,6 +60,10 @@ async function loadAccessibleComplaint(req, res, id, populate = null) {
     }
     if (!canAccessComplaint(req.user, complaint)) {
         res.status(403).json(AR_DENIED_RESPONSE);
+        return null;
+    }
+    if (complaint.securityDeskIntake || (complaint.isSecurity && !await canViewComplaint(req.user, complaint))) {
+        res.status(403).json({ message: "This complaint is outside your work queue." });
         return null;
     }
     if (!(await isStaffInComplaintScope(req.user, complaint))) {
@@ -171,57 +176,7 @@ exports.createComplaint = async (req, res) => {
             }
         }
 
-        const deptFlags = getDepartmentFlags(selectedDeptDoc);
-        const isAntiRagging = category === "Anti-Ragging" || category === "Anti Ragging" || category === "Ragging" ||
-            Boolean(selectedDeptDoc && deptFlags.confidential);
-
-        // Auto-fetch door number from verified student profile
-        const student = (await Student.findById(req.user.id)) || (await User.findById(req.user.id));
-        let doorNumber = student?.doorNumber;
-
-        // Anti-Ragging reporting gate: institutional email domain, independent of hostel roster
-        if (isAntiRagging && req.user.role === "STUDENT") {
-            const { getSettings } = require("../services/settingsService");
-            const settings = await getSettings();
-            const domains = (settings?.allowedStudentDomains?.length ? settings.allowedStudentDomains : ["ms.pict.edu"]).map(d => d.toLowerCase());
-            const studentEmail = String(student?.email || req.user.email || "").toLowerCase();
-            if (!domains.some(d => studentEmail.endsWith("@" + d))) {
-                deleteComplaintFiles({ media });
-                return res.status(403).json({
-                    message: "Anti-Ragging reports require an official institutional student email account.",
-                    code: "INSTITUTIONAL_EMAIL_REQUIRED"
-                });
-            }
-        }
-
-        // Non-resident check: only active hostel residents can file, unless the department allows non-residents
-        if (!isAntiRagging && !deptFlags.allowsNonResidents) {
-            const isResident = student?.isHostelResident !== false && req.user.isHostelResident !== false;
-            const admissionStatus = student?.hostelAdmissionStatus || req.user.hostelAdmissionStatus || "ACTIVE";
-
-            if (!isResident || admissionStatus !== "ACTIVE") {
-                deleteComplaintFiles({ media });
-                return res.status(403).json({
-                    message: "Access restricted: Only registered hostel residents can submit hostel maintenance complaints. Non-resident students may only submit institutional Anti-Ragging reports.",
-                    code: "HOSTEL_RESIDENCY_REQUIRED"
-                });
-            }
-        }
-
-        const hasRoom = Boolean(doorNumber && doorNumber !== "N/A" && doorNumber.trim() !== "");
-        if (!isAntiRagging && deptFlags.requiresRoom && !hasRoom) {
-            // Server-side room validation: room-bound departments need a registered room assignment
-            deleteComplaintFiles({ media });
-            return res.status(400).json({
-                message: "Registered room assignment is missing. Please complete your room profile before submitting complaints."
-            });
-        }
-        if (!hasRoom) {
-            // Room-optional reports (e.g. Anti-Ragging, Security): record as campus-level
-            doorNumber = "Campus / Non-Hostel";
-        }
-
-        // Clean mapping for quick-service categories
+        // Normalize quick-service selections before resolving the destination.
         if (category === "NO_WATER_SUPPLY") {
             quickCategory = "NO_WATER_SUPPLY";
             category = "Plumbing";
@@ -277,6 +232,58 @@ exports.createComplaint = async (req, res) => {
             }
         }
 
+        const destination = selectedDeptDoc || (categoryDoc?.departmentId && await Department.findById(categoryDoc.departmentId));
+        const deptFlags = getDepartmentFlags(destination);
+        const isAntiRagging = category === "Anti-Ragging" || category === "Anti Ragging" || category === "Ragging" ||
+            deptFlags.confidential;
+        const isSecurityReport = !isAntiRagging && deptFlags.securityDesk;
+
+        // Auto-fetch door number from verified student profile
+        const student = (await Student.findById(req.user.id)) || (await User.findById(req.user.id));
+        let doorNumber = student?.doorNumber;
+
+        // Anti-Ragging reporting gate: institutional email domain, independent of hostel roster
+        if (isAntiRagging && req.user.role === "STUDENT") {
+            const { getSettings } = require("../services/settingsService");
+            const settings = await getSettings();
+            const domains = (settings?.allowedStudentDomains?.length ? settings.allowedStudentDomains : ["ms.pict.edu"]).map(d => d.toLowerCase());
+            const studentEmail = String(student?.email || req.user.email || "").toLowerCase();
+            if (!domains.some(d => studentEmail.endsWith("@" + d))) {
+                deleteComplaintFiles({ media });
+                return res.status(403).json({
+                    message: "Anti-Ragging reports require an official institutional student email account.",
+                    code: "INSTITUTIONAL_EMAIL_REQUIRED"
+                });
+            }
+        }
+
+        // Non-resident check: only active hostel residents can file, unless the department allows non-residents
+        if (!isAntiRagging && !deptFlags.allowsNonResidents) {
+            const isResident = student?.isHostelResident !== false && req.user.isHostelResident !== false;
+            const admissionStatus = student?.hostelAdmissionStatus || req.user.hostelAdmissionStatus || "ACTIVE";
+
+            if (!isResident || admissionStatus !== "ACTIVE") {
+                deleteComplaintFiles({ media });
+                return res.status(403).json({
+                    message: "Access restricted: Only registered hostel residents can submit hostel maintenance complaints. Non-resident students may only submit institutional Anti-Ragging reports.",
+                    code: "HOSTEL_RESIDENCY_REQUIRED"
+                });
+            }
+        }
+
+        const hasRoom = Boolean(doorNumber && doorNumber !== "N/A" && doorNumber.trim() !== "");
+        if (!isAntiRagging && deptFlags.requiresRoom && !hasRoom) {
+            // Server-side room validation: room-bound departments need a registered room assignment
+            deleteComplaintFiles({ media });
+            return res.status(400).json({
+                message: "Registered room assignment is missing. Please complete your room profile before submitting complaints."
+            });
+        }
+        if (!hasRoom) {
+            // Room-optional reports (e.g. Anti-Ragging, Security): record as campus-level
+            doorNumber = "Campus / Non-Hostel";
+        }
+
         // Extract client-supplied idempotency key (header takes precedence, then body)
         const idempotencyKey = (
             req.header("X-Idempotency-Key") ||
@@ -301,10 +308,25 @@ exports.createComplaint = async (req, res) => {
                 deleteComplaintFiles({ media });
                 return res.status(200).json({
                     message: "Complaint already submitted and recorded (idempotent recovery)",
-                    complaint: existingIdempotentComplaint,
+                    complaint: omitAdministrativeNotes(existingIdempotentComplaint),
                     isDuplicate: true,
                     recovered: true
                 });
+            }
+        }
+
+        let parentComplaint = null;
+        if (parentComplaintId) {
+            parentComplaint = await Complaint.findOne({
+                _id: parentComplaintId,
+                studentId: req.user.id,
+                doorNumber,
+                category: resolvedCategory,
+                status: { $in: ["Pending", "In Progress", "Reopened"] }
+            });
+            if (!parentComplaint) {
+                deleteComplaintFiles({ media });
+                return res.status(400).json({ message: "Select an active report of your own in the same room and category." });
             }
         }
 
@@ -316,7 +338,7 @@ exports.createComplaint = async (req, res) => {
                 deleteComplaintFiles({ media });
                 return res.status(200).json({
                     message: "Complaint already received and recorded (in-flight duplicate retry filtered)",
-                    complaint: inFlightResult,
+                    complaint: omitAdministrativeNotes(inFlightResult),
                     isDuplicate: true
                 });
             } catch (_) {
@@ -345,15 +367,10 @@ exports.createComplaint = async (req, res) => {
                 deleteComplaintFiles({ media });
                 return res.status(200).json({
                     message: "Complaint already received and recorded (duplicate retry filtered)",
-                    complaint: existingRecentComplaint,
+                    complaint: omitAdministrativeNotes(existingRecentComplaint),
                     isDuplicate: true
                 });
             }
-        }
-
-        let parentComplaint = null;
-        if (parentComplaintId) {
-            parentComplaint = await Complaint.findById(parentComplaintId);
         }
 
         const { parseCustomFields, validateSubmission, snapshotFromCategory } = require("../utils/intakeWorkflow");
@@ -377,6 +394,7 @@ exports.createComplaint = async (req, res) => {
             parentComplaintId: parentComplaint ? parentComplaint._id : null,
             isAntiRagging: Boolean(isAntiRagging),
             isConfidential: Boolean(isAntiRagging),
+            isSecurity: isSecurityReport,
             ...(categoryDefaultPriority ? { priority: normalizePriority(categoryDefaultPriority) } : {}),
             ...(Object.keys(intake.cleaned || {}).length ? { customFields: intake.cleaned } : {}),
             ...workflowSnapshot,
@@ -415,8 +433,8 @@ exports.createComplaint = async (req, res) => {
                     parentComplaint.statusHistory.push({
                         status: parentComplaint.status,
                         timestamp: now,
-                        actor: "Roommate",
-                        note: `Roommate submitted report #${newComplaint._id.toString().slice(-6)} associated with this issue.`
+                        actor: "Student",
+                        note: `Student submitted a follow-up report #${newComplaint._id.toString().slice(-6)} associated with this issue.`
                     });
                     await parentComplaint.save({ session });
                 }
@@ -452,8 +470,8 @@ exports.createComplaint = async (req, res) => {
                     parentComplaint.statusHistory.push({
                         status: parentComplaint.status,
                         timestamp: now,
-                        actor: "Roommate",
-                        note: `Roommate submitted report #${newComplaint._id.toString().slice(-6)} associated with this issue.`
+                        actor: "Student",
+                        note: `Student submitted a follow-up report #${newComplaint._id.toString().slice(-6)} associated with this issue.`
                     });
                     await parentComplaint.save();
                 }
@@ -493,7 +511,7 @@ exports.createComplaint = async (req, res) => {
         try {
             await routeAndAssignComplaint({
                 complaintId: newComplaint._id,
-                selectedDepartment: selectedDeptDoc ? selectedDeptDoc._id : (departmentId || department || departmentCode || departmentName),
+                selectedDepartment: destination?._id || requestedDept,
                 selectedCategory: resolvedCategory,
                 studentId: req.user.id,
                 actor: { id: req.user.id, name: student?.name || "Student", role: "STUDENT" }
@@ -516,9 +534,8 @@ exports.createComplaint = async (req, res) => {
         // Persistent administrative notification with strict role boundaries
         const notifCat = newComplaint.quickCategory || newComplaint.category;
         const isWifiNotif = notifCat === "WIFI_NOT_WORKING" || notifCat === "Internet";
-        const catLabel = notifCat ? notifCat.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : "";
 
-        if (isAntiRagging) {
+        if (isAntiRagging || populatedComplaint?.isConfidential) {
             // Strictly notify ONLY designated Anti-Ragging Committee without exposing title, room, or complainant identity
             createNotification({
                 recipientRole: "ANTI_RAGGING",
@@ -531,6 +548,18 @@ exports.createComplaint = async (req, res) => {
                 metadata: { isConfidential: true },
                 dedupKey: `antiragging_created_${newComplaint._id}_ANTI_RAGGING`
             }).catch(e => console.error("Notification error:", e.message));
+        } else if (populatedComplaint?.isSecurity || isSecurityReport) {
+            await Promise.all(["WARDEN", "HEADWARDEN", "INCHARGE"].map(recipientRole =>
+                createNotification({
+                    recipientRole,
+                    title: "New Security complaint",
+                    message: "A student submitted a Security complaint for review.",
+                    category: "COMPLAINT",
+                    entityType: "complaint",
+                    entityId: String(newComplaint._id),
+                    dedupKey: `security_complaint_created_${newComplaint._id}`
+                })
+            ));
         } else if (isWifiNotif) {
             createNotification({
                 recipientRole: "WIFI_INCHARGE",
@@ -543,27 +572,14 @@ exports.createComplaint = async (req, res) => {
                 metadata: { room: doorNumber, category: notifCat },
                 dedupKey: `complaint_created_${newComplaint._id}`
             }).catch(e => console.error("Notification error:", e.message));
-        } else {
-            // General maintenance / Water / Electricity -> Warden, Head Warden, Incharge
-            ["WARDEN", "HEADWARDEN", "INCHARGE"].forEach(r => {
-                createNotification({
-                    recipientRole: r,
-                    title: catLabel ? `New Complaint (${catLabel})` : "New Complaint",
-                    message: `Room ${doorNumber}: ${newComplaint.title}`,
-                    category: "COMPLAINT",
-                    priority: newComplaint.priority === "Urgent" ? "URGENT" : "MEDIUM",
-                    entityType: "complaint",
-                    entityId: newComplaint._id.toString(),
-                    metadata: { room: doorNumber, category: notifCat },
-                    dedupKey: `complaint_created_${newComplaint._id}_${r}`
-                }).catch(e => console.error("Notification error:", e.message));
+        }
+        if (!isSecurityReport && !isAntiRagging && !populatedComplaint?.isSecurity && !populatedComplaint?.isConfidential) {
+            emitServiceHeatmapUpdate({
+                room: doorNumber,
+                category: newComplaint.category,
+                quickCategory: newComplaint.quickCategory
             });
         }
-        emitServiceHeatmapUpdate({
-            room: doorNumber,
-            category: newComplaint.category,
-            quickCategory: newComplaint.quickCategory
-        });
 
         res.status(201).json({
             message: "Complaint created successfully",
@@ -599,7 +615,7 @@ exports.createComplaint = async (req, res) => {
                     resolveSubmission(recovered);
                     return res.status(200).json({
                         message: "Complaint already received and recorded (recovered from concurrent race)",
-                        complaint: recovered,
+                        complaint: omitAdministrativeNotes(recovered),
                         isDuplicate: true,
                         recovered: true
                     });
@@ -627,7 +643,10 @@ exports.getStudentComplaints = async (req, res) => {
         if (isArchived === "true") {
             filter.isArchived = true;
         } else if (includeArchived !== "true") {
-            filter.isArchived = { $ne: true };
+            filter.$or = [
+                { isArchived: { $ne: true } },
+                { lifecycleState: "AWAITING_STUDENT_CONFIRMATION" }
+            ];
         }
 
         const total = await Complaint.countDocuments(filter);
@@ -643,6 +662,7 @@ exports.getStudentComplaints = async (req, res) => {
                 .populate("studentId", "name fullName email prn rollNumber classDiv year branch doorNumber")
                 .populate("assignedTo", "name email staffRole")
                 .populate("departmentId", "name code template supervisor")
+                .populate("securityIncident", "sourceComplaintId incidentNumber status resolutionSummary")
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit)
@@ -653,7 +673,7 @@ exports.getStudentComplaints = async (req, res) => {
             res.set("X-Total-Pages", String(totalPages));
 
             return res.json({
-                complaints,
+                complaints: complaints.map(omitAdministrativeNotes),
                 total,
                 page,
                 totalPages,
@@ -667,10 +687,11 @@ exports.getStudentComplaints = async (req, res) => {
             .populate("studentId", "name fullName email prn rollNumber classDiv year branch doorNumber")
             .populate("assignedTo", "name email staffRole")
             .populate("departmentId", "name code template supervisor")
+            .populate("securityIncident", "sourceComplaintId incidentNumber status resolutionSummary")
             .sort({ createdAt: -1 })
             .limit(safeLimit)
             .lean();
-        res.json(complaints);
+        res.json(complaints.map(omitAdministrativeNotes));
     } catch (err) {
         res.status(500).json({ message: "Server error", error: err.message });
     }
@@ -687,6 +708,7 @@ exports.getComplaintById = async (req, res) => {
             .populate("studentId", "name fullName email prn rollNumber classDiv year branch joiningYear doorNumber mobileNumber guardianName guardianPhone emergencyName emergencyPhone isVerified profileComplete")
             .populate("assignedTo", "name email staffRole designation phoneNumber employeeId")
             .populate("departmentId", "name code template supervisor description")
+            .populate("securityIncident", "sourceComplaintId incidentNumber status resolutionSummary")
             .lean();
 
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
@@ -694,16 +716,17 @@ exports.getComplaintById = async (req, res) => {
         if (!canAccessComplaint(req.user, complaint)) {
             return res.status(403).json(AR_DENIED_RESPONSE);
         }
+        if (!await canViewComplaint(req.user, complaint)) {
+            return res.status(403).json({ message: "Complaint access requires an assigned handler or reporter." });
+        }
 
         // 🔒 Student isolation: Students must only access their own complaints
         if (req.user?.role === "STUDENT") {
             const studentOwnerId = String(complaint.studentId?._id || complaint.studentId);
             const isSelf = studentOwnerId === String(req.user.id);
-            const isRoommate = Boolean(req.user.doorNumber && complaint.doorNumber && req.user.doorNumber === complaint.doorNumber);
-
-            if (!isSelf && !isRoommate) {
+            if (!isSelf) {
                 return res.status(403).json({
-                    message: "Access denied: You are only authorized to view complaints for your own room.",
+                    message: "Access denied: You can view only complaints you submitted.",
                     code: "UNAUTHORIZED_STUDENT_ACCESS"
                 });
             }
@@ -759,12 +782,10 @@ exports.getComplaintById = async (req, res) => {
         // If requesting user is STUDENT, sanitize internal events and internal remarks
         if (req.user?.role === "STUDENT") {
             events = events.filter(e => !["ESCALATED", "MANAGEMENT_ACKNOWLEDGED", "NOTIFICATION_SENT"].includes(e.eventType));
-            if (complaint.workNotes && Array.isArray(complaint.workNotes)) {
-                complaint.workNotes = complaint.workNotes.filter(n => !n.isInternal);
-            }
         }
 
-        res.json({ success: true, complaint: { ...complaint, events } });
+        const visibleComplaint = req.user?.role === "STUDENT" ? omitAdministrativeNotes(complaint) : complaint;
+        res.json({ success: true, complaint: { ...visibleComplaint, events } });
     } catch (err) {
         res.status(500).json({ message: "Server error", error: err.message });
     }
@@ -781,7 +802,7 @@ exports.getAllComplaints = async (req, res) => {
     try {
         const { status, category, from, to, search, student, isArchived, includeArchived } = req.query;
 
-        const filter = {};
+        const filter = { securityDeskIntake: { $ne: true } };
 
         // Exclude archived complaints from operational queues unless explicitly requested for historical audit
         if (isArchived === "true") {
@@ -887,7 +908,7 @@ exports.getAllComplaints = async (req, res) => {
             filter.studentId = { $in: studentIds };
         }
 
-        if (confidentialGuards.length) filter.$and = [...(filter.$and || []), ...confidentialGuards];
+        filter.$and = [...(filter.$and || []), ...confidentialGuards, await complaintVisibility(req.user)];
 
         const populateFields = req.user?.role === "STAFF"
             ? "name doorNumber mobileNumber"
@@ -1437,23 +1458,6 @@ exports.assignComplaint = async (req, res) => {
                 reassignedByRole: req.user?.role || "MANAGEMENT",
                 timestamp: now
             });
-            await ComplaintEvent.create({
-                complaintId: existingComplaint._id,
-                eventType: "REASSIGNED",
-                actor: { id: req.user?.id || req.user?._id, name: req.user?.name || "Management", role: req.user?.role || "MANAGEMENT" },
-                previousState,
-                newState: { assignedTo: staffId, staffName: staffMember.name },
-                note: assignReason
-            });
-        } else {
-            await ComplaintEvent.create({
-                complaintId: existingComplaint._id,
-                eventType: "ASSIGNED",
-                actor: { id: req.user?.id || req.user?._id, name: req.user?.name || "Management", role: req.user?.role || "MANAGEMENT" },
-                previousState,
-                newState: { assignedTo: staffId, staffName: staffMember.name },
-                note: `Assigned by ${req.user?.name || 'Management'}`
-            });
         }
 
         existingComplaint.assignedTo = staffId;
@@ -1468,7 +1472,23 @@ exports.assignComplaint = async (req, res) => {
             actorId: req.user?._id || req.user?.id || null,
             staffId
         });
-        await existingComplaint.save();
+        const assignmentEvent = {
+            complaintId: existingComplaint._id,
+            eventType: isReassignment ? "REASSIGNED" : "ASSIGNED",
+            actor: { id: req.user?.id || req.user?._id, name: req.user?.name || "Management", role: req.user?.role || "MANAGEMENT" },
+            previousState,
+            newState: { assignedTo: staffId, staffName: staffMember.name },
+            note: isReassignment ? assignReason : `Assigned by ${req.user?.name || "Management"}`
+        };
+        if (await deploymentSupportsTransactions()) {
+            await mongoose.connection.transaction(async session => {
+                await existingComplaint.save({ session });
+                await ComplaintEvent.create([assignmentEvent], { session });
+            });
+        } else {
+            await existingComplaint.save();
+            await ComplaintEvent.create(assignmentEvent);
+        }
 
         await AuditLog.create({
             action: isReassignment ? "COMPLAINT_REASSIGNED" : "COMPLAINT_ASSIGNED",
@@ -1500,12 +1520,10 @@ exports.assignComplaint = async (req, res) => {
 
         // Notify assigned staff member
         const assignedCat = complaint.quickCategory || complaint.category;
-        const isWifiAssigned = assignedCat === "WIFI_NOT_WORKING" || assignedCat === "Internet";
         const assignedRoom = complaint.doorNumber || "";
 
         createNotification({
             recipient: staffId,
-            recipientRole: "STAFF",
             title: "Task Assigned",
             message: `You were assigned to: ${complaint.title}${assignedRoom ? ` (Room ${assignedRoom})` : ""}`,
             category: "COMPLAINT",
@@ -1515,22 +1533,6 @@ exports.assignComplaint = async (req, res) => {
             metadata: { room: assignedRoom, category: assignedCat },
             dedupKey: `complaint_assigned_${id}_${staffId}`
         }).catch(e => console.error("Staff notification error:", e.message));
-
-        if (!isWifiAssigned) {
-            ["WARDEN", "HEADWARDEN", "INCHARGE"].forEach(r => {
-                createNotification({
-                    recipientRole: r,
-                    title: `Task Assigned: ${staffMember.name}`,
-                    message: `Assigned to ${staffMember.name}: ${complaint.title}`,
-                    category: "COMPLAINT",
-                    priority: "LOW",
-                    entityType: "complaint",
-                    entityId: id.toString(),
-                    metadata: { room: assignedRoom, category: assignedCat, staffName: staffMember.name },
-                    dedupKey: `complaint_assigned_${id}_${r}`
-                }).catch(e => console.error("Admin notification error:", e.message));
-            });
-        }
 
         res.json({ message: "Complaint assigned successfully", complaint: populatedComplaint || complaint });
     } catch (err) {
@@ -1558,12 +1560,18 @@ exports.deleteComplaint = async (req, res) => {
 // Automatic 6-Month Complaint Retention Policy
 // Removes complaints older than 180 days (6 months) along with their media files
 // =============================================================================
-exports.cleanupOldComplaints = async () => {
+exports.cleanupOldComplaints = async ({ complaintId } = {}) => {
     try {
         const sixMonthsAgo = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000);
         // Preserve historical data: mark resolved older complaints as archived rather than hard-deleting
         const result = await Complaint.updateMany(
-            { createdAt: { $lt: sixMonthsAgo }, status: "Resolved", isArchived: { $ne: true } },
+            {
+                createdAt: { $lt: sixMonthsAgo },
+                status: "Resolved",
+                lifecycleState: { $ne: "AWAITING_STUDENT_CONFIRMATION" },
+                isArchived: { $ne: true },
+                ...(complaintId ? { _id: complaintId } : {})
+            },
             { $set: { isArchived: true, archivedAt: new Date() } }
         );
         if (result.modifiedCount > 0) {
@@ -1580,6 +1588,13 @@ exports.cleanupOldComplaints = async () => {
 // Student: Submit feedback for a resolved complaint
 // =============================================================================
 exports.submitFeedback = async (req, res) => {
+    let feedbackCommitted = false;
+    res.once("finish", () => {
+        if (!feedbackCommitted) {
+            const uploaded = Object.values(req.files || {}).flat();
+            deleteComplaintFiles({ media: uploaded.map(file => ({ url: file.filename })) });
+        }
+    });
     try {
         const { id } = req.params;
         const { isSatisfied, text } = req.body;
@@ -1588,6 +1603,8 @@ exports.submitFeedback = async (req, res) => {
 
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
+        if (complaint.securityDeskIntake) return res.status(409).json({ message: "This report is tracked by the Security desk." });
+
         // Ensure ONLY original complainant (persisted submitter ID) can confirm!
         const originalComplainantId = String(complaint.studentId?._id || complaint.studentId);
         if (originalComplainantId !== String(req.user.id)) {
@@ -1595,6 +1612,10 @@ exports.submitFeedback = async (req, res) => {
                 message: "Access denied: Resolution confirmation can only be submitted by the original complainant.",
                 code: "ORIGINAL_COMPLAINANT_REQUIRED"
             });
+        }
+
+        if (complaint.isArchived || ["CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"].includes(complaint.lifecycleState)) {
+            return res.status(409).json({ message: "This repair no longer accepts feedback.", code: "FEEDBACK_ALREADY_DECIDED" });
         }
 
         if (complaint.status !== "Resolved" && complaint.lifecycleState !== "AWAITING_STUDENT_CONFIRMATION") {
@@ -1640,6 +1661,9 @@ exports.submitFeedback = async (req, res) => {
 
         const studentUser = (await Student.findById(req.user.id)) || (await User.findById(req.user.id));
         const studentName = studentUser?.fullName || studentUser?.name || "Student Complainant";
+        const actor = { id: req.user.id, name: studentName, role: "STUDENT" };
+        let event;
+        let audit;
 
         if (!isSatisfiedBool) {
             complaint.status = "Reopened";
@@ -1660,20 +1684,18 @@ exports.submitFeedback = async (req, res) => {
                 note: `Student reopened issue: ${text.trim()}`
             });
 
-            await ComplaintEvent.create({
+            event = {
                 complaintId: complaint._id,
                 eventType: "REOPENED",
-                actor: { id: req.user.id, name: studentName, role: "STUDENT" },
+                actor,
                 newState: { status: "Reopened", lifecycleState: "REOPENED" },
                 note: `Student reported resolution unsatisfactory: ${text.trim()}`
-            });
+            };
 
-            await AuditLog.create({
+            audit = {
                 action: "COMPLAINT_REOPENED_BY_STUDENT",
-                performedBy: { id: req.user.id, name: studentName, role: "STUDENT", email: req.user.email || "" },
-                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
                 details: { reason: text.trim(), outcome: "REOPENED" }
-            }).catch(() => { });
+            };
         } else {
             // Student confirmed satisfied — permits complaint to be confirmed/closed
             complaint.status = "Resolved";
@@ -1694,23 +1716,37 @@ exports.submitFeedback = async (req, res) => {
                 note: text ? `Student confirmed resolution: ${text.trim()}` : "Student confirmed issue resolved to satisfaction. Ticket closed."
             });
 
-            await ComplaintEvent.create({
+            event = {
                 complaintId: complaint._id,
                 eventType: "STUDENT_CONFIRMED",
-                actor: { id: req.user.id, name: studentName, role: "STUDENT" },
+                actor,
                 newState: { status: "Resolved", lifecycleState: "CONFIRMED" },
                 note: text ? `Student confirmed resolution: ${text.trim()}` : "Student confirmed issue resolved satisfactorily."
-            });
+            };
 
-            await AuditLog.create({
+            audit = {
                 action: "COMPLAINT_CONFIRMED_BY_STUDENT",
-                performedBy: { id: req.user.id, name: studentName, role: "STUDENT", email: req.user.email || "" },
-                target: { id: complaint._id, model: "Complaint", identifier: complaint.title },
                 details: { outcome: "CONFIRMED_SATISFIED" }
-            }).catch(() => { });
+            };
         }
 
-        await complaint.save();
+        if (await deploymentSupportsTransactions()) {
+            await mongoose.connection.transaction(async session => {
+                await complaint.save({ session });
+                await ComplaintEvent.create([event], { session });
+            });
+            feedbackCommitted = true;
+        } else {
+            await complaint.save();
+            feedbackCommitted = true;
+            await ComplaintEvent.create(event);
+        }
+
+        await AuditLog.create({
+            ...audit,
+            performedBy: { ...actor, email: req.user.email || "" },
+            target: { id: complaint._id, model: "Complaint", identifier: complaint.title }
+        }).catch(() => {});
 
         const populatedComplaint = await Complaint.findById(id)
             .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
@@ -1719,8 +1755,11 @@ exports.submitFeedback = async (req, res) => {
 
         emitComplaintStatusUpdated(populatedComplaint || complaint);
 
-        res.json({ message: "Feedback submitted successfully", complaint: populatedComplaint || complaint });
+        res.json({ message: "Feedback submitted successfully", complaint: omitAdministrativeNotes(populatedComplaint || complaint) });
     } catch (err) {
+        if (err.name === "VersionError") {
+            return res.status(409).json({ message: "This repair changed before feedback could be saved. Please refresh.", code: "STALE_UPDATE_CONFLICT" });
+        }
         res.status(500).json({ message: "Server error", error: err.message });
     }
 };
@@ -1961,7 +2000,8 @@ exports.reopenComplaint = async (req, res) => {
             .populate("departmentId", "name code template supervisor");
 
         emitComplaintStatusUpdated(populated || complaint);
-        res.json({ success: true, message: "Complaint reopened successfully", complaint: populated || complaint });
+        const visibleComplaint = req.user.role === "STUDENT" ? omitAdministrativeNotes(populated || complaint) : (populated || complaint);
+        res.json({ success: true, message: "Complaint reopened successfully", complaint: visibleComplaint });
     } catch (err) {
         if (err.name === "VersionError") {
             return res.status(409).json({
@@ -1994,6 +2034,7 @@ exports.checkDuplicate = async (req, res) => {
 
         const existing = await Complaint.findOne({
             doorNumber,
+            studentId: req.user.id,
             $or: [
                 { category: catQuery },
                 { quickCategory: category || quickCategory }
@@ -2002,8 +2043,7 @@ exports.checkDuplicate = async (req, res) => {
         }).populate("studentId", "name fullName").sort({ createdAt: -1 });
 
         if (existing) {
-            const isOwnReport = String(existing.studentId?._id || existing.studentId) === String(req.user.id);
-            const reporterName = existing.studentId?.fullName || existing.studentId?.name || "Roommate";
+            const reporterName = existing.studentId?.fullName || existing.studentId?.name || "Student";
             return res.json({
                 hasDuplicate: true,
                 existingComplaint: {
@@ -2013,7 +2053,7 @@ exports.checkDuplicate = async (req, res) => {
                     createdAt: existing.createdAt,
                     studentId: existing.studentId?._id || existing.studentId,
                     studentName: reporterName,
-                    isOwnReport
+                    isOwnReport: true
                 }
             });
         }
@@ -2045,6 +2085,12 @@ exports.getStudentContact = async (req, res) => {
         // 2. Wi-Fi complaints: Exclusively accessible by the authorized Wi-Fi In-Charge
         // 3. Water/Electricity/General complaints: Accessible by Wardens and Management
         const isSelf = userId === String(student._id || student.id);
+        if (!await canViewComplaint(req.user, complaint)) {
+            return res.status(403).json({ message: "Complaint contact access requires an assigned handler or reporter." });
+        }
+        if (userRole === "STUDENT" && !isSelf) {
+            return res.status(403).json({ message: "Access denied: You can view only your own contact details." });
+        }
         if (!canAccessComplaint(req.user, complaint)) {
             return res.status(403).json(AR_DENIED_RESPONSE);
         }
@@ -2052,7 +2098,7 @@ exports.getStudentContact = async (req, res) => {
         const isWifiComplaint = (complaint.category === "Internet" || complaint.quickCategory === "WIFI_NOT_WORKING");
 
         if (isWifiComplaint) {
-            if (!isSelf && userRole !== "WIFI_INCHARGE") {
+            if (!isSelf && userRole !== "WIFI_INCHARGE" && userRole !== "MAIN_ADMIN") {
                 return res.status(403).json({
                     message: "Access denied: Student contact details for Wi-Fi complaints are restricted to the authorized Wi-Fi In-Charge."
                 });
@@ -2230,7 +2276,9 @@ exports.updateWifiComplaintStatus = async (req, res) => {
         } else if (status === "Resolved") {
             complaint.resolvedAt = now;
             complaint.resolutionNote = note || "Wi-Fi issue inspected and resolved";
-            complaint.lifecycleState = "RESOLVED";
+            complaint.lifecycleState = complaint.requiresStudentConfirmation === false
+                ? "CONFIRMED"
+                : "AWAITING_STUDENT_CONFIRMATION";
         }
 
         complaint.statusHistory.push({
@@ -2405,6 +2453,12 @@ exports.changeDepartment = async (req, res) => {
         const Department = require("../models/Department");
         const dept = await Department.findById(departmentId);
         if (!dept) return res.status(404).json({ message: "Target department not found" });
+        if (dept.isActive === false || ["DRAFT", "RETIRED"].includes(dept.lifecycleStatus)) {
+            return res.status(409).json({
+                message: "Move the complaint to an active department.",
+                code: "TARGET_DEPARTMENT_INACTIVE"
+            });
+        }
 
         const previousDept = complaint.departmentId;
         complaint.departmentId = dept._id;
@@ -2468,13 +2522,15 @@ exports.addAdminNote = async (req, res) => {
             note: note.trim(),
             addedBy: req.user.id,
             addedByName: `${req.user.name || "Admin"} (${req.user.role || "ADMIN"})`,
-            addedAt: new Date()
+            addedAt: new Date(),
+            isInternal: true
         });
         complaint.statusHistory.push({
             status: complaint.status,
             actor: req.user.name || "Admin",
             actorId: req.user.id,
             timestamp: new Date(),
+            isInternal: true,
             note: `Admin note added: ${note.trim().slice(0, 100)}`
         });
         await complaint.save();

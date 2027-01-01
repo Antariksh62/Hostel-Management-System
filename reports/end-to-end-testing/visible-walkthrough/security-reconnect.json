@@ -1,0 +1,6 @@
+{
+  "persistedDuringOffline": true,
+  "visibleDuringOffline": false,
+  "visibleCopiesAfterReconnect": 1,
+  "manualRefresh": false
+}

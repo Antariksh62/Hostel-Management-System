@@ -1,0 +1,2 @@
+{"name":"Failed notice view and manual retry enforce current complaint visibility","status":"PASS","detail":{"view":200,"leaked":false,"retry":403}}
+{"name":"Revoked vault reader cannot inspect or retry failed confidential notices","status":"PASS","detail":{"listExcluded":true,"retry":403}}

@@ -8,6 +8,7 @@ const controller = require("../controllers/antiRaggingController");
 router.use(authMiddleware);
 router.use(antiRaggingAccessMiddleware);
 
+router.get("/reports", controller.listStudentReports);
 router.get("/cases", controller.getAllCases);
 router.get("/cases/:id", validateObjectId("id"), controller.getCaseById);
 router.get("/cases/:id/export", validateObjectId("id"), exportLimiter, controller.exportCaseReport);

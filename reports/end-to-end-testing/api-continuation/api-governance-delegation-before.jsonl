@@ -1,0 +1,1 @@
+{"name":"Acting supervisor gains only delegated department access and loses it on expiry in the same session","status":"FAIL","detail":"Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   allowed: 403,\n-   allowed: 200,\n    expired: 403,\n    forbidden: 403,\n+   listed: false\n-   listed: true\n  }\n"}

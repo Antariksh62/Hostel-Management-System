@@ -1,0 +1,1 @@
+{"name":"Interrupted bulk checkout preserves resident, roster and beds","status":"PASS","detail":{"status":500,"affectedStudents":2,"activeResidentsPreserved":true,"roomsPreserved":true,"rosterPreserved":true}}

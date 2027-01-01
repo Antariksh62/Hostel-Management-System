@@ -1,0 +1,14 @@
+{
+  "unsupportedFormatRejected": true,
+  "oversizeResponse": [
+    "Mode A — Add / Update Only (Standard)",
+    "Adds new students & updates existing records. Preserves students absent from this upload (no automatic revocations).",
+    "Mode B — Full Roster Synchronization",
+    "Authoritative full roster sync. Identifies active students missing from the workbook and revokes their eligibility upon explicit confirmation.",
+    "Choose spreadsheet file",
+    "or drag and drop",
+    "Excel (.xlsx) or CSV (.csv), up to 15 MB",
+    "The workbook must be 15 MB or smaller."
+  ],
+  "unchangedRoster": true
+}

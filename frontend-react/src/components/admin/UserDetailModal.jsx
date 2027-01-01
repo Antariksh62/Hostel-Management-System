@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from "react";
+import React, { useState, useCallback, useEffect, useContext } from "react";
 import { AuthContext } from "@/context/AuthContext";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
@@ -68,7 +68,7 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
 
   const operationalDepts = departments.filter(d => !d.isSynthetic);
 
-  const fetchUserPermissions = async () => {
+  const fetchUserPermissions = useCallback(async () => {
     if (!userId || !open) return;
     setLoadingPerms(true);
     try {
@@ -79,7 +79,7 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
     } finally {
       setLoadingPerms(false);
     }
-  };
+  }, [userId, open]);
 
   const handleUserOverrideClick = (perm, action) => {
     // Determine previous and target state
@@ -125,7 +125,7 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
     }
   };
 
-  const fetchDossier = async () => {
+  const fetchDossier = useCallback(async () => {
     if (!userId || !open) return;
     setLoading(true);
     try {
@@ -163,7 +163,7 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
     } finally {
       setLoading(false);
     }
-  };
+  }, [userId, open]);
 
   useEffect(() => {
     fetchDossier();
@@ -180,7 +180,7 @@ export default function UserDetailModal({ open, onOpenChange, userId, onUserUpda
         })
         .catch(() => {});
     }
-  }, [userId, open]);
+  }, [fetchDossier, fetchUserPermissions, open]);
 
   const handleSaveEdit = async (e) => {
     e.preventDefault();

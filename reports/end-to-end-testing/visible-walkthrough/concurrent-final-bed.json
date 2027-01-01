@@ -1,0 +1,10 @@
+{
+  "admissionHttp": 200,
+  "approvalWon": false,
+  "transferHttp": 200,
+  "transferWon": true,
+  "occupied": 1,
+  "reservations": 0,
+  "bedUsage": 1,
+  "fixtureUsageAfterRestore": 0
+}

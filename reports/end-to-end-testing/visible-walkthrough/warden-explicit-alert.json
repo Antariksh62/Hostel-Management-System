@@ -1,0 +1,10 @@
+{
+  "priorNotifications": 0,
+  "incident": {
+    "_id": "6b3729319f9f3c407ee05124",
+    "incidentNumber": "SEC-6B3729255F3B8F3B7C495952",
+    "status": "ESCALATED"
+  },
+  "visibleWardenAlert": true,
+  "sourceDescriptionInWardenBell": false
+}

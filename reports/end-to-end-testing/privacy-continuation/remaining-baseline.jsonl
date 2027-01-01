@@ -1,0 +1,1 @@
+{"name":"Announcement acknowledgement uses role, audience and time-window restrictions","status":"FAIL","details":"Account outside the target department could acknowledge\n\n200 !== 403\n"}

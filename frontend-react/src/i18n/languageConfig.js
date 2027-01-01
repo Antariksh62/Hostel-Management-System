@@ -39,7 +39,7 @@ export function formatLocalizedDate(date, language = 'en', options = {}) {
 
   try {
     return new Intl.DateTimeFormat(localeMap[language] || 'en-IN', defaultOptions).format(d);
-  } catch (err) {
+  } catch {
     return d.toLocaleDateString();
   }
 }
@@ -66,7 +66,7 @@ export function formatLocalizedTime(date, language = 'en', options = {}) {
 
   try {
     return new Intl.DateTimeFormat(localeMap[language] || 'en-IN', defaultOptions).format(d);
-  } catch (err) {
+  } catch {
     return d.toLocaleTimeString();
   }
 }

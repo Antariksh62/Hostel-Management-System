@@ -1,0 +1,15 @@
+{
+  "workflow": "C04/G15",
+  "before": {
+    "former": true,
+    "current": false
+  },
+  "afterLive": {
+    "former": true,
+    "current": true,
+    "student": true
+  },
+  "afterFormerRefresh": false,
+  "reassignmentHistory": 1,
+  "assignmentState": "ASSIGNED"
+}

@@ -19,55 +19,50 @@ const authMiddleware = async (req, res, next) => {
         req.user = decoded; // Contains id, role, email
 
         // Validate account active status & fetch role/residency fields in a single DB query
-        let liveUser = null;
-        if (decoded.id) {
-            liveUser = await User.findById(
-                decoded.id,
-                "isActive role name email departmentId authorizedDepartments assignedFloors assignedBlocks isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions tokenInvalidBefore stepUpVerifiedAt institution isHostelResident hostelAdmissionStatus doorNumber profileComplete"
-            ).lean();
-            if (liveUser) {
-                if (liveUser.isActive === false) {
-                    return res.status(403).json({
-                        message: "Your account has been deactivated. Please contact Administration.",
-                        code: "ACCOUNT_DEACTIVATED"
-                    });
-                }
-                if (liveUser.tokenInvalidBefore && decoded.iat && (decoded.iat * 1000) < new Date(liveUser.tokenInvalidBefore).getTime()) {
-                    return res.status(401).json({
-                        message: "Session has been revoked. Please sign in again.",
-                        code: "SESSION_REVOKED"
-                    });
-                }
-                req.user.stepUpVerifiedAt = liveUser.stepUpVerifiedAt || null;
-                if (liveUser.role) req.user.role = liveUser.role;
-                req.user.name = liveUser.name || req.user.name;
-                req.user.departmentId = liveUser.departmentId || null;
-                req.user.authorizedDepartments = liveUser.authorizedDepartments || [];
-                req.user.assignedFloors = liveUser.assignedFloors || [];
-                req.user.assignedBlocks = liveUser.assignedBlocks || [];
-                req.user.isSupervisor = Boolean(liveUser.isSupervisor);
-                req.user.dashboardPermissions = liveUser.dashboardPermissions || [];
-                req.user.exportPermissions = Boolean(liveUser.exportPermissions);
-                req.user.grantedPermissions = liveUser.grantedPermissions || [];
-                req.user.revokedPermissions = liveUser.revokedPermissions || [];
-
-                // Resolve live effective permissions
-                req.user.permissions = await getEffectivePermissions(liveUser);
-            }
+        const liveUser = decoded.id && await User.findById(
+            decoded.id,
+            "isActive role name email departmentId authorizedDepartments assignedFloors assignedBlocks isSupervisor dashboardPermissions exportPermissions grantedPermissions revokedPermissions tokenInvalidBefore stepUpVerifiedAt institution isHostelResident hostelAdmissionStatus doorNumber profileComplete"
+        ).lean();
+        if (!liveUser?.role) {
+            return res.status(401).json({ message: "Session account is unavailable.", code: "SESSION_REVOKED" });
         }
+        if (liveUser.isActive === false) {
+            return res.status(403).json({
+                message: "Your account has been deactivated. Please contact Administration.",
+                code: "ACCOUNT_DEACTIVATED"
+            });
+        }
+        if (liveUser.tokenInvalidBefore && decoded.iat && (decoded.iat * 1000) < new Date(liveUser.tokenInvalidBefore).getTime()) {
+            return res.status(401).json({
+                message: "Session has been revoked. Please sign in again.",
+                code: "SESSION_REVOKED"
+            });
+        }
+        Object.assign(req.user, {
+            role: liveUser.role,
+            name: liveUser.name || req.user.name,
+            stepUpVerifiedAt: liveUser.stepUpVerifiedAt || null,
+            departmentId: liveUser.departmentId || null,
+            authorizedDepartments: liveUser.authorizedDepartments || [],
+            assignedFloors: liveUser.assignedFloors || [],
+            assignedBlocks: liveUser.assignedBlocks || [],
+            isSupervisor: Boolean(liveUser.isSupervisor),
+            dashboardPermissions: liveUser.dashboardPermissions || [],
+            exportPermissions: Boolean(liveUser.exportPermissions),
+            grantedPermissions: liveUser.grantedPermissions || [],
+            revokedPermissions: liveUser.revokedPermissions || [],
+            permissions: await getEffectivePermissions(liveUser)
+        });
 
         // ELIGIBILITY ENFORCEMENT & ACTIVE SESSION REVOCATION:
         // For STUDENT requests, determine institutional affiliation and hostel residency status.
-        if (decoded.role === "STUDENT") {
-            let email = decoded.email ? decoded.email.toLowerCase() : null;
-            if (liveUser) {
-                email = liveUser.email || email;
-                req.user.institution = liveUser.institution || (email && email.endsWith("@ms.pict.edu") ? "PICT" : "EXTERNAL");
-                req.user.isHostelResident = Boolean(liveUser.isHostelResident);
-                req.user.hostelAdmissionStatus = liveUser.hostelAdmissionStatus || (req.user.isHostelResident ? "ACTIVE" : "NOT_ADMITTED");
-                req.user.doorNumber = liveUser.doorNumber || null;
-                req.user.profileComplete = Boolean(liveUser.profileComplete);
-            }
+        if (req.user.role === "STUDENT") {
+            const email = liveUser.email || decoded.email?.toLowerCase();
+            req.user.institution = liveUser.institution || (email && email.endsWith("@ms.pict.edu") ? "PICT" : "EXTERNAL");
+            req.user.isHostelResident = Boolean(liveUser.isHostelResident);
+            req.user.hostelAdmissionStatus = liveUser.hostelAdmissionStatus || (req.user.isHostelResident ? "ACTIVE" : "NOT_ADMITTED");
+            req.user.doorNumber = liveUser.doorNumber || null;
+            req.user.profileComplete = Boolean(liveUser.profileComplete);
 
             // For hostel residents, verify active approved eligibility on the StudentRoster.
             // If the student has been revoked or removed from the roster, reject immediately with HTTP 403.

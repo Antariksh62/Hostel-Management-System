@@ -1,0 +1,14 @@
+{
+  "statuses": [
+    200,
+    400
+  ],
+  "committed": [
+    "APPROVED"
+  ],
+  "finalState": "APPROVED",
+  "decisionsAudited": [
+    "APPROVED"
+  ],
+  "attributed": true
+}

@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 const Room = require("../models/Room");
 const { Student } = require("../models/User");
@@ -6,6 +7,7 @@ const { authMiddleware, wardenMiddleware, wardenOrStaffMiddleware, wifiInchargeO
 const { roomLimiter } = require("../middleware/rateLimiter");
 const { validate, schemas } = require("../middleware/validate");
 const { isValidRoom, MAX_STUDENTS_PER_ROOM, ROOMS_BY_FLOOR, ALL_ROOMS, getRoomMeta, getConfiguredCapacity } = require("../utils/hostelRooms");
+const { getMongoTopologyStatus } = require("../utils/mongoTopology");
 
 // ================= ROOM INVENTORY (single source of truth for every room/floor picker in the UI) =================
 router.get("/inventory", authMiddleware, wifiInchargeOrWardenMiddleware, (_req, res) => {
@@ -99,32 +101,31 @@ router.post("/", authMiddleware, requirePermission("rooms:allocate"), roomLimite
 
         const adminName = req.user?.name || req.user?.email || "Administrator";
 
-        // Concurrency-safe atomic assignment enforcing the room's configured capacity
-        await assignStudentRoomAtomic({
-            studentId: student._id,
-            newRoom: cleanRoom,
-            previousRoom: student.doorNumber || null,
-            adminName,
-            reason: "Room assignment via /api/rooms"
-        });
-
-        // Sync legacy Room tracking document
-        const currentOccupants = await Student.find({ doorNumber: cleanRoom, role: "STUDENT" }, "fullName name prn");
-        const occupantsList = currentOccupants.map(s => ({ name: s.fullName || s.name || s.prn }));
-
-        let legacyRoom = await Room.findOne({ roomNumber: cleanRoom });
-        if (!legacyRoom) {
-            legacyRoom = new Room({
-                roomNumber: cleanRoom,
-                capacity: getConfiguredCapacity(cleanRoom),
-                occupants: occupantsList
+        const applyAllocation = async (session = null) => {
+            const allocation = await assignStudentRoomAtomic({
+                studentId: student._id,
+                newRoom: cleanRoom,
+                previousRoom: student.doorNumber || null,
+                adminName,
+                reason: "Room assignment via /api/rooms",
+                updateAdmissionRoster: true,
+                session
             });
-        } else {
-            legacyRoom.capacity = getConfiguredCapacity(cleanRoom);
-            legacyRoom.occupants = occupantsList;
-        }
+            const roomQuery = { roomNumber: cleanRoom };
+            const syncedRoom = await Room.findOne(roomQuery).session(session);
+            if (syncedRoom && !allocation.unchanged) return syncedRoom;
 
-        await legacyRoom.save();
+            const currentOccupants = await Student.find({ doorNumber: cleanRoom, role: "STUDENT" }, "fullName name prn").session(session);
+            const occupants = currentOccupants.map(s => ({ name: s.fullName || s.name || s.prn }));
+            return Room.findOneAndUpdate(roomQuery, {
+                $set: { capacity: getConfiguredCapacity(cleanRoom), occupants }
+            }, { upsert: true, returnDocument: "after", session });
+        };
+
+        const { supportsTransactions } = await getMongoTopologyStatus();
+        const legacyRoom = supportsTransactions
+            ? await mongoose.connection.transaction(applyAllocation)
+            : await applyAllocation();
         res.json(legacyRoom);
 
     } catch (err) {

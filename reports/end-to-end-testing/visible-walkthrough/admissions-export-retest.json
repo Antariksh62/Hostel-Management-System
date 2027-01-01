@@ -1,0 +1,25 @@
+{
+  "visiblePRNs": [
+    "QA85200"
+  ],
+  "downloadedPRNs": [
+    "\"QA85200\""
+  ],
+  "importHistory": [
+    "0",
+    "Student Roster",
+    "Upload Excel",
+    "Pending (0)",
+    "Approved (2)",
+    "Rejected (0)",
+    "Revoked (0)",
+    "Registration Status",
+    "Import History",
+    "Audit Log",
+    "Spreadsheet Roster Import History",
+    "Audit log of all uploaded workbooks, total rows processed, and approval outcomes.",
+    "Batch ID File Name Worksheet Uploaded By Total Rows Valid Approved Status Timestamp",
+    "No import batch history found."
+  ],
+  "notRegisteredExportRows": 0
+}

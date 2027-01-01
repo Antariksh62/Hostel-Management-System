@@ -1,0 +1,13 @@
+{
+  "controlledReads": 2,
+  "statuses": [
+    200,
+    200
+  ],
+  "storedDecision": "REJECTED",
+  "auditDecisions": [
+    "APPROVED",
+    "REJECTED"
+  ],
+  "correctAttribution": true
+}

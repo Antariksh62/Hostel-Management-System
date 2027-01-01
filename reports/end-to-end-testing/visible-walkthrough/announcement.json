@@ -1,0 +1,10 @@
+{
+  "workflow": "G10",
+  "blankPublishEnabled": false,
+  "targetRole": "STUDENT",
+  "initiallyPublished": true,
+  "studentEvent": true,
+  "wardenEvent": false,
+  "studentRendered": false,
+  "publishedAfterUnpublish": false
+}

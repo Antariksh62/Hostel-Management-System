@@ -1,0 +1,1 @@
+{"name":"Interrupted bulk checkout preserves resident, roster and beds","status":"FAIL","detail":"Checkout partially committed resident state\n+ actual - expected\n\n+ 'CHECKED_OUT'\n- 'ACTIVE'\n"}

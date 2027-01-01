@@ -8,7 +8,7 @@ import { EmptyState, PageHeader } from "@/components/hms/app-shell";
 import { ComplaintCard } from "@/components/hms/complaint-card";
 import { StatCard } from "@/components/hms/stat-card";
 import { Button } from "@/components/ui/button";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 
 export default function WardenOverview() {

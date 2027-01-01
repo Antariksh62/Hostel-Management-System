@@ -1,0 +1,25 @@
+{
+  "workflow": "A06/A08",
+  "beforeCommitNoNewBatch": true,
+  "statuses": [
+    [
+      "qa-visible-sync-absent@ms.pict.edu",
+      "REVOKED"
+    ],
+    [
+      "qa-visible-sync-one@ms.pict.edu",
+      "APPROVED"
+    ],
+    [
+      "qa-visible-sync-two@ms.pict.edu",
+      "APPROVED"
+    ]
+  ],
+  "reservations": 2,
+  "occupancyCount": 2,
+  "afterReimport": {
+    "reservations": 2,
+    "occupancyCount": 2,
+    "identicalIds": true
+  }
+}

@@ -1,0 +1,1 @@
+{"name":"Term renewal validates the action and updates resident and roster without moving the bed","status":"PASS","details":{"missingConfirmation":400,"invalid":400,"preview":200,"renewed":200,"bedUnchanged":true,"rosterUpdated":true}}

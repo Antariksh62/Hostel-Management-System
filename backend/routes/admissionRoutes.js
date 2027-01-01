@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const multer = require("multer");
 const path = require("path");
-const { authMiddleware, admissionAdminMiddleware } = require("../middleware/auth");
+const { authMiddleware, admissionAdminMiddleware, requirePermission } = require("../middleware/auth");
 const { exportLimiter } = require("../middleware/rateLimiter");
 const admissionController = require("../controllers/admissionController");
 
@@ -47,7 +47,7 @@ router.post("/restore", admissionController.restoreEligibility);
 // ─── Audit & Batches ─────────────────────────────────────────────────────────
 router.get("/batches", admissionController.getBatches);
 router.get("/audit-history", admissionController.getAuditHistory);
-router.get("/export", exportLimiter, admissionController.exportRoster);
+router.get("/export", requirePermission("students:export"), exportLimiter, admissionController.exportRoster);
 
 module.exports = router;
 

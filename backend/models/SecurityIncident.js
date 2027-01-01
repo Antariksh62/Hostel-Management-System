@@ -23,6 +23,7 @@ const SecurityIncidentSchema = new mongoose.Schema({
         unique: true,
         uppercase: true
     },
+    sourceComplaintId: { type: mongoose.Schema.Types.ObjectId, ref: "Complaint" },
     title: {
         type: String,
         required: true,
@@ -76,6 +77,10 @@ const SecurityIncidentSchema = new mongoose.Schema({
 SecurityIncidentSchema.index({ status: 1, createdAt: -1 });
 SecurityIncidentSchema.index({ severity: 1 });
 SecurityIncidentSchema.index({ assignedTo: 1 });
+SecurityIncidentSchema.index({ sourceComplaintId: 1 }, {
+    unique: true,
+    partialFilterExpression: { sourceComplaintId: { $type: "objectId" } }
+});
 
 module.exports = mongoose.model("SecurityIncident", SecurityIncidentSchema);
 

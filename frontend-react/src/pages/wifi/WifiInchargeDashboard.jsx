@@ -2,6 +2,7 @@ import React, { useState, useEffect, useContext } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import {
   Activity,
   ArrowLeft,
@@ -27,7 +28,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import HostelFloorMap from "@/components/hms/HostelFloorMap";
 import RoomDetailDrawer from "@/components/hms/RoomDetailDrawer";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 import { cn } from "@/lib/utils";
 import { useRoomInventory } from "@/hooks/useRoomInventory";
@@ -142,8 +143,9 @@ export default function WifiInchargeDashboard() {
       queryClient.invalidateQueries({ queryKey: ["service-heatmap", "wifi"] });
       setResolvingComplaint(null);
       setResolutionNote("");
+      toast.success("Wi-Fi complaint updated");
     } catch (err) {
-      console.error("Failed to update status:", err);
+      toast.error(err.response?.data?.message || "Could not update the Wi-Fi complaint.");
     } finally {
       setIsSubmittingUpdate(false);
     }
@@ -534,6 +536,7 @@ export default function WifiInchargeDashboard() {
               <button
                 type="button"
                 onClick={() => setResolvingComplaint(null)}
+                aria-label="Close Wi-Fi status update"
                 className="text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 <X className="size-5" />

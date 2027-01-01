@@ -1,6 +1,7 @@
 const nodemailer = require("nodemailer");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
+const mongoose = require("mongoose");
 const { User, Student } = require("../models/User");
 const { isValidRoom } = require("../utils/hostelRooms");
 const { checkRoomCapacity, assignStudentRoomAtomic, atomicConvertRosterToRegistered } = require("../services/roomOccupancyService");
@@ -8,12 +9,43 @@ const OTP = require("../models/OTP");
 const StudentRoster = require("../models/StudentRoster");
 const logger = require("../utils/logger");
 const generateTokens = require("../utils/generateTokens");
+const { getMongoTopologyStatus } = require("../utils/mongoTopology");
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const OTP_BCRYPT_ROUNDS = 6;                    // Low rounds — OTP is short-lived anyway
 const OTP_EXPIRY_MS = 10 * 60 * 1000;       // 10 minutes
 const RESEND_COOLDOWN_S = process.env.NODE_ENV === "production" ? 60 : 2;                    // Cooldown between sends (relaxed in dev)
 const MAX_ATTEMPTS = 5;
+const INACTIVE_STUDENT = {
+    message: "Your account has been deactivated. Please contact Administration.",
+    code: "ACCOUNT_DEACTIVATED"
+};
+
+async function consumeOtp(email, code, maxAttempts) {
+    const record = await OTP.findOne({ email }).lean();
+    const unavailable = { status: 400, message: "No active OTP found. Please request a new one." };
+    if (!record) return unavailable;
+
+    const generation = { _id: record._id, otp: record.otp };
+    if (record.expiresAt.getTime() <= Date.now()) {
+        await OTP.deleteOne(generation);
+        return { status: 400, message: "OTP has expired. Please request a new one." };
+    }
+    const limitReached = { status: 429, message: "Too many incorrect OTP attempts. Please request a new one." };
+    if (record.attempts >= maxAttempts) return limitReached;
+
+    const isMatch = await bcrypt.compare(code, record.otp);
+    const active = { ...generation, attempts: { $lt: maxAttempts }, expiresAt: { $gt: new Date() } };
+    if (isMatch) {
+        const result = await OTP.deleteOne(active);
+        return result.deletedCount === 1 ? null : unavailable;
+    }
+    const updated = await OTP.findOneAndUpdate(active, { $inc: { attempts: 1 } }, { new: true });
+    if (!updated) return unavailable;
+    const remaining = maxAttempts - updated.attempts;
+    if (remaining === 0) return limitReached;
+    return { status: 400, message: `Invalid OTP. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` };
+}
 
 // ─── Nodemailer transporter with lightweight failure cooldown ─────────────────
 let _transporter = null;
@@ -180,6 +212,7 @@ exports.sendOTP = async (req, res) => {
         email = email.toLowerCase().trim();
         const existingUser = await User.findOne({ email });
         const isRegistered = !!existingUser;
+        if (existingUser?.isActive === false) return res.status(403).json(INACTIVE_STUDENT);
 
         const { getSettings } = require("../services/settingsService");
         const settings = await getSettings();
@@ -226,12 +259,6 @@ exports.sendOTP = async (req, res) => {
             }
         }
 
-        // Mark registration progress for first-time registrants on hostel roster
-        if (roster && !isRegistered && roster.registrationStatus === "NOT_REGISTERED") {
-            roster.registrationStatus = "REGISTRATION_STARTED";
-            await roster.save();
-        }
-
         const resendCooldownS = settings?.otpResendCooldownSeconds ?? RESEND_COOLDOWN_S;
         const otpExpiryMs = (settings?.otpExpiryMinutes ?? 10) * 60 * 1000;
 
@@ -261,8 +288,6 @@ exports.sendOTP = async (req, res) => {
             { upsert: true, new: true }
         );
 
-        logger.info(`OTP successfully generated and dispatched for ${email}`);
-
         let emailDelivered = false;
         let etherealPreview = null;
         try {
@@ -275,13 +300,25 @@ exports.sendOTP = async (req, res) => {
             emailDelivered = mailRes.delivered;
             etherealPreview = mailRes.previewUrl;
         } catch (mailErr) {
-            logger.warn(`⚠️  Email delivery failed (OTP still valid): ${mailErr.message}`);
+            logger.warn(`OTP email delivery failed: ${mailErr.message}`);
+        }
+        if (!emailDelivered) {
+            await OTP.deleteOne({ email, otp: hashedOTP });
+            return res.status(503).json({
+                message: "We could not send your verification email. Please try again shortly.",
+                code: "OTP_DELIVERY_UNAVAILABLE"
+            });
+        }
+        if (roster && !isRegistered && roster.registrationStatus === "NOT_REGISTERED") {
+            await StudentRoster.updateOne({ _id: roster._id, registrationStatus: "NOT_REGISTERED" }, {
+                $set: { registrationStatus: "REGISTRATION_STARTED" }
+            }).catch(err => logger.warn("Could not update registration progress: " + err.message));
         }
 
         const response = {
             message: "OTP sent successfully",
             email,
-            resendAfter: RESEND_COOLDOWN_S,
+            resendAfter: resendCooldownS,
             emailDelivered,
             isRegistered
         };
@@ -306,43 +343,14 @@ exports.verifyOTP = async (req, res) => {
         email = email.toLowerCase().trim();
         otp = String(otp).trim();
 
-        const record = await OTP.findOne({ email });
-
-        if (!record) {
-            return res.status(400).json({ message: "No OTP found for this email. Please request a new one." });
-        }
-
-        if (Date.now() > record.expiresAt.getTime()) {
-            await OTP.deleteOne({ email });
-            return res.status(400).json({ message: "OTP has expired. Please request a new one." });
-        }
-
         const { getSettings } = require("../services/settingsService");
         const settings = await getSettings();
-        const maxAttempts = settings?.otpMaxAttempts ?? MAX_ATTEMPTS;
-
-        if (record.attempts >= maxAttempts) {
-            await OTP.deleteOne({ email });
-            return res.status(429).json({ message: "Too many incorrect attempts. Please request a new OTP." });
-        }
-
-        const isMatch = await bcrypt.compare(otp, record.otp);
-
-        if (!isMatch) {
-            const nextAttempts = (record.attempts || 0) + 1;
-            if (nextAttempts >= maxAttempts) {
-                await OTP.deleteOne({ email });
-                return res.status(429).json({ message: "Too many incorrect attempts. Please request a new OTP." });
-            }
-            await OTP.findOneAndUpdate({ email }, { $inc: { attempts: 1 } });
-            const remaining = maxAttempts - nextAttempts;
-            return res.status(400).json({ message: `Invalid OTP. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` });
-        }
-
-        await OTP.deleteOne({ email });
+        const otpError = await consumeOtp(email, otp, settings?.otpMaxAttempts ?? MAX_ATTEMPTS);
+        if (otpError) return res.status(otpError.status).json({ message: otpError.message });
 
         const prn = extractPRN(email);
         let user = await Student.findOne({ email });
+        if (user?.isActive === false) return res.status(403).json(INACTIVE_STUDENT);
 
         const roster = await StudentRoster.findOne({ email });
 
@@ -374,6 +382,7 @@ exports.verifyOTP = async (req, res) => {
                 if (concurrentUser.role !== "STUDENT") {
                     return res.status(403).json({ message: "An administrative account exists with this credential." });
                 }
+                if (concurrentUser.isActive === false) return res.status(403).json(INACTIVE_STUDENT);
                 user = concurrentUser;
             }
         }
@@ -579,6 +588,7 @@ exports.updateInfo = async (req, res) => {
 
         const { rollNumber, classDiv, year, doorNumber, branch, mobileNumber } = req.body;
         const update = {};
+        let targetRoom = null;
         if (rollNumber !== undefined) update.rollNumber = rollNumber;
         if (classDiv !== undefined) update.classDiv = classDiv;
         if (year !== undefined) update.year = year;
@@ -588,18 +598,13 @@ exports.updateInfo = async (req, res) => {
                 if (!isValidRoom(cleanDoor)) {
                     return res.status(400).json({ message: `Room ${cleanDoor} is not a valid room in the hostel inventory` });
                 }
+                // Only write a changed room through the allocator.
                 if (existing.doorNumber !== cleanDoor) {
                     const capCheck = await checkRoomCapacity(cleanDoor, req.user.id);
                     if (!capCheck.allowed) {
                         return res.status(400).json({ message: capCheck.message });
                     }
-                    await assignStudentRoomAtomic({
-                        studentId: req.user.id,
-                        newRoom: cleanDoor,
-                        previousRoom: existing.doorNumber,
-                        adminName: "Student Self-Update",
-                        reason: "Student room update"
-                    });
+                    targetRoom = cleanDoor;
                 }
             } else {
                 update.doorNumber = null;
@@ -614,15 +619,38 @@ exports.updateInfo = async (req, res) => {
             update.mobileNumber = mobileNumber;
         }
 
-        if (Object.keys(update).length === 0) {
+        if (Object.keys(update).length === 0 && !targetRoom && doorNumber === undefined) {
             return res.status(400).json({ message: "No fields provided to update" });
         }
 
-        const user = await Student.findByIdAndUpdate(
-            req.user.id,
-            update,
-            { new: true, runValidators: true }
-        );
+        const applyProfileUpdate = async (session = null) => {
+            if (targetRoom) {
+                await assignStudentRoomAtomic({
+                    studentId: existing._id,
+                    newRoom: targetRoom,
+                    previousRoom: existing.doorNumber || null,
+                    adminName: "Student Self-Update",
+                    reason: "Student room update",
+                    updateAdmissionRoster: true,
+                    session
+                });
+            }
+            return Object.keys(update).length
+                ? Student.findByIdAndUpdate(existing._id, update, { new: true, runValidators: true, session })
+                : Student.findById(existing._id).session(session);
+        };
+
+        let user;
+        if (targetRoom && (await getMongoTopologyStatus()).supportsTransactions) {
+            const session = await mongoose.startSession();
+            try {
+                user = await session.withTransaction(() => applyProfileUpdate(session));
+            } finally {
+                await session.endSession();
+            }
+        } else {
+            user = await applyProfileUpdate();
+        }
 
         if (!user) return res.status(404).json({ message: "User not found" });
 
@@ -647,7 +675,7 @@ exports.updateInfo = async (req, res) => {
         });
     } catch (err) {
         logger.error("updateInfo error:", err);
-        res.status(500).json({ message: "Server error", error: err.message });
+        res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : "Server error" });
     }
 };
 
@@ -693,15 +721,24 @@ exports.requestAdminStepUpOTP = async (req, res) => {
             { upsert: true, returnDocument: "after" }
         );
 
+        let delivered = false;
         try {
-            await sendMailWithCooldown({
+            const mail = await sendMailWithCooldown({
                 from: `"PICT Hostel Security" <${process.env.EMAIL_USER || "hostel@pict.edu"}>`,
                 to: user.email,
                 subject: "Main Admin Step-Up Verification OTP",
                 html: `<h2>Your Step-Up Verification OTP is: ${rawOTP}</h2><p>Valid for ${settings?.otpExpiryMinutes ?? 10} minutes.</p>`
             });
+            delivered = mail.delivered;
         } catch (mailErr) {
             logger.warn("Step-up OTP email dispatch warning: " + mailErr.message);
+        }
+        if (!delivered) {
+            await OTP.deleteOne({ email: stepUpKey, otp: hashedOTP });
+            return res.status(503).json({
+                message: "We could not send the step-up verification email. Please try again shortly.",
+                code: "OTP_DELIVERY_UNAVAILABLE"
+            });
         }
 
         const AuditLog = require("../models/AuditLog");
@@ -731,37 +768,10 @@ exports.verifyAdminStepUpOTP = async (req, res) => {
         }
 
         const stepUpKey = `stepup:${user.email.toLowerCase().trim()}`;
-        const record = await OTP.findOne({ email: stepUpKey });
-        if (!record) {
-            return res.status(400).json({ message: "No active step-up OTP found. Please request a new one." });
-        }
-
-        if (Date.now() > record.expiresAt.getTime()) {
-            await OTP.deleteOne({ email: stepUpKey });
-            return res.status(400).json({ message: "Step-up OTP has expired. Please request a new one." });
-        }
-
         const { getSettings } = require("../services/settingsService");
         const settings = await getSettings();
-        const maxAttempts = settings?.otpMaxAttempts ?? MAX_ATTEMPTS;
-
-        if (record.attempts >= maxAttempts) {
-            await OTP.deleteOne({ email: stepUpKey });
-            return res.status(429).json({ message: "Too many incorrect step-up OTP attempts. Please request a new one." });
-        }
-
-        const isMatch = await bcrypt.compare(otp, record.otp);
-        if (!isMatch) {
-            const nextAttempts = (record.attempts || 0) + 1;
-            if (nextAttempts >= maxAttempts) {
-                await OTP.deleteOne({ email: stepUpKey });
-                return res.status(429).json({ message: "Too many incorrect step-up OTP attempts. Please request a new one." });
-            }
-            await OTP.findOneAndUpdate({ email: stepUpKey }, { $inc: { attempts: 1 } });
-            return res.status(400).json({ message: `Invalid step-up OTP. ${maxAttempts - nextAttempts} attempt(s) remaining.` });
-        }
-
-        await OTP.deleteOne({ email: stepUpKey });
+        const otpError = await consumeOtp(stepUpKey, otp, settings?.otpMaxAttempts ?? MAX_ATTEMPTS);
+        if (otpError) return res.status(otpError.status).json({ message: otpError.message });
         user.stepUpVerifiedAt = new Date();
         await user.save();
 

@@ -1,0 +1,2 @@
+{"name":"Bulk checkout and term expiration agree with roster and occupancy","status":"PASS","details":{"staffDenied":403,"checkoutVacatedBed":true,"expirationPreservedBed":true,"studentAndRosterUpdated":true}}
+{"name":"Term renewal validates the action and updates resident and roster without moving the bed","status":"PASS","details":{"missingConfirmation":400,"invalid":400,"preview":200,"renewed":200,"bedUnchanged":true,"rosterUpdated":true}}

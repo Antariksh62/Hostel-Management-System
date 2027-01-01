@@ -1,0 +1,3 @@
+{"role":"HEADWARDEN","kind":"check","name":"Browser sign-in","status":"PASS"}
+{"role":"HEADWARDEN","kind":"check","name":"Head Warden reviews and confirms a full roster sync in Chrome","status":"PASS","detail":"Chrome displayed the reviewed absence, required confirmation, saved the pending import and revoked the missing fixture. The refreshed roster displayed the imported record."}
+{"role":"HEADWARDEN","kind":"network","name":"Observed API responses","observations":[]}

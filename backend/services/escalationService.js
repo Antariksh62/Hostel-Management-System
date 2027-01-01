@@ -31,6 +31,7 @@ async function evaluateEscalations(options = {}) {
         const { getSettings } = require("./settingsService");
         const settings = await getSettings();
         const openQuery = {
+            securityDeskIntake: { $ne: true },
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             lifecycleState: { $nin: ["CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
         };

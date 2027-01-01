@@ -25,7 +25,7 @@ import api from "@/services/api";
 export default function ResidentImport() {
   const queryClient = useQueryClient();
 
-  const [csvFile, setCsvFile] = useState(null);
+  const [, setCsvFile] = useState(null);
   const [isParsing, setIsParsing] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
 

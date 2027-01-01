@@ -1,0 +1,15 @@
+{
+  "http": 200,
+  "mismatches": 2,
+  "overCapacity": 0,
+  "occupantCounts": [
+    [
+      "504",
+      1
+    ],
+    [
+      "505",
+      1
+    ]
+  ]
+}

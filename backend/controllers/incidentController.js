@@ -1,9 +1,11 @@
 const mongoose = require("mongoose");
 const Incident = require("../models/Incident");
 const Complaint = require("../models/Complaint");
+const ComplaintEvent = require("../models/ComplaintEvent");
 const { User } = require("../models/User");
 const { emitIncidentCreated, emitIncidentUpdated, emitComplaintStatusUpdated, emitServiceHeatmapUpdate } = require("../socket");
 const logger = require("../utils/logger");
+const { getMongoTopologyStatus } = require("../utils/mongoTopology");
 
 // POST /api/incidents
 // Warden: Manually create a shared incident for selected complaints/rooms
@@ -118,31 +120,27 @@ exports.getIncidentById = async (req, res) => {
 exports.confirmIncident = async (req, res) => {
     try {
         const { id } = req.params;
-        const incident = await Incident.findById(id);
-        if (!incident) return res.status(404).json({ message: "Incident not found" });
-
-        if (incident.status !== "PROPOSED") {
-            return res.status(400).json({ message: `Cannot confirm incident with status ${incident.status}` });
-        }
-
         const now = new Date();
-        incident.status = "CONFIRMED";
-        incident.confirmedAt = now;
-        incident.statusHistory.push({
-            status: "CONFIRMED",
-            timestamp: now,
-            actor: req.user?.role || "Warden",
-            note: "Proposed shared incident confirmed by warden"
-        });
-
-        await incident.save();
-
-        const populated = await Incident.findById(id)
+        const populated = await Incident.findOneAndUpdate({ _id: id, status: "PROPOSED" }, {
+            $set: { status: "CONFIRMED", confirmedAt: now },
+            $push: { statusHistory: {
+                status: "CONFIRMED",
+                timestamp: now,
+                actor: req.user?.role || "Warden",
+                note: "Proposed shared incident confirmed by warden"
+            } }
+        }, { returnDocument: "after" })
             .populate("linkedComplaints")
             .populate("assignedTo", "name email");
 
+        if (!populated) {
+            const current = await Incident.findById(id).select("status");
+            if (!current) return res.status(404).json({ message: "Incident not found" });
+            return res.status(400).json({ message: `Cannot confirm incident with status ${current.status}` });
+        }
+
         emitIncidentUpdated(populated);
-        emitServiceHeatmapUpdate({ service: incident.serviceType });
+        emitServiceHeatmapUpdate({ service: populated.serviceType });
 
         res.json({ message: "Incident confirmed successfully", incident: populated });
     } catch (err) {
@@ -155,27 +153,31 @@ exports.confirmIncident = async (req, res) => {
 exports.rejectIncident = async (req, res) => {
     try {
         const { id } = req.params;
-        const incident = await Incident.findById(id);
-        if (!incident) return res.status(404).json({ message: "Incident not found" });
-
-        // Unlink all complaints without altering their individual status
-        await Complaint.updateMany(
-            { incidentId: incident._id },
-            { $set: { incidentId: null } }
-        );
-
         const now = new Date();
-        incident.status = "REJECTED";
-        incident.linkedComplaints = [];
-        incident.affectedRooms = [];
-        incident.statusHistory.push({
-            status: "REJECTED",
-            timestamp: now,
-            actor: req.user?.role || "Warden",
-            note: "Proposed grouping rejected by warden. Individual complaints unlinked and retained."
-        });
+        const applyRejection = async (session = null) => {
+            const rejected = await Incident.findOneAndUpdate({ _id: id, status: "PROPOSED" }, {
+                $set: { status: "REJECTED", linkedComplaints: [], affectedRooms: [] },
+                $push: { statusHistory: {
+                    status: "REJECTED",
+                    timestamp: now,
+                    actor: req.user?.role || "Warden",
+                    note: "Proposed grouping rejected by warden. Individual complaints unlinked and retained."
+                } }
+            }, { returnDocument: "after", session });
 
-        await incident.save();
+            if (rejected) await Complaint.updateMany({ incidentId: rejected._id }, { $set: { incidentId: null } }, { session });
+            return rejected;
+        };
+
+        const { supportsTransactions } = await getMongoTopologyStatus();
+        const incident = supportsTransactions
+            ? await mongoose.connection.transaction(applyRejection)
+            : await applyRejection();
+        if (!incident) {
+            const current = await Incident.findById(id).select("status");
+            if (!current) return res.status(404).json({ message: "Incident not found" });
+            return res.status(409).json({ message: `Cannot reject incident with status ${current.status}` });
+        }
 
         emitIncidentUpdated(incident);
         emitServiceHeatmapUpdate({ service: incident.serviceType });
@@ -318,70 +320,91 @@ exports.resolveIncident = async (req, res) => {
     try {
         const { id } = req.params;
         const { resolutionNote, resolutionSummary, complaintDecisions = [] } = req.body;
-
-        const incident = await Incident.findById(id).populate("linkedComplaints");
-        if (!incident) return res.status(404).json({ message: "Incident not found" });
-
-        const now = new Date();
+        if (!Array.isArray(complaintDecisions)) return res.status(400).json({ message: "Complaint decisions must be an array." });
+        const decisionMap = new Map(complaintDecisions.filter(Boolean).map(decision => [String(decision.complaintId), decision]));
         const effectiveNote = resolutionSummary || resolutionNote || "Service restored and verified.";
+        const actor = { id: req.user?.id, name: req.user?.name || "Warden", role: req.user?.role || "WARDEN" };
 
-        // Process individual complaint decisions explicitly:
-        // complaintDecisions: [{ complaintId, action: "RESOLVE" | "KEEP_OPEN", note }]
-        const decisionMap = new Map();
-        (complaintDecisions || []).forEach(d => decisionMap.set(String(d.complaintId), d));
-
-        for (const complaint of incident.linkedComplaints) {
-            const decision = decisionMap.get(String(complaint._id));
-            const action = decision?.action || decision?.decision;
-
-            if (action === "RESOLVE" && complaint.status !== "Resolved") {
-                complaint.status = "Resolved";
-                complaint.resolvedAt = now;
-                complaint.resolutionNote = decision.note || `Resolved with shared incident ${incident.incidentNumber}: ${effectiveNote}`;
-                complaint.statusHistory.push({
-                    status: "Resolved",
-                    timestamp: now,
-                    actor: req.user?.role || "Warden",
-                    note: complaint.resolutionNote
-                });
-                await complaint.save();
-                emitComplaintStatusUpdated(complaint);
-            } else if (action === "KEEP_OPEN") {
-                // Keep open for further follow-up, unlink from resolved incident to allow independent tracking
-                complaint.incidentId = null;
-                complaint.statusHistory.push({
-                    status: complaint.status,
-                    timestamp: now,
-                    actor: req.user?.role || "Warden",
-                    note: decision.note ? `Kept open: ${decision.note}` : "Kept open for independent follow-up after incident closure."
-                });
-                await complaint.save();
-                emitComplaintStatusUpdated(complaint);
+        const closeIncident = async (session = null) => {
+            const incident = await Incident.findById(id).session(session).populate("linkedComplaints");
+            if (!incident) throw Object.assign(new Error("Incident not found"), { statusCode: 404 });
+            if (incident.status === "RESOLVED") return { changed: [], alreadyClosed: true };
+            if (!["CONFIRMED", "IN_PROGRESS", "RESTORATION_REPORTED"].includes(incident.status)) {
+                throw Object.assign(new Error("Confirm the incident before closing it."), { statusCode: 409 });
             }
+            const unresolved = incident.linkedComplaints.filter(complaint => complaint.status !== "Resolved");
+            const getDecision = complaint => decisionMap.get(String(complaint._id));
+            const getAction = complaint => getDecision(complaint)?.action || getDecision(complaint)?.decision;
+            if (unresolved.some(complaint => !["RESOLVE", "KEEP_OPEN"].includes(getAction(complaint)))) {
+                throw Object.assign(new Error("Choose Resolve or Keep Open for every unresolved report."), { statusCode: 400 });
+            }
+
+            const changed = [];
+            const detached = new Set();
+            const now = new Date();
+            for (const complaint of unresolved) {
+                const decision = getDecision(complaint);
+                const keepOpen = getAction(complaint) === "KEEP_OPEN";
+                const previousState = { status: complaint.status, lifecycleState: complaint.lifecycleState };
+                const note = keepOpen
+                    ? decision.note || "Kept open for independent follow-up after incident closure."
+                    : `Shared incident ${incident.incidentNumber}: ${effectiveNote}`;
+                if (keepOpen) {
+                    complaint.incidentId = null;
+                    detached.add(String(complaint._id));
+                } else {
+                    complaint.status = "Resolved";
+                    complaint.lifecycleState = "AWAITING_STUDENT_CONFIRMATION";
+                    complaint.resolvedAt = now;
+                    complaint.resolutionNote = note;
+                }
+                complaint.statusHistory.push({ status: complaint.status, timestamp: now, actor: actor.name, note });
+                await complaint.save({ session });
+                if (!keepOpen) {
+                    const event = new ComplaintEvent({
+                        complaintId: complaint._id, eventType: "WORK_COMPLETED", actor, previousState,
+                        newState: { status: complaint.status, lifecycleState: complaint.lifecycleState, resolvedAt: now }, note
+                    });
+                    await event.save({ session });
+                }
+                changed.push(complaint);
+            }
+
+            incident.linkedComplaints = incident.linkedComplaints
+                .filter(complaint => !detached.has(String(complaint._id)))
+                .map(complaint => complaint._id);
+            incident.status = "RESOLVED";
+            incident.resolvedAt = now;
+            incident.resolutionNote = effectiveNote;
+            incident.statusHistory.push({ status: "RESOLVED", timestamp: now, actor: actor.name, note: effectiveNote });
+            await incident.save({ session });
+            return { changed, alreadyClosed: false };
+        };
+
+        let result;
+        if ((await getMongoTopologyStatus()).supportsTransactions) {
+            const session = await mongoose.startSession();
+            try {
+                result = await session.withTransaction(() => closeIncident(session));
+            } finally {
+                await session.endSession();
+            }
+        } else {
+            result = await closeIncident();
         }
-
-        incident.status = "RESOLVED";
-        incident.resolvedAt = now;
-        incident.resolutionNote = effectiveNote;
-        incident.statusHistory.push({
-            status: "RESOLVED",
-            timestamp: now,
-            actor: req.user?.role || "Warden",
-            note: incident.resolutionNote
-        });
-
-        await incident.save();
 
         const populated = await Incident.findById(id)
             .populate("linkedComplaints")
             .populate("assignedTo", "name email");
-
-        emitIncidentUpdated(populated);
-        emitServiceHeatmapUpdate({ service: incident.serviceType });
+        if (!result.alreadyClosed) {
+            result.changed.forEach(emitComplaintStatusUpdated);
+            emitIncidentUpdated(populated);
+            emitServiceHeatmapUpdate({ service: populated.serviceType });
+        }
 
         res.json({ message: "Incident resolved successfully", incident: populated });
     } catch (err) {
         logger.error("resolveIncident error:", err);
-        res.status(500).json({ message: "Server error", error: err.message });
+        res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : "Server error" });
     }
 };

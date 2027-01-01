@@ -1,0 +1,10 @@
+{
+  "backfilled": 1,
+  "repeatWrites": 0,
+  "legacyStatus": "APPROVED",
+  "registration": "REGISTRATION_STARTED",
+  "linkedOccupants": 1,
+  "outstandingReservations": 1,
+  "bedUsage": 2,
+  "stableAfterRepeat": true
+}

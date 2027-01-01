@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from "react";
+import React, { useCallback, useState, useEffect } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -59,7 +59,7 @@ const MANDATORY_FIELDS = [
 ];
 
 export default function StudentAdmissionModule() {
-  const { user } = useContext(AuthContext);
+
   const roomInventory = useRoomInventory();
 
   // Tabs: 'roster' | 'upload' | 'pending' | 'approved' | 'rejected' | 'revoked' | 'registration' | 'batches' | 'audit'
@@ -157,13 +157,13 @@ export default function StudentAdmissionModule() {
   const [auditList, setAuditList] = useState([]);
 
   // Fetch Roster
-  const fetchRoster = async () => {
+  const fetchRoster = useCallback(async () => {
     try {
       setLoading(true);
       const params = new URLSearchParams();
       params.append("page", currentPage);
       params.append("limit", 20);
-      if (searchQuery.trim()) params.append("search", searchQuery.trim());
+      if (debouncedSearch.trim()) params.append("search", debouncedSearch.trim());
       if (admissionFilter !== "ALL") params.append("admissionStatus", admissionFilter);
       if (registrationFilter !== "ALL") params.append("registrationStatus", registrationFilter);
       if (branchFilter !== "ALL") params.append("branch", branchFilter);
@@ -180,7 +180,7 @@ export default function StudentAdmissionModule() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentPage, admissionFilter, registrationFilter, branchFilter, yearFilter, debouncedSearch]);
 
   useEffect(() => {
     if (["roster", "pending", "approved", "rejected", "revoked", "registration"].includes(activeTab)) {
@@ -190,7 +190,7 @@ export default function StudentAdmissionModule() {
     } else if (activeTab === "audit") {
       fetchAudit();
     }
-  }, [currentPage, admissionFilter, registrationFilter, branchFilter, yearFilter, activeTab, debouncedSearch]);
+  }, [activeTab, fetchRoster]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -203,7 +203,7 @@ export default function StudentAdmissionModule() {
       setLoading(true);
       const res = await api.get("/admissions/batches");
       setBatches(res.data.batches || []);
-    } catch (err) {
+    } catch {
       toast.error("Failed to load import batches");
     } finally {
       setLoading(false);
@@ -215,7 +215,7 @@ export default function StudentAdmissionModule() {
       setLoading(true);
       const res = await api.get("/admissions/audit-history");
       setAuditList(res.data.audit || []);
-    } catch (err) {
+    } catch {
       toast.error("Failed to load audit history");
     } finally {
       setLoading(false);
@@ -245,11 +245,20 @@ export default function StudentAdmissionModule() {
   };
 
   // Upload handling
-  const handleFileSelect = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadFile(file);
+  const loadWorkbook = async (file) => {
+    if (!file || isAnalyzing || isCommitting) return;
     setPreviewData(null);
+    if (!/\.(xlsx|csv)$/i.test(file.name)) {
+      setUploadFile(null);
+      toast.error("Choose an Excel (.xlsx) or CSV (.csv) file.");
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setUploadFile(null);
+      toast.error("The workbook must be 15 MB or smaller.");
+      return;
+    }
+    setUploadFile(file);
 
     // Fetch worksheets
     const formData = new FormData();
@@ -263,7 +272,7 @@ export default function StudentAdmissionModule() {
       const defaultSheet = sheets[0] || "Sheet1";
       setSelectedWorksheet(defaultSheet);
       // Run auto-preview on default sheet
-      await runPreview(file, defaultSheet);
+      await runPreview(file, defaultSheet, {});
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to analyze workbook");
     } finally {
@@ -281,8 +290,9 @@ export default function StudentAdmissionModule() {
       if (sheetToUse || selectedWorksheet) {
         formData.append("sheetName", sheetToUse || selectedWorksheet);
       }
-      if (mappingsToUse || Object.keys(columnMappings).length > 0) {
-        formData.append("mappings", JSON.stringify(mappingsToUse || columnMappings));
+      const effectiveMappings = mappingsToUse ?? columnMappings;
+      if (Object.keys(effectiveMappings).length > 0) {
+        formData.append("mappings", JSON.stringify(effectiveMappings));
       }
 
       const res = await api.post("/admissions/preview", formData);
@@ -307,6 +317,11 @@ export default function StudentAdmissionModule() {
       return;
     }
 
+    if (importMode === "FULL_SYNC" && validRows.length !== previewData.rows.length) {
+      toast.error("Correct all invalid rows before running a full roster sync.");
+      return;
+    }
+
     if (importMode === "FULL_SYNC" && (previewData.missingStudents?.length > 0) && !confirmRevokeMissing) {
       toast.error(`Please check the confirmation box to authorize revoking the ${previewData.missingStudents.length} missing students.`);
       return;
@@ -315,10 +330,11 @@ export default function StudentAdmissionModule() {
     try {
       setIsCommitting(true);
       const payload = {
-        parsedRows: validRows,
+        parsedRows: importMode === "FULL_SYNC" ? previewData.rows : validRows,
         autoApprove,
         mode: importMode,
         confirmRevokeMissing: importMode === "FULL_SYNC" && confirmRevokeMissing,
+        reviewedMissingIds: importMode === "FULL_SYNC" ? previewData.missingStudents.map((student) => student._id) : undefined,
         batchMeta: {
           originalFileName: uploadFile?.name || "roster_upload.xlsx",
           worksheetName: selectedWorksheet,
@@ -531,20 +547,46 @@ export default function StudentAdmissionModule() {
     }
   };
 
-  // Export Roster
-  const handleExportCSV = () => {
+  // Export Roster (authenticated blob download — avoids leaking token in URL)
+  const handleExportCSV = async () => {
     const params = new URLSearchParams();
+    if (debouncedSearch) params.append("search", debouncedSearch);
     if (admissionFilter !== "ALL") params.append("admissionStatus", admissionFilter);
+    if (registrationFilter !== "ALL") params.append("registrationStatus", registrationFilter);
     if (branchFilter !== "ALL") params.append("branch", branchFilter);
     if (yearFilter !== "ALL") params.append("year", yearFilter);
 
-    const token = localStorage.getItem("token");
-    window.open(`/api/admissions/export?${params.toString()}&token=${token}`, "_blank");
+    try {
+      const res = await api.get(`/admissions/export?${params.toString()}`, { responseType: "blob" });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", `Authorized_Student_Roster_${new Date().toISOString().split("T")[0]}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success("Roster exported");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to export roster");
+    }
   };
 
-  const handleDownloadTemplate = () => {
-    const token = localStorage.getItem("token");
-    window.open(`/api/admissions/template?token=${token}`, "_blank");
+  const handleDownloadTemplate = async () => {
+    try {
+      const res = await api.get("/admissions/template", { responseType: "blob" });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", "Hostel_Student_Roster_Template.xlsx");
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success("Template downloaded");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to download template");
+    }
   };
 
   const openRecordDetails = async (id) => {
@@ -552,7 +594,7 @@ export default function StudentAdmissionModule() {
       const res = await api.get(`/admissions/roster/${id}`);
       setSelectedRecord(res.data.record);
       setIsDetailOpen(true);
-    } catch (err) {
+    } catch {
       toast.error("Failed to load record details");
     }
   };
@@ -763,7 +805,7 @@ export default function StudentAdmissionModule() {
           <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
             <h2 className="text-base font-bold text-foreground">Import Student Roster from Spreadsheet</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Upload official college allotment sheets in Excel (.xlsx, .xls) or CSV format. Column orders and headers are automatically detected with manual correction support.
+              Upload an Excel (.xlsx) or CSV (.csv) allotment sheet. Review the detected columns before importing.
             </p>
 
             {/* Import Mode Selector */}
@@ -827,7 +869,15 @@ export default function StudentAdmissionModule() {
             </div>
 
             {/* Drop / Browse area */}
-            <div className="mt-5 flex justify-center rounded-xl border border-dashed border-border px-6 py-10 transition-colors hover:border-primary/60 bg-muted/20">
+            <div
+              data-spreadsheet-drop-zone=""
+              className="mt-5 flex justify-center rounded-xl border border-dashed border-border px-6 py-10 transition-colors hover:border-primary/60 bg-muted/20"
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault();
+                loadWorkbook(event.dataTransfer.files?.[0]);
+              }}
+            >
               <div className="text-center">
                 <FileSpreadsheet className="mx-auto size-12 text-muted-foreground/60" />
                 <div className="mt-4 flex text-xs leading-6 text-muted-foreground justify-center">
@@ -840,14 +890,19 @@ export default function StudentAdmissionModule() {
                       id="file-upload"
                       name="file-upload"
                       type="file"
-                      accept=".xlsx,.xls,.csv"
+                      accept=".xlsx,.csv"
                       className="sr-only"
-                      onChange={handleFileSelect}
+                      disabled={isAnalyzing || isCommitting}
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        loadWorkbook(file);
+                      }}
                     />
                   </label>
                   <p className="pl-1">or drag and drop</p>
                 </div>
-                <p className="text-[11px] text-muted-foreground">Excel .xlsx, .xls or .csv up to 15MB</p>
+                <p className="text-[11px] text-muted-foreground">Excel (.xlsx) or CSV (.csv), up to 15 MB</p>
                 {uploadFile && (
                   <p className="mt-2 text-xs font-semibold text-emerald-500">
                     Selected: {uploadFile.name} ({(uploadFile.size / 1024).toFixed(1)} KB)
@@ -2146,4 +2201,3 @@ export default function StudentAdmissionModule() {
     </div>
   );
 }
-

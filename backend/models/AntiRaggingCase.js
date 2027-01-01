@@ -89,10 +89,7 @@ const AntiRaggingCaseSchema = new mongoose.Schema({
     }],
     sourceComplaintId: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: "Complaint",
-        default: null,
-        unique: true,
-        sparse: true
+        ref: "Complaint"
     },
     resolvedAt: {
         type: Date,
@@ -107,6 +104,10 @@ const AntiRaggingCaseSchema = new mongoose.Schema({
 AntiRaggingCaseSchema.index({ status: 1, createdAt: -1 });
 AntiRaggingCaseSchema.index({ severity: 1 });
 AntiRaggingCaseSchema.index({ assignedOfficer: 1 });
+AntiRaggingCaseSchema.index(
+    { sourceComplaintId: 1 },
+    { unique: true, partialFilterExpression: { sourceComplaintId: { $type: "objectId" } } }
+);
 
 module.exports = mongoose.model("AntiRaggingCase", AntiRaggingCaseSchema);
 

@@ -9,10 +9,16 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Lock, ShieldAlert, User, Phone, Mail, Home, Clock, AlertTriangle,
-  CheckCircle2, Plus, FileText, Paperclip, Printer, Play, Eye, X, Download
+  CheckCircle2, Plus, FileText, Paperclip, Printer, Play, Eye, Download
 } from "lucide-react";
 import api from "@/services/api";
+import { getMediaUrl } from "@/lib/media";
 import { toast } from "sonner";
+
+const escapePrintText = (value) => String(value ?? "")
+  .replaceAll("&", "&amp;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;");
 
 export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
   const queryClient = useQueryClient();
@@ -113,7 +119,7 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
         <!DOCTYPE html>
         <html>
         <head>
-          <title>${report.referenceId || report.caseNumber} - Confidential Anti-Ragging Report</title>
+          <title>${escapePrintText(report.referenceId || report.caseNumber)} - Confidential Anti-Ragging Report</title>
           <style>
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; color: #1e293b; line-height: 1.5; }
             .header { text-align: center; border-bottom: 2px solid #dc2626; padding-bottom: 20px; margin-bottom: 25px; }
@@ -132,24 +138,24 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
         </head>
         <body>
           <div class="header">
-            <div class="logo">${report.institution}</div>
-            <div class="sub">${report.header}</div>
-            <div class="notice">⚠️ ${report.statutoryNotice}</div>
+            <div class="logo">${escapePrintText(report.institution)}</div>
+            <div class="sub">${escapePrintText(report.header)}</div>
+            <div class="notice">⚠️ ${escapePrintText(report.statutoryNotice)}</div>
           </div>
 
           <div class="section">
             <div class="title">1. Incident Overview</div>
             <div class="grid">
-              <div><span class="field-label">Case Reference:</span> <span class="field-val">${report.referenceId || report.caseNumber}</span></div>
-              <div><span class="field-label">Current Status:</span> <span class="field-val">${report.status}</span></div>
-              <div><span class="field-label">Severity Level:</span> <span class="field-val">${report.severity}</span></div>
-              <div><span class="field-label">Incident Location:</span> <span class="field-val">${report.location}</span></div>
-              <div><span class="field-label">Date of Incident:</span> <span class="field-val">${new Date(report.incidentDate).toLocaleString()}</span></div>
-              <div><span class="field-label">Date Reported:</span> <span class="field-val">${new Date(report.reportedDate).toLocaleString()}</span></div>
+              <div><span class="field-label">Case Reference:</span> <span class="field-val">${escapePrintText(report.referenceId || report.caseNumber)}</span></div>
+              <div><span class="field-label">Current Status:</span> <span class="field-val">${escapePrintText(report.status)}</span></div>
+              <div><span class="field-label">Severity Level:</span> <span class="field-val">${escapePrintText(report.severity)}</span></div>
+              <div><span class="field-label">Incident Location:</span> <span class="field-val">${escapePrintText(report.location)}</span></div>
+              <div><span class="field-label">Date of Incident:</span> <span class="field-val">${escapePrintText(new Date(report.incidentDate).toLocaleString())}</span></div>
+              <div><span class="field-label">Date Reported:</span> <span class="field-val">${escapePrintText(new Date(report.reportedDate).toLocaleString())}</span></div>
             </div>
             <div style="margin-top: 10px;">
               <span class="field-label">Incident Description:</span>
-              <p style="font-size: 12px; margin-top: 4px; background: #f8fafc; padding: 10px; border-radius: 6px;">${report.description}</p>
+              <p style="font-size: 12px; margin-top: 4px; background: #f8fafc; padding: 10px; border-radius: 6px;">${escapePrintText(report.description)}</p>
             </div>
           </div>
 
@@ -159,10 +165,10 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
               <div style="font-size: 12px; font-weight: 700; color: #dc2626;">Anonymous Complainant — Protected under Statutory Whistleblowing Regulations</div>
             ` : `
               <div class="grid">
-                <div><span class="field-label">Student Name:</span> <span class="field-val">${report.victimInfo?.name || "Not provided"}</span></div>
-                <div><span class="field-label">PRN / Roll:</span> <span class="field-val">${report.victimInfo?.prn || "Not provided"}</span></div>
-                <div><span class="field-label">Room Number:</span> <span class="field-val">Room ${report.victimInfo?.roomNumber || "Not provided"}</span></div>
-                <div><span class="field-label">Contact:</span> <span class="field-val">${report.victimInfo?.contactNumber || "Not provided"}</span></div>
+                <div><span class="field-label">Student Name:</span> <span class="field-val">${escapePrintText(report.victimInfo?.name || "Not provided")}</span></div>
+                <div><span class="field-label">PRN / Roll:</span> <span class="field-val">${escapePrintText(report.victimInfo?.prn || "Not provided")}</span></div>
+                <div><span class="field-label">Room Number:</span> <span class="field-val">Room ${escapePrintText(report.victimInfo?.roomNumber || "Not provided")}</span></div>
+                <div><span class="field-label">Contact:</span> <span class="field-val">${escapePrintText(report.victimInfo?.contactNumber || "Not provided")}</span></div>
               </div>
             `}
           </div>
@@ -171,7 +177,7 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
             <div class="title">3. Accused / Persons Involved</div>
             ${(report.accusedInfo || []).length === 0 ? `<div style="font-size: 12px; color: #64748b;">No specific named accused students recorded.</div>` : `
               <div style="font-size: 12px;">
-                ${report.accusedInfo.map((a, i) => `<div>#${i + 1} - <strong>${a.name}</strong> (PRN: ${a.prn || "—"} | Room: ${a.roomNumber || "—"} | Year: ${a.year || "—"})</div>`).join("")}
+                ${report.accusedInfo.map((a, i) => `<div>#${i + 1} - <strong>${escapePrintText(a.name)}</strong> (PRN: ${escapePrintText(a.prn || "—")} | Room: ${escapePrintText(a.roomNumber || "—")} | Year: ${escapePrintText(a.year || "—")})</div>`).join("")}
               </div>
             `}
           </div>
@@ -179,9 +185,9 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
           <div class="section">
             <div class="title">4. Assigned Investigation Officer</div>
             <div class="grid">
-              <div><span class="field-label">Designated Officer:</span> <span class="field-val">${report.assignedOfficer?.name || "Unassigned"}</span></div>
-              <div><span class="field-label">Designation:</span> <span class="field-val">${report.assignedOfficer?.designation || "Committee Member"}</span></div>
-              <div><span class="field-label">Officer Email:</span> <span class="field-val">${report.assignedOfficer?.email || "—"}</span></div>
+              <div><span class="field-label">Designated Officer:</span> <span class="field-val">${escapePrintText(report.assignedOfficer?.name || "Unassigned")}</span></div>
+              <div><span class="field-label">Designation:</span> <span class="field-val">${escapePrintText(report.assignedOfficer?.designation || "Committee Member")}</span></div>
+              <div><span class="field-label">Officer Email:</span> <span class="field-val">${escapePrintText(report.assignedOfficer?.email || "—")}</span></div>
             </div>
           </div>
 
@@ -190,8 +196,8 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
             ${(report.actionsTaken || []).length === 0 ? `<div style="font-size: 12px; color: #64748b;">No formal actions recorded yet.</div>` : `
               ${report.actionsTaken.map(a => `
                 <div class="timeline-item">
-                  <span class="timestamp">${new Date(a.timestamp).toLocaleString()}</span> —
-                  <strong>${a.actionType}</strong>: ${a.details} (Decided by: ${a.decidedBy})
+                  <span class="timestamp">${escapePrintText(new Date(a.timestamp).toLocaleString())}</span> —
+                  <strong>${escapePrintText(a.actionType)}</strong>: ${escapePrintText(a.details)} (Decided by: ${escapePrintText(a.decidedBy)})
                 </div>
               `).join("")}
             `}
@@ -202,8 +208,8 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
             ${(report.investigationNotes || []).length === 0 ? `<div style="font-size: 12px; color: #64748b;">No investigation notes recorded.</div>` : `
               ${report.investigationNotes.map(n => `
                 <div class="timeline-item">
-                  <span class="timestamp">${new Date(n.timestamp).toLocaleString()}</span> —
-                  <strong>${n.author} (${n.authorRole})</strong>: ${n.note}
+                  <span class="timestamp">${escapePrintText(new Date(n.timestamp).toLocaleString())}</span> —
+                  <strong>${escapePrintText(n.author)} (${escapePrintText(n.authorRole)})</strong>: ${escapePrintText(n.note)}
                 </div>
               `).join("")}
             `}
@@ -212,14 +218,14 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
           <div class="section">
             <div class="title">7. Resolution Status</div>
             <div style="font-size: 12px;">
-              <div><span class="field-label">Final Outcome:</span> <span class="field-val">${report.resolutionSummary || "Under Active Investigation"}</span></div>
-              ${report.resolvedAt ? `<div><span class="field-label">Resolved On:</span> <span class="field-val">${new Date(report.resolvedAt).toLocaleString()}</span></div>` : ""}
+              <div><span class="field-label">Final Outcome:</span> <span class="field-val">${escapePrintText(report.resolutionSummary || "Under Active Investigation")}</span></div>
+              ${report.resolvedAt ? `<div><span class="field-label">Resolved On:</span> <span class="field-val">${escapePrintText(new Date(report.resolvedAt).toLocaleString())}</span></div>` : ""}
             </div>
           </div>
 
           <div class="footer">
-            <div>Report Generated: ${new Date(report.generatedAt).toLocaleString()}</div>
-            <div>Generated by: ${report.generatedBy?.name} (${report.generatedBy?.role})</div>
+            <div>Report Generated: ${escapePrintText(new Date(report.generatedAt).toLocaleString())}</div>
+            <div>Generated by: ${escapePrintText(report.generatedBy?.name)} (${escapePrintText(report.generatedBy?.role)})</div>
             <div>Sign / Seal: _______________________</div>
           </div>
         </body>
@@ -467,7 +473,7 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         {media.map((item, idx) => {
                           const isVid = item.type === "video" || item.url?.match(/\.(mp4|webm|mov)$/i);
-                          const fileUrl = item.url.startsWith("http") ? item.url : `http://127.0.0.1:5000${item.url.startsWith("/") ? "" : "/"}${item.url}`;
+                          const fileUrl = getMediaUrl(item.url);
                           return (
                             <div key={idx} className="group relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
                               {isVid ? (
@@ -634,7 +640,7 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
                           className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs bg-transparent"
                         >
                           <option value="">Select Lead Officer...</option>
-                          {staffList.filter(s => s.isActive).map((s) => (
+                          {staffList.filter(s => s.isActive && s.antiRaggingCleared).map((s) => (
                             <option key={s.id} value={s.id}>
                               {s.name} ({s.designation || s.staffRole}) · {s.department || "General"}
                             </option>
@@ -758,27 +764,17 @@ export default function AntiRaggingDetailModal({ caseId, open, onOpenChange }) {
         </DialogContent>
       </Dialog>
 
-      {/* Lightbox Modal */}
-      {lightboxMedia && (
-        <div
-          onClick={() => setLightboxMedia(null)}
-          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 cursor-pointer"
-        >
-          <div className="relative max-w-4xl max-h-[90vh] flex flex-col items-center">
-            <button
-              onClick={() => setLightboxMedia(null)}
-              className="absolute -top-10 right-0 text-white hover:text-slate-300 cursor-pointer p-1"
-            >
-              <X className="w-6 h-6" />
-            </button>
-            {lightboxMedia.type === "video" ? (
-              <video src={lightboxMedia.url} controls autoPlay className="max-w-full max-h-[80vh] rounded-lg" />
-            ) : (
-              <img src={lightboxMedia.url} alt="Full preview" className="max-w-full max-h-[80vh] object-contain rounded-lg" />
-            )}
-          </div>
-        </div>
-      )}
+      <Dialog open={Boolean(lightboxMedia)} onOpenChange={(isOpen) => !isOpen && setLightboxMedia(null)}>
+        <DialogContent className="max-w-4xl">
+          <DialogTitle className="pr-8">Evidence preview</DialogTitle>
+          <DialogDescription className="sr-only">Confidential case attachment</DialogDescription>
+          {lightboxMedia?.type === "video" ? (
+            <video src={lightboxMedia.url} controls autoPlay className="mx-auto max-w-full max-h-[75vh] rounded-lg" />
+          ) : lightboxMedia && (
+            <img src={lightboxMedia.url} alt="Full preview" className="mx-auto max-w-full max-h-[75vh] object-contain rounded-lg" />
+          )}
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

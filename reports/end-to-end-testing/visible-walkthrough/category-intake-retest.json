@@ -1,0 +1,15 @@
+{
+  "requiredQuestionBlockedBlank": true,
+  "category": "Equipment inspection",
+  "policySnapshot": {
+    "reopenLimit": 2,
+    "afterPhoto": true
+  },
+  "accept": 200,
+  "delay": 200,
+  "missingPhotoBrowser": true,
+  "missingPhotoApi": 400,
+  "photoCount": 1,
+  "state": "AWAITING_STUDENT_CONFIRMATION",
+  "ownerPhotoDecoded": true
+}

@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState, useCallback, useMemo } from "react";
+import React, { useContext, useEffect, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle, CheckCircle2, Loader2, Wrench, Building2,
@@ -29,7 +29,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import { translateComplaintText } from "@/utils/complaintTranslator";
 import api from "@/services/api";
 
@@ -40,13 +40,14 @@ export default function StaffWork() {
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState("my_jobs");
-  const [detailComplaint, setDetailComplaint] = useState(null);
-  const [resolvingComplaint, setResolvingComplaint] = useState(null);
+  const [detailComplaintId, setDetailComplaintId] = useState(null);
+  const [resolvingComplaintId, setResolvingComplaintId] = useState(null);
   const [resolutionNote, setResolutionNote] = useState("");
+  const [resolutionPhoto, setResolutionPhoto] = useState(null);
   const [resolvingBusy, setResolvingBusy] = useState(false);
 
   // Supervisor assignment state
-  const [assigningComplaint, setAssigningComplaint] = useState(null);
+  const [assigningComplaintId, setAssigningComplaintId] = useState(null);
   const [selectedStaffId, setSelectedStaffId] = useState("");
   const [assignReason, setAssignReason] = useState("");
   const [assigningBusy, setAssigningBusy] = useState(false);
@@ -59,7 +60,7 @@ export default function StaffWork() {
 
   const department = deptInfo?.department || {};
   const canAssignStaff = deptInfo?.department?.permissions?.assignStaff !== false;
-  const isSupervisor = Boolean(deptInfo?.isSupervisor || user?.isSupervisor) && canAssignStaff;
+  const isSupervisor = Boolean(deptInfo?.isSupervisor ?? user?.isSupervisor) && canAssignStaff;
 
   // 2. Department Complaints Query
   const {
@@ -73,7 +74,11 @@ export default function StaffWork() {
     queryFn: () => api.get("/staff/department-complaints").then((r) => r.data?.complaints || []),
   });
 
-  const complaints = complaintsData || [];
+  const complaints = useMemo(() => complaintsData || [], [complaintsData]);
+  const findVisibleComplaint = (id) => cError ? undefined : complaints.find((c) => (c._id || c.id) === id);
+  const detailComplaint = findVisibleComplaint(detailComplaintId);
+  const resolvingComplaint = findVisibleComplaint(resolvingComplaintId);
+  const assigningComplaint = findVisibleComplaint(assigningComplaintId);
 
   // 3. Department Colleagues Query (for supervisor assignment)
   const { data: colleaguesData } = useQuery({
@@ -100,19 +105,31 @@ export default function StaffWork() {
         }
       }
     };
+    const handleWorkScopeChanged = async () => {
+      const result = await refetchComplaints({ cancelRefetch: false });
+      const visible = result.isSuccess ? result.data : [];
+      const retainVisibleId = (id) => visible.some((c) => (c._id || c.id) === id) ? id : null;
+      setDetailComplaintId(retainVisibleId);
+      setResolvingComplaintId(retainVisibleId);
+      setAssigningComplaintId(retainVisibleId);
+    };
 
+    socket.on("connect", handleWorkScopeChanged);
+    socket.on("staff:work-scope-changed", handleWorkScopeChanged);
     socket.on("complaint:created", handleRealtimeUpdate);
     socket.on("complaint:assigned", handleRealtimeUpdate);
     socket.on("complaint:status-updated", handleRealtimeUpdate);
     socket.on("complaint:deleted", handleRealtimeUpdate);
 
     return () => {
+      socket.off("connect", handleWorkScopeChanged);
+      socket.off("staff:work-scope-changed", handleWorkScopeChanged);
       socket.off("complaint:created", handleRealtimeUpdate);
       socket.off("complaint:assigned", handleRealtimeUpdate);
       socket.off("complaint:status-updated", handleRealtimeUpdate);
       socket.off("complaint:deleted", handleRealtimeUpdate);
     };
-  }, [socket, user, queryClient]);
+  }, [socket, user, queryClient, refetchComplaints]);
 
   const myId = String(user?.id || user?._id || "");
 
@@ -181,7 +198,7 @@ export default function StaffWork() {
         reason: assignReason.trim() || undefined,
       });
       toast.success("Task assigned successfully to staff member.");
-      setAssigningComplaint(null);
+      setAssigningComplaintId(null);
       setSelectedStaffId("");
       setAssignReason("");
       refetchComplaints();
@@ -237,11 +254,15 @@ export default function StaffWork() {
 
     setResolvingBusy(true);
     try {
-      await api.post(`/staff/complaint/${resolvingComplaint._id || resolvingComplaint.id}/complete`, {
-        resolutionNote: resolutionNote.trim(),
-      });
+      let payload = { resolutionNote: resolutionNote.trim() };
+      if (resolutionPhoto) {
+        payload = new FormData();
+        payload.append("resolutionNote", resolutionNote.trim());
+        payload.append("images", resolutionPhoto);
+      }
+      await api.post(`/staff/complaint/${resolvingComplaint._id || resolvingComplaint.id}/complete`, payload);
       toast.success("Task marked as completed! Awaiting student verification.");
-      setResolvingComplaint(null);
+      setResolvingComplaintId(null);
       setResolutionNote("");
       refetchComplaints();
     } catch (err) {
@@ -418,7 +439,7 @@ export default function StaffWork() {
                             size="sm"
                             variant="ghost"
                             className="min-h-9 text-xs cursor-pointer"
-                            onClick={() => setDetailComplaint(c)}
+                            onClick={() => setDetailComplaintId(c._id || c.id)}
                           >
                             View details
                           </Button>
@@ -442,7 +463,7 @@ export default function StaffWork() {
                               variant="outline"
                               className="min-h-9 text-xs cursor-pointer"
                               onClick={() => {
-                                setAssigningComplaint(c);
+                                setAssigningComplaintId(c._id || c.id);
                                 setSelectedStaffId(c.assignedTo?._id || c.assignedTo?.id || "");
                                 setAssignReason("");
                               }}
@@ -469,7 +490,8 @@ export default function StaffWork() {
                               size="sm"
                               className="min-h-9 text-xs cursor-pointer"
                               onClick={() => {
-                                setResolvingComplaint(c);
+                                setResolvingComplaintId(c._id || c.id);
+                                setResolutionPhoto(null);
                                 setResolutionNote("");
                               }}
                             >
@@ -488,7 +510,7 @@ export default function StaffWork() {
       </div>
 
       {/* Task Details Dialog */}
-      <Dialog open={Boolean(detailComplaint)} onOpenChange={(open) => !open && setDetailComplaint(null)}>
+      <Dialog open={Boolean(detailComplaint)} onOpenChange={(open) => !open && setDetailComplaintId(null)}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
           {detailComplaint && (
             <div className="space-y-6">
@@ -542,14 +564,14 @@ export default function StaffWork() {
               </DetailSection>
 
               <DialogFooter className="gap-2 sm:gap-0">
-                <Button variant="outline" onClick={() => setDetailComplaint(null)}>
+                <Button variant="outline" onClick={() => setDetailComplaintId(null)}>
                   Close
                 </Button>
                 {!detailComplaint.assignedTo && (
                   <Button
                     onClick={() => {
                       handleClaimTask(detailComplaint._id || detailComplaint.id);
-                      setDetailComplaint(null);
+                      setDetailComplaintId(null);
                     }}
                   >
                     Claim This Task
@@ -562,7 +584,7 @@ export default function StaffWork() {
       </Dialog>
 
       {/* Resolve Dialog */}
-      <Dialog open={Boolean(resolvingComplaint)} onOpenChange={(open) => !open && setResolvingComplaint(null)}>
+      <Dialog open={Boolean(resolvingComplaint)} onOpenChange={(open) => !open && setResolvingComplaintId(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Complete Maintenance Work</DialogTitle>
@@ -584,9 +606,16 @@ export default function StaffWork() {
                 onChange={(e) => setResolutionNote(e.target.value)}
               />
             </div>
+            {resolvingComplaint?.requireAfterPhoto && (
+              <div className="space-y-1.5">
+                <Label htmlFor="resolution-photo">After photo</Label>
+                <Input id="resolution-photo" type="file" accept="image/*" required
+                  onChange={(e) => setResolutionPhoto(e.target.files?.[0] || null)} />
+              </div>
+            )}
 
             <DialogFooter className="gap-2 sm:gap-0 pt-2">
-              <Button type="button" variant="outline" onClick={() => setResolvingComplaint(null)}>
+              <Button type="button" variant="outline" onClick={() => setResolvingComplaintId(null)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={resolvingBusy}>
@@ -599,7 +628,7 @@ export default function StaffWork() {
       </Dialog>
 
       {/* Supervisor Assign Dialog */}
-      <Dialog open={Boolean(assigningComplaint)} onOpenChange={(open) => !open && setAssigningComplaint(null)}>
+      <Dialog open={Boolean(assigningComplaint)} onOpenChange={(open) => !open && setAssigningComplaintId(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Assign Department Complaint</DialogTitle>
@@ -639,7 +668,7 @@ export default function StaffWork() {
             </div>
 
             <DialogFooter className="gap-2 sm:gap-0 pt-2">
-              <Button type="button" variant="outline" onClick={() => setAssigningComplaint(null)}>
+              <Button type="button" variant="outline" onClick={() => setAssigningComplaintId(null)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={assigningBusy || !selectedStaffId}>

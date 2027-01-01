@@ -1,0 +1,9 @@
+{
+  "inUseRetained": true,
+  "unusedRemoved": true,
+  "builtInDefaultsRestored": true,
+  "restoredRole": "WIFI_INCHARGE",
+  "restoreAuditRecorded": true,
+  "restoreMethod": "authenticated API and database",
+  "restoredPermissionCount": 4
+}

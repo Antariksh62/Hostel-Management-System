@@ -1,0 +1,15 @@
+{
+  "workflow": "C04/G15",
+  "formerQueueContainsTicket": false,
+  "formerDetailOpen": false,
+  "currentQueueContainsTicket": true,
+  "formerScopeSignalFields": [
+    [
+      "eventId",
+      "timestamp"
+    ]
+  ],
+  "formerReceivedComplaintAssignment": false,
+  "assignmentHistory": 2,
+  "assignedToExpected": true
+}

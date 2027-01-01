@@ -1,0 +1,10 @@
+{
+  "persisted": 1,
+  "eligible": 1,
+  "defaultAdministrator": 1,
+  "revoked": 0,
+  "inactive": 0,
+  "unrelated": 0,
+  "noPrivateDescription": true,
+  "auditCycles": 1
+}

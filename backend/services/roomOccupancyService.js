@@ -4,6 +4,45 @@ const { Student } = require("../models/User");
 const StudentRoster = require("../models/StudentRoster");
 const { ALL_ROOMS, isValidRoom, getRoomCapacity, getConfiguredCapacity, getRoomMeta } = require("../utils/hostelRooms");
 
+const activeStudent = { role: "STUDENT", isActive: true };
+const unregisteredAdmission = { admissionStatus: "APPROVED", registrationStatus: { $ne: "REGISTERED" } };
+
+// Count a reservation only if the same person is not already an active occupant of that room.
+function outstandingReservations(filter) {
+    return [
+        { $match: { ...unregisteredAdmission, ...filter } },
+        {
+            $lookup: {
+                from: Student.collection.name,
+                let: { studentId: { $ifNull: ["$userId", null] }, email: "$email", room: "$doorNumber" },
+                pipeline: [
+                    {
+                        $match: {
+                            ...activeStudent,
+                            $expr: {
+                                $and: [
+                                    { $eq: ["$doorNumber", "$$room"] },
+                                    {
+                                        $cond: [
+                                            { $ne: ["$$studentId", null] },
+                                            { $eq: ["$_id", "$$studentId"] },
+                                            { $eq: ["$email", "$$email"] }
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    { $limit: 1 },
+                    { $project: { _id: 1 } }
+                ],
+                as: "registeredOccupant"
+            }
+        },
+        { $match: { "registeredOccupant.0": { $exists: false } } }
+    ];
+}
+
 function capacityMessage(room, count = null) {
     const meta = getRoomMeta(room);
     if (meta && meta.status !== "ACTIVE") {
@@ -22,7 +61,7 @@ async function syncRoomOccupancy() {
     try {
         const [studentAgg, rosterAgg] = await Promise.all([
             Student.aggregate([
-                { $match: { role: "STUDENT", isActive: true, doorNumber: { $exists: true, $nin: [null, ""] } } },
+                { $match: { ...activeStudent, doorNumber: { $exists: true, $nin: [null, ""] } } },
                 {
                     $group: {
                         _id: "$doorNumber",
@@ -33,13 +72,7 @@ async function syncRoomOccupancy() {
                 }
             ]),
             StudentRoster.aggregate([
-                {
-                    $match: {
-                        admissionStatus: "APPROVED",
-                        registrationStatus: { $ne: "REGISTERED" },
-                        doorNumber: { $exists: true, $nin: [null, ""] }
-                    }
-                },
+                ...outstandingReservations({ doorNumber: { $exists: true, $nin: [null, ""] } }),
                 { $group: { _id: "$doorNumber", count: { $sum: 1 }, reservations: { $push: "$_id" } } }
             ])
         ]);
@@ -131,24 +164,18 @@ async function checkRoomCapacity(roomNumber, excludeStudentId = null) {
     }
     const capacity = getRoomCapacity(cleanRoom);
 
-    const filter = { role: "STUDENT", doorNumber: cleanRoom };
+    const filter = { ...activeStudent, doorNumber: cleanRoom };
+    const rosterFilter = { doorNumber: cleanRoom };
     if (excludeStudentId) {
         filter._id = { $ne: excludeStudentId };
+        rosterFilter.userId = { $ne: StudentRoster.schema.path("userId").cast(excludeStudentId) };
     }
 
-    const studentCount = await Student.countDocuments(filter);
-
-    // Also include approved pre-registration roster allocations reserving capacity
-    const rosterFilter = {
-        doorNumber: cleanRoom,
-        admissionStatus: "APPROVED",
-        registrationStatus: { $ne: "REGISTERED" }
-    };
-    if (excludeStudentId) {
-        rosterFilter.userId = { $ne: excludeStudentId };
-    }
-    const rosterCount = await StudentRoster.countDocuments(rosterFilter);
-    const count = studentCount + rosterCount;
+    const [studentCount, [reservationCount]] = await Promise.all([
+        Student.countDocuments(filter),
+        StudentRoster.aggregate([...outstandingReservations(rosterFilter), { $count: "total" }])
+    ]);
+    const count = studentCount + (reservationCount?.total || 0);
 
     if (count >= capacity) {
         return {
@@ -173,7 +200,7 @@ async function checkRoomCapacity(roomNumber, excludeStudentId = null) {
  * Prevents over-capacity (the room's configured capacity) under high concurrency.
  * Safe for standalone MongoDB (uses atomic single-document findOneAndUpdate).
  */
-async function atomicReserveRoomRoster({ roomNumber, rosterId }) {
+async function atomicReserveRoomRoster({ roomNumber, rosterId, session = null }) {
     if (!roomNumber) return { success: false, message: "Room number required" };
     const cleanRoom = String(roomNumber).trim();
     if (!isValidRoom(cleanRoom)) {
@@ -184,11 +211,11 @@ async function atomicReserveRoomRoster({ roomNumber, rosterId }) {
     await RoomOccupancy.updateOne(
         { roomNumber: cleanRoom },
         { $setOnInsert: { roomNumber: cleanRoom, occupantCount: 0, occupants: [], rosterReservations: [], isOverCapacity: false } },
-        { upsert: true }
+        { upsert: true, session }
     );
 
     // If this roster entry already has a reservation in this room, it's idempotent
-    const existing = await RoomOccupancy.findOne({ roomNumber: cleanRoom, rosterReservations: rosterId });
+    const existing = await RoomOccupancy.findOne({ roomNumber: cleanRoom, rosterReservations: rosterId }).session(session);
     if (existing) {
         return { success: true, alreadyReserved: true, doc: existing };
     }
@@ -206,7 +233,7 @@ async function atomicReserveRoomRoster({ roomNumber, rosterId }) {
             $inc: { occupantCount: 1 },
             $set: { updatedAt: new Date() }
         },
-        { returnDocument: 'after' }
+        { returnDocument: 'after', session }
     );
 
     if (!reserved) {
@@ -223,7 +250,7 @@ async function atomicReserveRoomRoster({ roomNumber, rosterId }) {
  * Atomically release a room slot previously reserved by an approved roster entry
  * (e.g. on revocation, rejection, or room reassignment).
  */
-async function atomicReleaseRoomRoster({ roomNumber, rosterId }) {
+async function atomicReleaseRoomRoster({ roomNumber, rosterId, session = null }) {
     if (!roomNumber || !rosterId) return { success: false };
     const cleanRoom = String(roomNumber).trim();
 
@@ -237,7 +264,7 @@ async function atomicReleaseRoomRoster({ roomNumber, rosterId }) {
             $inc: { occupantCount: -1 },
             $set: { updatedAt: new Date() }
         },
-        { returnDocument: 'after' }
+        { returnDocument: 'after', session }
     );
 
     return { success: !!released, doc: released };
@@ -322,7 +349,10 @@ async function atomicConvertRosterToRegistered({ roomNumber, rosterId, studentId
  * @param {string} [params.reason]
  * @returns {Promise<{ success: boolean, student: Object, roomHistory: Array }>}
  */
-async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, adminName = "System", reason = "Room assignment" }) {
+async function assignStudentRoomAtomic({
+    studentId, newRoom, previousRoom, adminName = "System", reason = "Room assignment",
+    updateAdmissionRoster = false, session = null
+}) {
     if (!newRoom) {
         throw new Error("Target room number is required");
     }
@@ -332,13 +362,16 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
         throw new Error(`Room ${cleanRoom} is not a valid room in the hostel inventory`);
     }
 
-    const student = await Student.findOne({ _id: studentId, role: "STUDENT" });
+    const student = await Student.findOne({ _id: studentId, role: "STUDENT" }).session(session);
     if (!student) {
         throw new Error("Student not found");
     }
 
     const currentRoom = student.doorNumber ? String(student.doorNumber).trim() : null;
     const fromRoom = previousRoom !== undefined ? (previousRoom ? String(previousRoom).trim() : null) : currentRoom;
+    if (updateAdmissionRoster && fromRoom !== currentRoom) {
+        throw Object.assign(new Error("The resident's room changed. Refresh the profile before transferring again."), { statusCode: 409 });
+    }
 
     // If student is already assigned to this room, no change needed
     if (currentRoom === cleanRoom) {
@@ -349,7 +382,7 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
     await RoomOccupancy.updateOne(
         { roomNumber: cleanRoom },
         { $setOnInsert: { roomNumber: cleanRoom, occupantCount: 0, occupants: [], isOverCapacity: false } },
-        { upsert: true }
+        { upsert: true, session }
     );
 
     // ATOMIC RESERVATION STEP:
@@ -368,17 +401,19 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
             $inc: { occupantCount: 1 },
             $set: { updatedAt: new Date() }
         },
-        { returnDocument: 'after' }
+        { returnDocument: 'after', session }
     );
 
     if (!reservation) {
         // Read current count to provide precise diagnostic message
-        const currentDoc = await RoomOccupancy.findOne({ roomNumber: cleanRoom });
-        const count = currentDoc ? currentDoc.occupantCount : await Student.countDocuments({ doorNumber: cleanRoom, role: "STUDENT" });
+        const currentDoc = await RoomOccupancy.findOne({ roomNumber: cleanRoom }).session(session);
+        const count = currentDoc ? currentDoc.occupantCount : await Student.countDocuments({ doorNumber: cleanRoom, role: "STUDENT" }).session(session);
         throw Object.assign(new Error(capacityMessage(cleanRoom, count)), { statusCode: 400, code: "ROOM_UNAVAILABLE" });
     }
 
     // Step 2: Update student record with roomHistory
+    let savedStudent = false;
+    let roster;
     try {
         const prevRoomLabel = fromRoom || "Unassigned";
         student.roomHistory.push({
@@ -389,8 +424,21 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
             changedAt: new Date()
         });
         student.doorNumber = cleanRoom;
-        await student.save();
+        await student.save({ session });
+        savedStudent = true;
+        if (updateAdmissionRoster) {
+            roster = await StudentRoster.findOneAndUpdate({
+                admissionStatus: { $in: ["APPROVED", "PENDING_APPROVAL"] },
+                $or: [{ userId: student._id }, { userId: null, email: student.email }]
+            }, { $set: { doorNumber: cleanRoom } }, { returnDocument: "before", session });
+        }
     } catch (saveErr) {
+        if (session) throw saveErr;
+        if (savedStudent) {
+            student.doorNumber = currentRoom;
+            student.roomHistory.pop();
+            await student.save();
+        }
         // Rollback atomic reservation on failure
         await RoomOccupancy.findOneAndUpdate(
             { roomNumber: cleanRoom, occupants: student._id },
@@ -410,8 +458,12 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
                 $pull: { occupants: student._id },
                 $inc: { occupantCount: -1 },
                 $set: { updatedAt: new Date() }
-            }
+            },
+            { session }
         );
+    }
+    if (roster?.doorNumber) {
+        await atomicReleaseRoomRoster({ roomNumber: roster.doorNumber, rosterId: roster._id, session });
     }
 
     // Sync legacy Room collection for cleanRoom and fromRoom
@@ -419,15 +471,16 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
         const roomsToSync = [cleanRoom];
         if (fromRoom && isValidRoom(fromRoom)) roomsToSync.push(fromRoom);
         for (const rm of roomsToSync) {
-            const curStudents = await Student.find({ doorNumber: rm, role: "STUDENT" }, "fullName name prn");
+            const curStudents = await Student.find({ doorNumber: rm, role: "STUDENT" }, "fullName name prn").session(session);
             const occupantsList = curStudents.map(s => ({ name: s.fullName || s.name || s.prn }));
             await Room.updateOne(
                 { roomNumber: rm },
                 { $set: { roomNumber: rm, capacity: getConfiguredCapacity(rm), occupants: occupantsList } },
-                { upsert: true }
+                { upsert: true, session }
             );
         }
     } catch (roomSyncErr) {
+        if (session) throw roomSyncErr;
         logger.warn(`Non-critical Room legacy sync error: ${roomSyncErr.message}`);
     }
 
@@ -438,8 +491,8 @@ async function assignStudentRoomAtomic({ studentId, newRoom, previousRoom, admin
  * Concurrency-safe atomic vacating of a student's room on deactivation or checkout.
  * Releases bed in RoomOccupancy and legacy Room, updates student doorNumber and roomHistory.
  */
-async function vacateStudentRoomAtomic({ studentId, adminName = "System", reason = "Student vacated" }) {
-    const student = await Student.findOne({ _id: studentId, role: "STUDENT" });
+async function vacateStudentRoomAtomic({ studentId, adminName = "System", reason = "Student vacated", session = null }) {
+    const student = await Student.findOne({ _id: studentId, role: "STUDENT" }).session(session);
     if (!student || !student.doorNumber) {
         return { success: true, vacated: false };
     }
@@ -453,7 +506,7 @@ async function vacateStudentRoomAtomic({ studentId, adminName = "System", reason
         changedAt: new Date()
     });
     student.doorNumber = "";
-    await student.save();
+    await student.save({ session });
 
     if (isValidRoom(oldRoom)) {
         await RoomOccupancy.findOneAndUpdate(
@@ -462,16 +515,19 @@ async function vacateStudentRoomAtomic({ studentId, adminName = "System", reason
                 $pull: { occupants: student._id },
                 $inc: { occupantCount: -1 },
                 $set: { updatedAt: new Date() }
-            }
+            },
+            { session }
         );
         try {
-            const curStudents = await Student.find({ doorNumber: oldRoom, role: "STUDENT", isActive: true }, "fullName name prn");
+            const curStudents = await Student.find({ doorNumber: oldRoom, role: "STUDENT", isActive: true }, "fullName name prn").session(session);
             const occupantsList = curStudents.map(s => ({ name: s.fullName || s.name || s.prn }));
             await Room.updateOne(
                 { roomNumber: oldRoom },
-                { $set: { occupants: occupantsList } }
+                { $set: { occupants: occupantsList } },
+                { session }
             );
         } catch (err) {
+            if (session) throw err;
             logger.warn(`Non-critical Room legacy sync error on vacate: ${err.message}`);
         }
     }

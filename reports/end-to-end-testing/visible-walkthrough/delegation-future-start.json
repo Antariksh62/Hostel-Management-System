@@ -1,0 +1,15 @@
+{
+  "grantStatus": 201,
+  "beforeFuture": {
+    "status": 200,
+    "hasJob": false
+  },
+  "afterFuture": {
+    "status": 200,
+    "hasJob": true
+  },
+  "afterRevokeFuture": {
+    "status": 200,
+    "hasJob": false
+  }
+}

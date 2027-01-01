@@ -1,0 +1,2 @@
+{"name":"Announcement acknowledgement uses role, audience and time-window restrictions","status":"PASS","details":{"outside":403,"concurrent":[200,200],"storedCount":1,"expired":403}}
+{"name":"Resident checkout preview, bed release, and reversal preserve scope and reconcile state","status":"PASS","details":{"preview":200,"privateComplaintExcluded":true,"unauthorized":403,"checkout":200,"reversed":200}}

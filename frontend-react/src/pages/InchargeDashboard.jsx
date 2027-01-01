@@ -23,7 +23,7 @@
 
 import React, { useState, useEffect, Suspense, useContext } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -35,6 +35,7 @@ import {
   DoorOpen,
   GraduationCap,
   Layers,
+  Lock,
   Loader2,
   RefreshCw,
   TrendingUp,
@@ -50,12 +51,13 @@ import { HeatmapBand } from '@/components/hoidss/heatmap';
 import { ComplaintsBand } from '@/components/hoidss/complaints';
 import { MorningBrief } from '@/components/hoidss/morning-brief';
 import { OwnershipBand } from '@/components/hoidss/ownership';
-import { HostelSidebar, TopBar } from '@/components/hoidss/shell';
+import { HostelSidebar, TopBar, INCHARGE_NAV_ITEMS } from '@/components/hoidss/shell';
 import { SignalStrip } from '@/components/hoidss/signals';
 import { Button } from '@/components/ui/button';
 import { AuthContext } from '@/context/AuthContext';
-import { useSocket } from '@/context/SocketContext';
+import { useSocket } from '@/context/socket-context';
 import api from '@/services/api';
+import { hasAntiRaggingAccess } from '@/lib/clearance';
 
 // Lazy-loaded submodules
 const ResidentManagement = React.lazy(() => import('@/pages/residents/ResidentManagement'));
@@ -73,8 +75,11 @@ function LoadingFallback({ message = "Loading module..." }) {
 }
 
 export default function InchargeDashboard() {
-  const { t } = useTranslation();
+
   const { user } = useContext(AuthContext);
+  const navItems = hasAntiRaggingAccess(user)
+    ? [...INCHARGE_NAV_ITEMS, { id: "antiragging", label: "Anti-Ragging Vault", icon: Lock, isExternal: true, to: "/anti-ragging-dashboard" }]
+    : INCHARGE_NAV_ITEMS;
   const { socket } = useSocket();
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
@@ -94,15 +99,7 @@ export default function InchargeDashboard() {
     queryFn: () =>
       api.get('/admin/departments?operationalOnly=true').then((r) => {
         const depts = Array.isArray(r.data) ? r.data : (r.data?.departments || []);
-        // Filter out Anti-Ragging unless user has explicit ANTI_RAGGING permission
-        const hasAntiRaggingAccess =
-          user?.dashboardPermissions?.includes('ANTI_RAGGING') ||
-          user?.permissions?.includes('ANTIRAGGING:VIEW') ||
-          user?.grantedPermissions?.includes('ANTIRAGGING:VIEW') ||
-          user?.role === 'MAIN_ADMIN';
-        return hasAntiRaggingAccess
-          ? depts
-          : depts.filter((d) => d.type !== 'ANTI_RAGGING' && !/anti.?ragging/i.test(d.name));
+        return depts.filter((d) => d.type !== 'ANTI_RAGGING' && !/anti.?ragging/i.test(d.name));
       }),
     staleTime: 60000,
     enabled: activeTab === 'departments',
@@ -171,10 +168,10 @@ export default function InchargeDashboard() {
   });
 
   // Derived counts
-  const totalComplaints = complaintsData?.length || 0;
+
   const pendingComplaints = complaintsData?.filter((c) => c.status === 'Pending' || c.status === 'Reopened')?.length || 0;
-  const inProgressComplaints = complaintsData?.filter((c) => c.status === 'In Progress')?.length || 0;
-  const resolvedComplaints = complaintsData?.filter((c) => c.status === 'Resolved' || c.status === 'resolved')?.length || 0;
+
+
   const totalAssignedResidents = occupancyData?.totalAssigned || 0;
 
   // Handle clicking on Recent Activity options (e.g. last 24h, resolved this month, >48h overdue)
@@ -202,10 +199,11 @@ export default function InchargeDashboard() {
           onToggle={() => setCollapsed((c) => !c)}
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
+          navItems={navItems}
         />
 
         <div className="min-w-0 flex-1">
-          <TopBar activeTab={activeTab} onSelectTab={handleSelectTab} />
+          <TopBar activeTab={activeTab} onSelectTab={handleSelectTab} navItems={navItems} />
 
           <main className="mx-auto max-w-[1680px] px-4 pb-28 pt-6 sm:px-8 lg:px-12">
             {/* 0. OPERATIONAL DEPARTMENTS — Institution-wide visibility (Anti-Ragging excluded) */}

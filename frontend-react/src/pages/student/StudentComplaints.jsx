@@ -3,7 +3,7 @@ import { ClipboardList, Plus, Loader2, CheckCircle2, AlertCircle, Shield } from 
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, PageHeader } from "@/components/hms/app-shell";
-import { ComplaintCard } from "@/components/hms/complaint-card";
+import { ComplaintCard, securityReportStatus } from "@/components/hms/complaint-card";
 import { MediaGallery } from "@/components/hms/media-gallery";
 import { MediaUploader } from "@/components/hms/media-uploader";
 import { ComplaintHeader, ComplaintMeta, DetailSection, ResolutionSummary } from "@/components/hms/complaint-detail";
@@ -24,7 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 
 const DEFAULT_DEPARTMENTS = [
@@ -60,6 +60,7 @@ export default function StudentComplaints() {
   // New Complaint Form & Idempotency Key
   const [configuredDepartments, setConfiguredDepartments] = useState([]);
   const [department, setDepartment] = useState(isResident ? "Plumbing" : "Anti-Ragging");
+  const [intakeCategoryId, setIntakeCategoryId] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [attachments, setAttachments] = useState([]);
@@ -81,6 +82,7 @@ export default function StudentComplaints() {
 
   const handleDepartmentChange = (nextDept) => {
     setDepartment(nextDept);
+    setIntakeCategoryId("");
     const deptList = configuredDepartments.length > 0 ? configuredDepartments : DEFAULT_DEPARTMENTS;
     const deptObj = deptList.find(d => d.value === nextDept || d.name === nextDept || d.code === nextDept);
     const norm = String(nextDept || "").trim().toLowerCase();
@@ -92,7 +94,11 @@ export default function StudentComplaints() {
     setCustomFields({});
   };
 
-  const activeIntake = intakeCategories.find((c) => c.name === department);
+  const categoryChoices = isResident && !isAntiRaggingSelected && department !== "Security"
+    ? intakeCategories.filter((c) => c.departmentName === department && !c.isConfidential && c.name !== department)
+    : [];
+  const activeIntake = categoryChoices.find((c) => c.id === intakeCategoryId) ||
+    intakeCategories.find((c) => c.name === department);
 
   // Feedback State for selected complaint
   const [feedbackSatisfied, setFeedbackSatisfied] = useState(null);
@@ -104,7 +110,11 @@ export default function StudentComplaints() {
     try {
       setFetchError(null);
       const res = await api.get("/complaints/my-complaints");
-      setComplaints(res.data || []);
+      const latest = res.data || [];
+      setComplaints(latest);
+      setSelected(current => current?.securityDeskIntake
+        ? latest.find(complaint => String(complaint._id) === String(current._id)) || current
+        : current);
     } catch (err) {
       console.error("Failed to fetch complaints:", err);
       setFetchError(err.response?.data?.message || "Could not load your complaints. Please try again.");
@@ -212,14 +222,16 @@ export default function StudentComplaints() {
     socket.on("complaint:status-updated", handleStatusUpdated);
     socket.on("complaint:assigned", handleAssigned);
     socket.on("complaint:deleted", handleDeleted);
+    socket.on("security:report-updated", fetchMyComplaints);
 
     return () => {
       socket.off("complaint:created", handleCreated);
       socket.off("complaint:status-updated", handleStatusUpdated);
       socket.off("complaint:assigned", handleAssigned);
       socket.off("complaint:deleted", handleDeleted);
+      socket.off("security:report-updated", fetchMyComplaints);
     };
-  }, [socket, user]);
+  }, [socket, user, fetchMyComplaints]);
 
   // Submit New Complaint (core submission after any required confirmation)
   async function executeSubmitComplaint() {
@@ -483,6 +495,22 @@ export default function StudentComplaints() {
               </p>
             </div>
 
+            {categoryChoices.length > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="complaint-category">Category</Label>
+                <Select value={intakeCategoryId || "department-default"} onValueChange={(value) => {
+                  setIntakeCategoryId(value === "department-default" ? "" : value);
+                  setCustomFields({});
+                }}>
+                  <SelectTrigger id="complaint-category" className="h-11 w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="department-default">General report</SelectItem>
+                    {categoryChoices.map((entry) => <SelectItem key={entry.id} value={entry.id}>{entry.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
             <div className="space-y-1.5 min-w-0 w-full">
               <Label htmlFor="title">Summary</Label>
               <Input
@@ -644,7 +672,7 @@ export default function StudentComplaints() {
           {selected && (
             <div className="space-y-6">
               <DialogHeader>
-                <ComplaintHeader complaint={selected} />
+                <ComplaintHeader complaint={selected} showStatus={!selected.securityDeskIntake} />
               </DialogHeader>
 
               <ComplaintMeta
@@ -670,14 +698,26 @@ export default function StudentComplaints() {
                 </DetailSection>
               )}
 
-              <DetailSection title="Timeline">
-                <ComplaintTimeline complaint={selected} variant="student" />
-              </DetailSection>
+              {selected.securityDeskIntake ? (
+                <DetailSection title="Security report status">
+                  <p>{securityReportStatus(selected)}</p>
+                  {selected.securityIncident?.resolutionSummary && <p>{selected.securityIncident.resolutionSummary}</p>}
+                </DetailSection>
+              ) : (
+                <DetailSection title="Timeline">
+                  <ComplaintTimeline complaint={selected} variant="student" />
+                </DetailSection>
+              )}
 
-              <ResolutionSummary complaint={selected} />
+              {!selected.securityDeskIntake && <ResolutionSummary complaint={selected} />}
+              {!selected.securityDeskIntake && selected.afterPhotos?.length > 0 && (
+                <DetailSection title="Photos after repair">
+                  <MediaGallery media={selected.afterPhotos.map((url) => ({ url, type: "image" }))} />
+                </DetailSection>
+              )}
 
               {/* Feedback Section if Resolved */}
-              {(selected.status === "Resolved" || selected.status === "resolved") && (
+              {!selected.securityDeskIntake && (selected.status === "Resolved" || selected.status === "resolved") && (
                 <DetailSection title="Resolution Feedback">
                   {selected.roommateConfirmation?.message ? (
                     <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3.5 text-sm">
@@ -689,7 +729,7 @@ export default function StudentComplaints() {
                         {selected.roommateConfirmation.message}
                       </p>
                     </div>
-                  ) : selected.feedback?.isSatisfied !== undefined && selected.feedback?.isSatisfied !== null ? (
+                  ) : selected.lifecycleState !== "AWAITING_STUDENT_CONFIRMATION" && selected.feedback?.isSatisfied != null ? (
                     <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
                       <div className="flex items-center gap-2 font-medium">
                         {selected.feedback.isSatisfied ? (

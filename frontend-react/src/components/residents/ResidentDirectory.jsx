@@ -25,7 +25,7 @@ export default function ResidentDirectory({ onSelectResident }) {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [page, setPage] = useState(1);
-  const [limit, setLimit] = useState(15);
+  const [limit] = useState(15);
 
   // Filter states
   const [selectedFloor, setSelectedFloor] = useState("");

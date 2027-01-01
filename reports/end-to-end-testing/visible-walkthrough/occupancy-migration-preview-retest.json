@@ -1,0 +1,9 @@
+{
+  "cleanMismatches": 0,
+  "cleanCapacityWarnings": 0,
+  "forcedMismatch": true,
+  "forcedCapacityWarning": true,
+  "blankReason": 400,
+  "retainedHistoricalRecords": true,
+  "storedOccupancyRestored": true
+}

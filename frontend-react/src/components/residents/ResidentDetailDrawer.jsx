@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import React, { useState, useContext } from "react";
+import { AuthContext } from "@/context/AuthContext";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   Building,
@@ -42,6 +43,8 @@ export default function ResidentDetailDrawer({
   isOpen,
   onClose,
 }) {
+  const { user } = useContext(AuthContext);
+  const canManageRoom = ["HEADWARDEN", "INCHARGE", "MAIN_ADMIN"].includes(user?.role);
   const queryClient = useQueryClient();
   const roomInventory = useRoomInventory();
   const [activeTab, setActiveTab] = useState("profile");
@@ -85,7 +88,7 @@ export default function ResidentDetailDrawer({
     try {
       const res = await api.post(`/residents/${residentId}/checkout`, { previewOnly: true });
       setCheckoutPreview(res.data);
-    } catch (_) {}
+    } catch { /* Optional operation failed. */ }
   };
 
   const handleConfirmCheckout = async (e) => {
@@ -100,11 +103,13 @@ export default function ResidentDetailDrawer({
       setIsCheckoutOpen(false);
       setCheckoutForm({ departureDate: new Date().toISOString().slice(0, 10), reason: "" });
       queryClient.invalidateQueries({ queryKey: ["resident-detail", residentId] });
-      queryClient.invalidateQueries({ queryKey: ["residents"] });
-      queryClient.invalidateQueries({ queryKey: ["room-occupancy"] });
+      queryClient.invalidateQueries({ queryKey: ["residents-directory"] });
+      queryClient.invalidateQueries({ queryKey: ["residents-occupancy"] });
+      queryClient.invalidateQueries({ queryKey: ["residents-reports"] });
       queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+      toast.success("Resident checked out successfully");
     } catch (err) {
-      alert(err.response?.data?.message || "Failed to check out resident");
+      toast.error(err.response?.data?.message || "Failed to check out resident");
     } finally {
       setCheckoutBusy(false);
     }
@@ -317,7 +322,7 @@ export default function ResidentDetailDrawer({
                         <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                           {resident?.hostelAdmissionStatus || resident?.accountStatus || "ACTIVE"}
                         </span>
-                        {resident?.hostelAdmissionStatus !== "CHECKED_OUT" && (
+                        {canManageRoom && resident?.hostelAdmissionStatus !== "CHECKED_OUT" && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -373,10 +378,12 @@ export default function ResidentDetailDrawer({
                       {resident?.doorNumber ? `Floor ${resident.floor} • Boys' Hostel` : "Needs Room Allotment"}
                     </p>
                   </div>
+                  {canManageRoom && (
                   <Button onClick={handleOpenReassign} variant="default" size="sm" className="cursor-pointer">
                     <DoorOpen className="size-4 mr-1.5" />
                     Reassign Room
                   </Button>
+                  )}
                 </div>
 
                 {/* Roommates Section */}

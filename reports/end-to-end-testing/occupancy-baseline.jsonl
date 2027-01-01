@@ -1,0 +1,1 @@
+{"name":"Room census counts a linked enrolling resident once","status":"FAIL","details":{"room":"116","occupantCount":3,"studentOccupant":true,"duplicateReservation":true,"realReservation":true,"capacityCheckCount":3}}

@@ -1,0 +1,2 @@
+{"name":"Reassignment changes access on existing sessions and sends only the current technician the assignment","status":"PASS","detail":{"old":403,"current":200,"unrelated":403,"stale":409,"assignmentEvent":[false,true,false]}}
+{"name":"Acting supervisor gains only delegated department access and loses it on expiry in the same session","status":"PASS","detail":{"before":403,"allowed":200,"forbidden":403,"listed":true,"expired":403,"audited":true}}

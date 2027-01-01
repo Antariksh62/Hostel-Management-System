@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 export function ComplaintHeader({
   complaint,
   heading,
+  showStatus = true,
 }: {
   complaint: {
     _id?: string;
@@ -17,6 +18,7 @@ export function ComplaintHeader({
     overdue?: boolean;
   };
   heading?: ReactNode;
+  showStatus?: boolean;
 }) {
   const { i18n } = useTranslation();
   const displayId = complaint.id || (complaint._id ? `CMP-${complaint._id.slice(-6).toUpperCase()}` : "");
@@ -24,12 +26,14 @@ export function ComplaintHeader({
 
   return (
     <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge status={complaint.status} withIcon />
-        {complaint.overdue && complaint.status !== "Resolved" && complaint.status !== "resolved" ? (
-          <OverdueBadge />
-        ) : null}
-      </div>
+      {showStatus && (
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={complaint.status} withIcon />
+          {complaint.overdue && complaint.status !== "Resolved" && complaint.status !== "resolved" ? (
+            <OverdueBadge />
+          ) : null}
+        </div>
+      )}
       {heading ?? <h2 className="text-lg leading-6 font-semibold tracking-tight text-balance">{localizedTitle}</h2>}
     </div>
   );

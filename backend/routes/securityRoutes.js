@@ -7,6 +7,9 @@ const controller = require("../controllers/securityController");
 router.use(authMiddleware);
 router.use(securityAccessMiddleware);
 
+router.get("/reports", controller.requireStudentReportHandler, controller.listStudentReports);
+router.patch("/reports/:id/acknowledge", controller.requireStudentReportHandler, validateObjectId("id"), controller.acknowledgeStudentReport);
+router.post("/reports/:id/incident", controller.requireStudentReportHandler, validateObjectId("id"), controller.openIncidentForReport);
 router.get("/incidents", controller.getAllIncidents);
 router.post("/incidents", validate(schemas.reportSecurityIncident), controller.reportIncident);
 router.patch("/incidents/:id/status", validateObjectId("id"), validate(schemas.updateSecurityIncidentStatus), controller.updateIncidentStatus);

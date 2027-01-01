@@ -1,0 +1,11 @@
+{
+  "presentBeforeRetest": false,
+  "grantedWithoutRefresh": true,
+  "unrelatedVisible": false,
+  "revokedQueueAndDialogClear": true,
+  "expiry": {
+    "queueAndDialogClear": true,
+    "auditEntries": 1,
+    "trigger": "Advanced isolated fixture end time then refreshed the Main Admin delegation list"
+  }
+}

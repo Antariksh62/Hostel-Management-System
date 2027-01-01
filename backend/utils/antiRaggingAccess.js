@@ -1,10 +1,11 @@
 /**
  * Single source of truth for Anti-Ragging confidentiality (see .cursor/rules/role-clearance-matrix.mdc).
- * Access: MAIN_ADMIN (automatic), role ANTI_RAGGING, dashboardPermissions ANTI_RAGGING, or granted ANTIRAGGING:VIEW.
+ * Access: MAIN_ADMIN, INCHARGE, dashboardPermissions ANTI_RAGGING, or granted ANTIRAGGING:VIEW.
  * A revoked ANTIRAGGING:VIEW always wins. Department membership and role-matrix toggles never grant access.
  */
 const AR_CATEGORIES = ["Anti-Ragging", "Anti Ragging", "Ragging", "Ragging incident"];
 const AR_PERMISSION = "ANTIRAGGING:VIEW";
+const AR_CATEGORY_PATTERN = /ragging/i;
 
 const upper = (list) => (Array.isArray(list) ? list.map((p) => String(p).toUpperCase().trim()) : []);
 
@@ -13,7 +14,7 @@ function hasAntiRaggingAccess(user) {
     if (upper(user.revokedPermissions).includes(AR_PERMISSION)) return false;
     return (
         user.role === "MAIN_ADMIN" ||
-        user.role === "ANTI_RAGGING" ||
+        user.role === "INCHARGE" ||
         upper(user.dashboardPermissions).includes("ANTI_RAGGING") ||
         upper(user.grantedPermissions).includes(AR_PERMISSION)
     );
@@ -25,7 +26,7 @@ function isConfidentialComplaint(complaint) {
         complaint.isAntiRagging ||
         complaint.isConfidential ||
         complaint.quickCategory === "ANTI_RAGGING" ||
-        (complaint.category && /ragging/i.test(complaint.category))
+        (complaint.category && AR_CATEGORY_PATTERN.test(complaint.category))
     );
 }
 
@@ -33,7 +34,8 @@ function isConfidentialComplaint(complaint) {
 const NON_CONFIDENTIAL_CONDITIONS = [
     { isAntiRagging: { $ne: true } },
     { isConfidential: { $ne: true } },
-    { category: { $nin: AR_CATEGORIES } }
+    { quickCategory: { $ne: "ANTI_RAGGING" } },
+    { category: { $not: AR_CATEGORY_PATTERN } }
 ];
 
 /** Returns filter with confidential complaints excluded (always). */

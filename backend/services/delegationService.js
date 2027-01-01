@@ -3,7 +3,7 @@ const AuditLog = require("../models/AuditLog");
 const Department = require("../models/Department");
 const { User } = require("../models/User");
 const { getEffectivePermissions } = require("./permissionService");
-const { disconnectUserSockets } = require("../socket");
+const { disconnectUserSockets, emitStaffWorkScopeChanged } = require("../socket");
 
 /**
  * Marks any ACTIVE delegations whose endsAt <= now as EXPIRED and logs audit entries.
@@ -17,28 +17,32 @@ async function expireStaleDelegations() {
 
     if (stale.length === 0) return { expiredCount: 0 };
 
+    let expiredCount = 0;
     for (const del of stale) {
-        del.status = "EXPIRED";
-        del.expiredAt = now;
-        await del.save();
-
-        await AuditLog.create({
-            action: "ACTING_DELEGATION_EXPIRED",
-            performedBy: { id: del.grantedBy, name: "System Scheduler", role: "SYSTEM", email: "" },
-            target: { id: del._id, model: "ActingDelegation", identifier: String(del.delegatee) },
-            details: {
-                responsibility: del.responsibility,
-                departmentId: del.departmentId,
-                endsAt: del.endsAt
-            }
-        }).catch(() => {});
-
-        try {
-            disconnectUserSockets(String(del.delegatee));
-        } catch (_) {}
+        if (!await expireDelegation(del, now)) continue;
+        expiredCount++;
     }
+    return { expiredCount };
+}
 
-    return { expiredCount: stale.length };
+async function expireDelegation(del, now) {
+    const result = await ActingDelegation.updateOne(
+        { _id: del._id, status: "ACTIVE", endsAt: { $lte: now } },
+        { $set: { status: "EXPIRED", expiredAt: now } }
+    );
+    if (!result.modifiedCount) return false;
+
+    await AuditLog.create({
+        action: "ACTING_DELEGATION_EXPIRED",
+        performedBy: { id: del.grantedBy, name: "System", role: "SYSTEM", email: "" },
+        target: { id: del._id, model: "ActingDelegation", identifier: String(del.delegatee) },
+        details: { responsibility: del.responsibility, departmentId: del.departmentId, endsAt: del.endsAt }
+    }).catch(() => {});
+
+    try {
+        disconnectUserSockets(String(del.delegatee));
+    } catch (_) {}
+    return true;
 }
 
 /**
@@ -54,17 +58,7 @@ async function getActiveDelegationsForUser(userId) {
         status: "ACTIVE",
         endsAt: { $lte: now }
     });
-    for (const del of expiredForUser) {
-        del.status = "EXPIRED";
-        del.expiredAt = now;
-        await del.save();
-        await AuditLog.create({
-            action: "ACTING_DELEGATION_EXPIRED",
-            performedBy: { id: del.grantedBy, name: "System", role: "SYSTEM", email: "" },
-            target: { id: del._id, model: "ActingDelegation", identifier: String(del.delegatee) },
-            details: { responsibility: del.responsibility, departmentId: del.departmentId, endsAt: del.endsAt }
-        }).catch(() => {});
-    }
+    for (const del of expiredForUser) await expireDelegation(del, now);
 
     return ActingDelegation.find({
         delegatee: userId,
@@ -216,6 +210,9 @@ async function createDelegation({
         }
     });
 
+    if (responsibility === "ACTING_SUPERVISOR" && start <= new Date()) {
+        emitStaffWorkScopeChanged(delegatee._id);
+    }
     return delegation;
 }
 

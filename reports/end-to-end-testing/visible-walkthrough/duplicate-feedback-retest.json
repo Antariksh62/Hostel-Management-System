@@ -1,0 +1,14 @@
+{
+  "first": 200,
+  "repeat": 409,
+  "repeatCode": "FEEDBACK_ALREADY_DECIDED",
+  "finalLifecycle": "CONFIRMED",
+  "events": 1,
+  "parallelResponses": [
+    200,
+    409
+  ],
+  "parallelEvents": 1,
+  "visibleConfirmation": true,
+  "visibleSecondDecisionUnavailable": true
+}

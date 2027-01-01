@@ -1,0 +1,20 @@
+{
+  "syncedProfileMove": {
+    "residentRoom": "506",
+    "admissionsRoom": "506",
+    "destinationHasStudent": true,
+    "previousRoomReleased": true
+  },
+  "roomRestoration": {
+    "residentRoom": "504",
+    "admissionsRoom": "504",
+    "destinationHasStudent": true,
+    "previousRoomReleased": true
+  },
+  "rejectedRosterWrite": {
+    "residentRoom": "504",
+    "admissionsRoom": "504",
+    "destinationHasStudent": true,
+    "previousRoomReleased": true
+  }
+}

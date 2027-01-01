@@ -1,0 +1,1 @@
+{"name":"Two-process outbox recovery and permission-safe remote delivery","status":"PASS","detail":{"currentPeerReceives":1,"formerPeerReceives":0,"attempts":1,"status":"DELIVERED","peerRead":200,"remoteSocketEviction":true}}

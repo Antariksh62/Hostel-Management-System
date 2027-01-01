@@ -1,0 +1,3 @@
+{"name":"Administrative provisioning creates a working role account","status":"PASS","detail":{"create":201,"staff":"STAFF"}}
+{"name":"Main Admin step-up is required and a challenge can only be redeemed once","status":"PASS","detail":{"beforeStepUp":403,"replay":400}}
+{"name":"Credential reset is audited and invalidates the previous password and session","status":"PASS","detail":{"reset":200,"oldSession":401,"oldPassword":400,"newPassword":200,"audit":"USER_PASSWORD_RESET"}}

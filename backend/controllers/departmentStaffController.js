@@ -1,4 +1,5 @@
 const Complaint = require("../models/Complaint");
+const { unlink } = require("node:fs/promises");
 const ComplaintEvent = require("../models/ComplaintEvent");
 const AuditLog = require("../models/AuditLog");
 const Department = require("../models/Department");
@@ -6,10 +7,13 @@ const { User } = require("../models/User");
 const { broadcastNotification } = require("../services/notificationService");
 const { emitComplaintAssigned, emitComplaintStatusUpdated } = require("../socket");
 const { hasAntiRaggingAccess, canAccessComplaint, AR_DENIED_RESPONSE } = require("../utils/antiRaggingAccess");
+const { canViewComplaint, complaintVisibility, actingSupervisorDepartments } = require("../services/complaintVisibility");
 const { getConfidentialDepartmentIds } = require("../utils/departmentPolicy");
 const { escapeRegex } = require("../utils/sanitize");
 
 const UNAVAILABLE_STATUSES = ["OFF_DUTY", "ON_LEAVE", "TEMPORARILY_UNAVAILABLE", "INACTIVE"];
+const OPEN_WORK_STATUSES = ["Pending", "In Progress", "Reopened"];
+const NON_CLAIMABLE_STATES = ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"];
 
 /**
  * Unavailable employees only take new work for Emergency complaints or with an explicit override reason (audited).
@@ -122,11 +126,12 @@ exports.getDepartmentComplaints = async (req, res) => {
             if (deptDoc) deptId = deptDoc._id;
         }
 
-        const filter = {};
+        const filter = { securityDeskIntake: { $ne: true } };
 
         // Department isolation: Only complaints belonging to this staff's department(s)
-        if (deptId) {
-            const authorizedIds = [deptId, ...(staff.authorizedDepartments || [])];
+        const actingDepartments = await actingSupervisorDepartments(staff._id);
+        const authorizedIds = [deptId, ...(staff.authorizedDepartments || []), ...actingDepartments].filter(Boolean);
+        if (authorizedIds.length) {
             filter.departmentId = { $in: authorizedIds };
         } else {
             filter.assignedTo = staff._id;
@@ -168,6 +173,7 @@ exports.getDepartmentComplaints = async (req, res) => {
             }
         }
 
+        filter.$and = [...(filter.$and || []), await complaintVisibility(staff)];
         const total = await Complaint.countDocuments(filter);
         res.set("X-Total-Count", String(total));
 
@@ -218,6 +224,7 @@ exports.getDepartmentComplaints = async (req, res) => {
             workStartedAt: c.workStartedAt,
             resolvedAt: c.resolvedAt,
             resolutionNote: c.resolutionNote,
+            requireAfterPhoto: Boolean(c.requireAfterPhoto),
             escalationLevel: c.escalationLevel || 0,
             media: c.media || [],
             workNotes: c.workNotes || [],
@@ -285,7 +292,7 @@ exports.claimComplaint = async (req, res) => {
         if (!staff) return res.status(404).json({ message: "Staff user not found" });
         if (staff.isActive === false) return res.status(403).json({ message: "Your account is deactivated." });
 
-        const complaint = await Complaint.findById(id);
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true } });
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
         if (!canAccessComplaint(staff, complaint)) return res.status(403).json(AR_DENIED_RESPONSE);
 
@@ -293,6 +300,10 @@ exports.claimComplaint = async (req, res) => {
         const authorizedDeptIds = [String(staff.departmentId), ...(staff.authorizedDepartments || []).map(String)];
         if (!complaint.departmentId || !authorizedDeptIds.includes(String(complaint.departmentId))) {
             return res.status(403).json({ message: "Access denied: This complaint does not belong to your department." });
+        }
+
+        if (complaint.isArchived || !OPEN_WORK_STATUSES.includes(complaint.status) || NON_CLAIMABLE_STATES.includes(complaint.lifecycleState)) {
+            return res.status(409).json({ message: "Only open complaints can be claimed.", code: "COMPLAINT_NOT_OPEN" });
         }
 
         // Prevent manual claims by unavailable employees unless emergency or explicit override reason
@@ -340,8 +351,8 @@ exports.claimComplaint = async (req, res) => {
         try {
             const activeJobsCount = await Complaint.countDocuments({
                 assignedTo: staff._id,
-                status: { $in: ["Pending", "In Progress", "Reopened"] },
-                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
+                status: { $in: OPEN_WORK_STATUSES },
+                lifecycleState: { $nin: NON_CLAIMABLE_STATES }
             });
             if (activeJobsCount + priorInFlight >= maxLimit) {
                 return res.status(409).json({
@@ -352,6 +363,10 @@ exports.claimComplaint = async (req, res) => {
 
             const atomicFilter = {
                 _id: complaint._id,
+                departmentId: complaint.departmentId,
+                isArchived: { $ne: true },
+                status: { $in: OPEN_WORK_STATUSES },
+                lifecycleState: { $nin: NON_CLAIMABLE_STATES },
                 ...(staff.isSupervisor ? {} : { assignedTo: null }),
                 ...(expectedVersion !== undefined ? { __v: Number(expectedVersion) } : {})
             };
@@ -386,7 +401,7 @@ exports.claimComplaint = async (req, res) => {
 
         if (!updatedComplaint) {
             return res.status(409).json({
-                message: "Conflict: This complaint was claimed simultaneously by another staff member.",
+                message: "Conflict: This complaint changed before it could be claimed. Please refresh.",
                 code: "CONCURRENT_ASSIGNMENT_CONFLICT"
             });
         }
@@ -437,8 +452,9 @@ exports.assignDepartmentComplaint = async (req, res) => {
             return res.status(403).json({ message: "Access denied: Department supervisor or management privileges required to assign jobs." });
         }
 
-        const complaint = await Complaint.findById(id);
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true } });
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
+        if (caller.role === "WARDEN" && complaint.isSecurity && !await canViewComplaint(caller, complaint)) return res.status(403).json({ message: "Complaint is outside your scope." });
         if (!canAccessComplaint(caller, complaint)) return res.status(403).json(AR_DENIED_RESPONSE);
         if (!canAccessComplaint(targetStaff, complaint)) {
             return res.status(400).json({
@@ -505,6 +521,7 @@ exports.assignDepartmentComplaint = async (req, res) => {
         broadcastNotification({
             userIds: [targetStaff._id],
             type: "NEW_ASSIGNMENT",
+            entityId: complaint.id,
             title: "New Job Assigned by Supervisor",
             message: `Supervisor ${caller.name} assigned you to: ${complaint.title}`,
             link: "/staff-dashboard"
@@ -600,7 +617,7 @@ exports.getMyWorkHistory = async (req, res) => {
 exports.acceptJob = async (req, res) => {
     try {
         const { id } = req.params;
-        const complaint = await Complaint.findOne({ _id: id, assignedTo: req.user.id });
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true }, assignedTo: req.user.id });
         if (!complaint) return res.status(404).json({ message: "Complaint not found or not assigned to you." });
 
         if (complaint.acceptedAt || complaint.lifecycleState === "ACCEPTED") {
@@ -654,7 +671,7 @@ exports.startWork = async (req, res) => {
         const { id } = req.params;
         const expectedVersion = req.body?.expectedVersion !== undefined ? req.body.expectedVersion : req.body?.version;
 
-        const complaint = await Complaint.findById(id);
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true } });
         if (!complaint) return res.status(404).json({ message: "Complaint not found." });
 
         if (complaint.assignedTo && String(complaint.assignedTo) !== String(req.user.id)) {
@@ -678,7 +695,7 @@ exports.startWork = async (req, res) => {
             });
         }
 
-        if (complaint.status === "In Progress") {
+        if (complaint.lifecycleState === "IN_PROGRESS" && complaint.workStartedAt) {
             return res.status(200).json({
                 success: true,
                 message: "Work is already in progress.",
@@ -749,7 +766,7 @@ exports.addWorkNote = async (req, res) => {
         const { note, attachments } = req.body;
         if (!note || !note.trim()) return res.status(400).json({ message: "Note text is required." });
 
-        const complaint = await Complaint.findOne({ _id: id, assignedTo: req.user.id });
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true }, assignedTo: req.user.id });
         if (!complaint) return res.status(404).json({ message: "Complaint not found or not assigned to you." });
 
         const now = new Date();
@@ -780,6 +797,8 @@ exports.addWorkNote = async (req, res) => {
  * Mark Work Completed
  */
 exports.completeWork = async (req, res) => {
+    const photos = req.files?.images || [];
+    let keepPhotos = false;
     try {
         const { id } = req.params;
         const resolutionNote = (req.body.resolutionNote || req.body.resolutionNotes || "").trim();
@@ -790,7 +809,7 @@ exports.completeWork = async (req, res) => {
             return res.status(400).json({ message: "A resolution note describing the completed work is required." });
         }
 
-        const complaint = await Complaint.findById(id);
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true } });
         if (!complaint) return res.status(404).json({ message: "Complaint not found." });
 
         // Conflict check: Reassigned to another staff member
@@ -832,6 +851,9 @@ exports.completeWork = async (req, res) => {
                 message: "Invalid transition: Cannot mark work completed before starting work."
             });
         }
+        if (complaint.requireAfterPhoto && photos.length === 0) {
+            return res.status(400).json({ message: "Attach an after photo before resolving this complaint." });
+        }
 
         const now = new Date();
         const previousState = {
@@ -845,7 +867,9 @@ exports.completeWork = async (req, res) => {
         complaint.resolvedAt = now;
         complaint.resolutionNote = resolutionNote.trim();
 
-        if (Array.isArray(afterPhotos) && afterPhotos.length > 0) {
+        if (photos.length > 0) {
+            complaint.afterPhotos = photos.map(photo => `/uploads/${photo.filename}`);
+        } else if (Array.isArray(afterPhotos) && afterPhotos.length > 0) {
             complaint.afterPhotos = afterPhotos;
         }
 
@@ -858,6 +882,7 @@ exports.completeWork = async (req, res) => {
             staffId: req.user.id
         });
         await complaint.save();
+        keepPhotos = true;
 
         await ComplaintEvent.create({
             complaintId: complaint._id,
@@ -879,6 +904,7 @@ exports.completeWork = async (req, res) => {
         broadcastNotification({
             userIds: [complaint.studentId],
             type: "COMPLAINT_RESOLVED_PENDING_CONFIRMATION",
+            entityId: complaint.id,
             title: "Maintenance Work Completed",
             message: `Technician completed work on "${complaint.title}". Please verify and confirm resolution.`,
             link: "/student-dashboard/complaints"
@@ -899,6 +925,8 @@ exports.completeWork = async (req, res) => {
             });
         }
         res.status(500).json({ message: "Failed to mark work completed", error: err.message });
+    } finally {
+        if (!keepPhotos) await Promise.all(photos.map(photo => unlink(photo.path).catch(() => {})));
     }
 };
 
@@ -912,7 +940,7 @@ exports.recordDelay = async (req, res) => {
         const delayNote = (reason || delayReason || "").trim();
         if (!delayNote) return res.status(400).json({ message: "A reason for work delay/blockage is required." });
 
-        const complaint = await Complaint.findById(id);
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true } });
         if (!complaint) return res.status(404).json({ message: "Complaint not found." });
 
         if (String(complaint.assignedTo || "") !== String(req.user.id)) {
@@ -963,10 +991,13 @@ exports.recordDelay = async (req, res) => {
 exports.getComplaintTimeline = async (req, res) => {
     try {
         const { id } = req.params;
-        const complaint = await Complaint.findById(id);
+        const complaint = await Complaint.findOne({ _id: id, securityDeskIntake: { $ne: true } });
         if (!complaint) return res.status(404).json({ message: "Complaint not found" });
 
         if (!canAccessComplaint(req.user, complaint)) return res.status(403).json(AR_DENIED_RESPONSE);
+        if (!await canViewComplaint(req.user, complaint)) {
+            return res.status(403).json({ message: "Complaint timeline access requires an assigned handler or reporter." });
+        }
 
         // Student isolation: must be owner or roommate
         if (req.user.role === "STUDENT" && String(complaint.studentId) !== String(req.user.id)) {

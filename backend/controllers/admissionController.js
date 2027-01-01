@@ -63,7 +63,7 @@ exports.previewImport = async (req, res) => {
  */
 exports.commitImport = async (req, res) => {
     try {
-        const { parsedRows, autoApprove, batchMeta, mode = "ADD_UPDATE", confirmRevokeMissing = false } = req.body;
+        const { parsedRows, autoApprove, batchMeta, mode = "ADD_UPDATE", confirmRevokeMissing, reviewedMissingIds } = req.body;
         if (!parsedRows || !Array.isArray(parsedRows) || parsedRows.length === 0) {
             return res.status(400).json({ message: "No valid rows provided to commit" });
         }
@@ -80,7 +80,8 @@ exports.commitImport = async (req, res) => {
             batchMeta: batchMeta || {},
             actor,
             mode,
-            confirmRevokeMissing: !!confirmRevokeMissing
+            confirmRevokeMissing: confirmRevokeMissing === true,
+            reviewedMissingIds
         });
 
         res.json({
@@ -167,58 +168,29 @@ exports.deleteRosterRecord = async (req, res) => {
     }
 };
 
+function buildRosterFilter({ search, admissionStatus, registrationStatus, branch, year, doorNumber }) {
+    const query = {};
+    if (admissionStatus && admissionStatus !== "ALL") query.admissionStatus = admissionStatus;
+    if (registrationStatus && registrationStatus !== "ALL") query.registrationStatus = registrationStatus;
+    if (branch && branch !== "ALL") query.branch = branch.toUpperCase();
+    if (year && year !== "ALL") query.year = year.toUpperCase();
+    if (doorNumber) query.doorNumber = String(doorNumber).trim();
+
+    if (typeof search === "string" && search.trim()) {
+        const matcher = new RegExp(escapeRegex(search.trim()), "i");
+        query.$or = ["name", "prn", "rollNumber", "email", "doorNumber", "studentMobile", "parentMobile"]
+            .map(field => ({ [field]: matcher }));
+    }
+    return query;
+}
+
 /**
  * Search, filter and paginate authorized student roster
  */
 exports.getRoster = async (req, res) => {
     try {
-        const {
-            search = "",
-            admissionStatus = "",
-            registrationStatus = "",
-            branch = "",
-            year = "",
-            doorNumber = "",
-            page = 1,
-            limit = 25
-        } = req.query;
-
-        const query = {};
-
-        if (admissionStatus && admissionStatus !== "ALL") {
-            query.admissionStatus = admissionStatus;
-        }
-
-        if (registrationStatus && registrationStatus !== "ALL") {
-            query.registrationStatus = registrationStatus;
-        }
-
-        if (branch && branch !== "ALL") {
-            query.branch = branch.toUpperCase();
-        }
-
-        if (year && year !== "ALL") {
-            query.year = year.toUpperCase();
-        }
-
-        if (doorNumber) {
-            query.doorNumber = String(doorNumber).trim();
-        }
-
-        if (search && search.trim()) {
-            const s = escapeRegex(search.trim());
-            const rgx = new RegExp(s, "i");
-            query.$or = [
-                { name: rgx },
-                { prn: rgx },
-                { rollNumber: rgx },
-                { email: rgx },
-                { doorNumber: rgx },
-                { studentMobile: rgx },
-                { parentMobile: rgx }
-            ];
-        }
-
+        const { page = 1, limit = 25 } = req.query;
+        const query = buildRosterFilter(req.query);
         const pageNum = Math.max(1, parseInt(page, 10) || 1);
         const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 25));
         const skip = (pageNum - 1) * limitNum;
@@ -456,11 +428,7 @@ exports.getAuditHistory = async (req, res) => {
  */
 exports.exportRoster = async (req, res) => {
     try {
-        const { admissionStatus, branch, year } = req.query;
-        const query = {};
-        if (admissionStatus && admissionStatus !== "ALL") query.admissionStatus = admissionStatus;
-        if (branch && branch !== "ALL") query.branch = branch.toUpperCase();
-        if (year && year !== "ALL") query.year = year.toUpperCase();
+        const query = buildRosterFilter(req.query);
 
         const records = await StudentRoster.find(query).sort({ doorNumber: 1, name: 1 }).lean();
 
@@ -509,6 +477,7 @@ exports.exportRoster = async (req, res) => {
 
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
         res.setHeader("Content-Disposition", `attachment; filename="Authorized_Student_Roster_${new Date().toISOString().split("T")[0]}.csv"`);
+        res.setHeader("Cache-Control", "no-store");
         res.send(csvContent);
     } catch (err) {
         logger.error("exportRoster error:", err);

@@ -1,0 +1,6 @@
+{
+  "provisioned": true,
+  "deactivationRedirectedLiveSession": true,
+  "reactivationAllowedSignIn": true,
+  "updatedNameVisibleOnRefresh": true
+}

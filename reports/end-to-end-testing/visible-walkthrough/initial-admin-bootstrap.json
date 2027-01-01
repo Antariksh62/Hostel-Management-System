@@ -1,0 +1,13 @@
+{
+  "initialAdminProvisioned": true,
+  "existingEmailUnchanged": true,
+  "repeatActiveAdminCount": 1,
+  "selfGuard": [
+    400,
+    "SELF_DEACTIVATION_PREVENTED"
+  ],
+  "selfDemotion": [
+    400,
+    "SELF_DEMOTION_PREVENTED"
+  ]
+}

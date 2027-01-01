@@ -16,10 +16,11 @@ const OVERSIGHT_ROLES = ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"];
 
 /** SLA/ack alerts: confidential complaints only ever reach Anti-Ragging-cleared recipients, with no title or details. */
 function notifyOversight(comp, { type, title, message }) {
+    if (comp.securityDeskIntake) return Promise.resolve();
     if (isConfidentialComplaint(comp)) {
         const ref = String(comp._id).slice(-6).toUpperCase();
-        return Promise.all(["ANTI_RAGGING", "MAIN_ADMIN"].map(role => createNotification({
-            recipientRole: role,
+        return createNotification({
+            recipientRole: "ANTI_RAGGING",
             title: "Confidential Anti-Ragging SLA Alert",
             message: `A confidential Anti-Ragging report (#${ref}) requires committee attention.`,
             category: "ANTI_RAGGING",
@@ -27,10 +28,12 @@ function notifyOversight(comp, { type, title, message }) {
             entityType: "complaint",
             entityId: String(comp._id),
             metadata: { isConfidential: true, type },
-            dedupKey: `${type}_${comp._id}_${role}`
-        }))).catch(() => { });
+            dedupKey: `${type}_${comp._id}`
+        }).catch(() => { });
     }
-    return broadcastNotification({ roles: OVERSIGHT_ROLES, type, title, message, link: "/admin-dashboard?tab=complaints" }).catch(() => { });
+    return broadcastNotification({
+        roles: OVERSIGHT_ROLES, type, title, message, entityId: String(comp._id), link: "/admin-dashboard?tab=complaints"
+    }).catch(() => {});
 }
 
 function stemsMatch(a, b) {
@@ -196,6 +199,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
     const complaint = await Complaint.findById(complaintId);
     if (!complaint) throw new Error("Complaint not found");
 
+    if (complaint.isArchived) throw new Error("Cannot reassign an archived complaint.");
     if (complaint.status === "Resolved") {
         throw new Error("Cannot route or assign a complaint that is already Resolved. Please reopen the complaint first if further maintenance is required.");
     }
@@ -267,6 +271,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         broadcastNotification({
             roles: ["WARDEN", "HEADWARDEN", "INCHARGE", "MAIN_ADMIN"],
             type: "UNROUTED_COMPLAINT_MANAGEMENT_REVIEW",
+            entityId: complaint.id,
             title: "Complaint in Management Review",
             message: `Complaint #${complaint._id.toString().slice(-6)} has no configured department mapping for "${selectedDepartment || selectedCategory}". Management review required.`,
             link: "/admin-dashboard?tab=complaints"
@@ -287,7 +292,7 @@ async function _doRouteAndAssign({ complaintId, selectedDepartment, departmentId
         complaint.isConfidential = true;
         complaint.isAntiRagging = true;
     }
-    if (deptFlags.securityDesk) {
+    if (deptFlags.securityDesk && !isConfidentialComplaint(complaint)) {
         complaint.isSecurity = true;
     }
 
@@ -626,6 +631,7 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
         throw conflictErr;
     }
 
+    const prevStaffId = complaint.assignedTo;
     let targetStaff = null;
     if (newStaffId) {
         if (complaint.assignedTo && String(complaint.assignedTo) === String(newStaffId)) {
@@ -636,8 +642,13 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
             };
         }
         targetStaff = await User.findById(newStaffId);
-        if (!targetStaff || !["STAFF", "WIFI_INCHARGE"].includes(targetStaff.role)) {
-            throw new Error("Target user is not a valid staff member.");
+        if (!targetStaff?.isActive || !["STAFF", "WIFI_INCHARGE"].includes(targetStaff.role)) {
+            throw new Error("Target user is not an active staff member.");
+        }
+        const departments = [targetStaff.departmentId, ...targetStaff.authorizedDepartments].filter(Boolean).map(String);
+        const dept = complaint.departmentId && await Department.findById(complaint.departmentId).select("code").lean();
+        if (dept && !departments.includes(String(dept._id)) && !targetStaff.dashboardPermissions.includes(dept.code)) {
+            throw new Error("Target staff member does not belong to the complaint's department.");
         }
         if (!canAccessComplaint(targetStaff, complaint)) {
             const err = new Error("Cannot reassign a confidential Anti-Ragging complaint to a staff member without Anti-Ragging clearance.");
@@ -646,7 +657,6 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
         }
     } else {
         // Automatic selection of next best eligible candidate in department excluding current staff
-        const currentStaffId = complaint.assignedTo;
         const dept = await Department.findById(complaint.departmentId);
         if (!dept) throw new Error("Complaint department not found");
 
@@ -655,7 +665,7 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
             isActive: true,
             isAvailable: { $ne: false },
             availabilityStatus: { $in: ["AVAILABLE", null, undefined] },
-            _id: { $ne: currentStaffId },
+            _id: { $ne: prevStaffId },
             $or: [
                 { departmentId: dept._id },
                 { authorizedDepartments: dept._id },
@@ -675,6 +685,9 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
                 actor: actor.name || "System"
             });
             await complaint.save();
+            const { emitComplaintStatusUpdated, emitStaffWorkScopeChanged } = require("../socket");
+            emitStaffWorkScopeChanged(prevStaffId);
+            emitComplaintStatusUpdated(complaint);
             return {
                 success: true,
                 unassigned: true,
@@ -691,7 +704,6 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
         targetStaff = scores[0].employee;
     }
 
-    const prevStaffId = complaint.assignedTo;
     const prevStaff = prevStaffId ? await User.findById(prevStaffId) : null;
     const now = new Date();
 
@@ -727,6 +739,8 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
         staffId: targetStaff._id
     });
     await complaint.save();
+    const { emitComplaintAssigned, emitStaffWorkScopeChanged } = require("../socket");
+    emitStaffWorkScopeChanged(prevStaffId);
 
     // Event History
     await ComplaintEvent.create({
@@ -750,9 +764,11 @@ async function reassignComplaint({ complaintId, newStaffId, reason, actor = { na
         }
     });
 
-    // Notify new staff
+    emitComplaintAssigned(complaint);
     broadcastNotification({
         userIds: [targetStaff._id],
+        category: isConfidentialComplaint(complaint) ? "ANTI_RAGGING" : "COMPLAINT",
+        entityId: complaint.id,
         type: "REASSIGNED_JOB",
         title: "Work Reassigned to You",
         message: `You have been reassigned complaint: "${complaint.title}". Reason: ${reason}`,

@@ -22,7 +22,7 @@
  *   - Immutable Administrative & Security Audit Logs (AuditLogsView)
  */
 
-import React, { useState, useEffect, useContext, Suspense } from "react";
+import React, { useState, useEffect, Suspense } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -38,9 +38,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
-import { useRoomInventory } from "@/hooks/useRoomInventory";
+
 import { toast } from "sonner";
 
 // Shared HOIDSS Shell & Intelligence components
@@ -126,8 +126,8 @@ function LoadingFallback({ message = "Loading module..." }) {
 }
 
 export default function MainAdminDashboard() {
-  const roomInventory = useRoomInventory();
-  const { user, logout } = useContext(AuthContext);
+
+
   const queryClient = useQueryClient();
   const { socket } = useSocket();
   const navigate = useNavigate();
@@ -136,20 +136,13 @@ export default function MainAdminDashboard() {
   // Tab navigation state
   const [searchParams, setSearchParams] = useSearchParams();
   const paramTab = searchParams.get("tab") || "overview";
-  const [activeTab, setActiveTab] = useState(paramTab);
+  const activeTab = paramTab;
   const [residentsSubTab, setResidentsSubTab] = useState("directory");
   const [selectedCategoryKey, setSelectedCategoryKey] = useState(null);
   const [showSpatialHeatmap, setShowSpatialHeatmap] = useState(false);
 
-  useEffect(() => {
-    if (paramTab && paramTab !== activeTab) {
-      setActiveTab(paramTab);
-    }
-  }, [paramTab]);
-
   const handleSelectTab = (tab, extraParams = {}) => {
     setSearchParams({ tab, ...extraParams });
-    setActiveTab(tab);
     setSelectedCategoryKey(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -231,18 +224,7 @@ export default function MainAdminDashboard() {
     }
   };
   const [deptForm, setDeptForm] = useState(DEFAULT_DEPT_FORM);
-  const [staffForm, setStaffForm] = useState({
-    name: "",
-    email: "",
-    password: "",
-    employeeId: "",
-    phoneNumber: "",
-    designation: "Technician",
-    staffRole: "Technician",
-    departmentId: "",
-    isSupervisor: false,
-    dashboardPermissions: []
-  });
+
   const [editStaffForm, setEditStaffForm] = useState({
     id: "",
     name: "",
@@ -264,7 +246,7 @@ export default function MainAdminDashboard() {
     queryFn: () => api.get("/admin/permissions/matrix").then((r) => r.data || null),
   });
 
-  const { data: deptData, isLoading: deptsLoading } = useQuery({
+  const { data: deptData } = useQuery({
     queryKey: ["admin-departments"],
     queryFn: () =>
       api.get("/admin/departments").then((r) =>
@@ -285,7 +267,7 @@ export default function MainAdminDashboard() {
       ),
   });
 
-  const { data: monitoringData, isLoading: feedLoading } = useQuery({
+  const { data: monitoringData } = useQuery({
     queryKey: ["admin-feed", deptFilter, statusFilter, priorityFilter, dateRangeFilter, searchQuery, feedPage],
     queryFn: () => {
       let url = `/admin/monitoring/feed?page=${feedPage}&limit=25`;
@@ -491,7 +473,7 @@ export default function MainAdminDashboard() {
     queryFn: () => api.get("/anti-ragging/cases?limit=20").then((r) => r.data?.cases || []).catch(() => []),
   });
 
-  const { data: opCatsPayload, isLoading: categoriesLoading, refetch: refetchCategories } = useQuery({
+  const { data: opCatsPayload } = useQuery({
     queryKey: ["admin-operational-categories"],
     queryFn: () => api.get("/admin/operational-categories").then((r) => r.data || { categories: [], systemCategories: [] }),
   });
@@ -508,15 +490,23 @@ export default function MainAdminDashboard() {
       queryClient.invalidateQueries({ queryKey: ["admin-operational-categories"] });
       queryClient.invalidateQueries({ queryKey: ["category-detail"] });
     };
+    const refreshVault = () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-anti-ragging"] });
+      queryClient.invalidateQueries({ queryKey: ["anti-ragging-detail"] });
+    };
 
     socket.on("complaint:created", refreshAll);
     socket.on("complaint:status-updated", refreshAll);
     socket.on("complaint:assigned", refreshAll);
+    socket.on("antiragging:created", refreshVault);
+    socket.on("antiragging:updated", refreshVault);
 
     return () => {
       socket.off("complaint:created", refreshAll);
       socket.off("complaint:status-updated", refreshAll);
       socket.off("complaint:assigned", refreshAll);
+      socket.off("antiragging:created", refreshVault);
+      socket.off("antiragging:updated", refreshVault);
     };
   }, [socket, queryClient]);
 
@@ -656,31 +646,17 @@ export default function MainAdminDashboard() {
     }
   };
 
-  const handleSelectActivity = (filter) => {
-    if (filter?.recent24h) {
-      handleSelectTab("monitoring", { status: "all", time: "today" });
-    } else if (filter?.status === "Resolved" || filter?.thisMonth) {
-      handleSelectTab("monitoring", { status: "Resolved", time: "this_month" });
-    } else if (filter?.overdue) {
-      handleSelectTab("monitoring", { status: "Overdue" });
-    } else if (filter?.category) {
-      handleSelectTab("monitoring", { category: filter.category });
-    } else if (filter?.status) {
-      handleSelectTab("monitoring", { status: filter.status });
-    } else {
-      handleSelectTab("monitoring");
-    }
-  };
+
 
   // Metrics
   const departments = deptData || [];
   const canonicalDepartments = departments.filter(d => !isSyntheticDept(d));
   const activeDepartmentsCount = canonicalDepartments.filter(d => d.isActive !== false).length;
   const complaints = monitoringData?.complaints || [];
-  const totalComplaints = monitoringData?.total || 0;
-  const pendingCount = complaints.filter(c => c.status === "Pending").length;
-  const inProgressCount = complaints.filter(c => c.status === "In Progress").length;
-  const activeStaffCount = staffList.filter(s => s.isActive).length;
+
+
+
+
 
   const getAdminTabTitle = (tab) => {
     if (selectedCategoryKey) {
@@ -1797,7 +1773,7 @@ export default function MainAdminDashboard() {
                                 <div className="text-[11px] text-muted-foreground">{s.email}</div>
                               </td>
                               <td className="p-3 font-medium text-foreground">
-                                {s.departmentId?.name || "Unassigned"}
+                                {(s.departmentId && s.department) || "Unassigned"}
                                 {s.isSupervisor && (
                                   <Badge variant="outline" className="ml-1.5 text-[10px] border-primary/40 text-primary">Supervisor</Badge>
                                 )}

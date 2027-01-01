@@ -1,0 +1,14 @@
+{
+  "create": 201,
+  "confirmedRejectionDenied": 409,
+  "confirmedLinkPreserved": true,
+  "proposalRejected": 200,
+  "proposalChildPreservedAndDetached": true,
+  "competingStatuses": [
+    200,
+    409
+  ],
+  "consistentWinner": true,
+  "visibleWardenRejection": true,
+  "visibleChildPreservedAndDetached": true
+}

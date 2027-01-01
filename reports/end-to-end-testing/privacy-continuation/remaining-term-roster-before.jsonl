@@ -1,0 +1,1 @@
+{"name":"Term renewal validates the action and updates resident and roster without moving the bed","status":"FAIL","details":"Expected values to be strictly equal:\n+ actual - expected\n\n+ ''\n- 'QA-TERM-734025765'\n"}

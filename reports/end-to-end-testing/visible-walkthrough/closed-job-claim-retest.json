@@ -1,0 +1,10 @@
+{
+  "terminalResponse": 409,
+  "terminalCode": "COMPLAINT_NOT_OPEN",
+  "lifecycle": "CONFIRMED",
+  "terminalAssignee": null,
+  "validClaimRace": [
+    200,
+    409
+  ]
+}

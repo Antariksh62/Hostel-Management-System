@@ -292,6 +292,7 @@ async function runMasterTestSuite() {
         autoApprove: true,
         mode: "FULL_SYNC",
         confirmRevokeMissing: true,
+        reviewedMissingIds: previewModeB.missingStudents.map(student => String(student._id)),
         actor: { id: testIncharge._id, name: testIncharge.name, role: testIncharge.role }
     });
     assert.ok(commitModeB.revokedMissingCount > 0, "Mode B commit must revoke missing students");

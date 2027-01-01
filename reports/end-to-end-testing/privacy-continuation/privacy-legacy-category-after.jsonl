@@ -1,0 +1,7 @@
+{"name":"Legacy free-text confidential categories stay within the vault boundary","status":"PASS","detail":{"authorizedAuditVisible":true,"revokedAuditVisible":false,"unclearedNoticeVisible":false}}
+{"name":"Historical role and former-handler notices stay hidden; assigned technician can read and mark read","status":"PASS","detail":{"wardenList":200,"visibleToWarden":false,"historicRead":403,"staleDirectRead":403,"staleBulkRead":false,"assignedList":true,"assignedRead":200}}
+{"name":"Failed notice view and manual retry enforce current complaint visibility","status":"PASS","detail":{"view":200,"leaked":false,"retry":403}}
+{"name":"Revoked vault reader cannot inspect or retry failed confidential notices","status":"PASS","detail":{"listExcluded":true,"retry":403}}
+{"name":"Audit search, department history, and approved triage access use current visibility","status":"PASS","detail":{"unrelatedResults":0,"historyExcluded":true,"authorizedResults":2}}
+{"name":"Room drill-down returns record details only to a current complaint handler","status":"PASS","detail":{"handler":true,"unrelated":false}}
+{"name":"Legacy outbox replay delivers only to the currently assigned recipient","status":"PASS","detail":{"assignedOutbox":true,"formerAndRoleRecipients":false,"assignedNotice":true,"unrelatedNotice":false}}

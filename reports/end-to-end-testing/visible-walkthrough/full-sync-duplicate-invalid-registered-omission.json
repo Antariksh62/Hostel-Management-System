@@ -1,0 +1,11 @@
+{
+  "previewInvalid": 2,
+  "previewDuplicates": 2,
+  "registeredOmissionFlagged": true,
+  "invalidCommitRejectedWithNoBatch": true,
+  "correctedImported": 1,
+  "confirmedOmissionRevoked": 1,
+  "linkedVerificationRemoved": true,
+  "residentBedHeldUntilSeparateDeparture": true,
+  "newcomerBedReserved": true
+}

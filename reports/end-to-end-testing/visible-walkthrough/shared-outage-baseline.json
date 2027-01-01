@@ -1,0 +1,22 @@
+{
+  "blankClosureDisabled": false,
+  "proposedAtTwoRooms": true,
+  "closedParent": "RESOLVED",
+  "children": [
+    {
+      "room": "505",
+      "status": "Pending",
+      "lifecycle": "ROUTED",
+      "linked": false,
+      "resolvedAt": false
+    },
+    {
+      "room": "504",
+      "status": "Resolved",
+      "lifecycle": "ROUTED",
+      "linked": true,
+      "resolvedAt": true
+    }
+  ],
+  "parentLinkedCount": 2
+}

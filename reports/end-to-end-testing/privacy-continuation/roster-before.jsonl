@@ -1,0 +1,1 @@
+{"name":"Full roster sync requires confirmation before applying changes","status":"FAIL","details":"The authoritative sync wrote without required acknowledgement\n\n200 !== 400\n"}

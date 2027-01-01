@@ -83,11 +83,13 @@ api.interceptors.response.use(
 
         const status = error.response.status;
         const code = error.response.data?.code;
+        const requestUrl = String(originalRequest?.url || '');
+        const isSignInRequest = /\/auth\/(?:login|student\/(?:send-otp|verify-otp))(?:[?#]|$)/.test(requestUrl);
         const isRevoked =
             (status === 403 && (code === 'ELIGIBILITY_REVOKED' || code === 'ACCOUNT_DEACTIVATED')) ||
             (status === 401 && code === 'SESSION_REVOKED');
 
-        if (isRevoked) {
+        if (isRevoked && !isSignInRequest) {
             clearSessionAndRedirect(error.response.data?.message || 'Your session has been revoked.');
             return Promise.reject(error);
         }
@@ -97,13 +99,12 @@ api.interceptors.response.use(
             originalRequest._stepUpRetried = true;
             try {
                 await requestStepUp();
-            } catch (_) {
+            } catch {
                 return Promise.reject(error);
             }
             return api(originalRequest);
         }
 
-        const requestUrl = String(originalRequest?.url || '');
         const shouldSkipRefresh = AUTH_SKIP_REFRESH_PATHS.some((p) => requestUrl.includes(p));
 
         if (status === 401 && originalRequest && !originalRequest._retry && !shouldSkipRefresh) {

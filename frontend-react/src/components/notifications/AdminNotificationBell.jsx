@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useRef } from "react";
+import React, { useCallback, useState, useEffect, useContext, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Bell,
@@ -16,7 +16,7 @@ import {
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import api from "@/services/api";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -68,7 +68,7 @@ export default function AdminNotificationBell({ className }) {
   };
 
   // Fetch notifications from backend
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     if (!user) return;
     try {
       setLoading(true);
@@ -83,11 +83,11 @@ export default function AdminNotificationBell({ className }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user]);
 
   useEffect(() => {
     fetchNotifications();
-  }, [user]);
+  }, [fetchNotifications]);
 
   // Real-time socket event subscription
   useEffect(() => {
@@ -206,7 +206,7 @@ export default function AdminNotificationBell({ className }) {
       if (user?.role === "HEADWARDEN") {
         navigate("/headwarden-dashboard/admissions");
       } else if (user?.role === "INCHARGE") {
-        navigate("/incharge-dashboard?view=admissions");
+        navigate("/incharge-dashboard?tab=admissions");
       }
     } else if (notif.entityType === "complaint") {
       if (user?.role === "WIFI_INCHARGE") {

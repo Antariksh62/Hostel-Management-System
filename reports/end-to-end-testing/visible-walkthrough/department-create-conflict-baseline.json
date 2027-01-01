@@ -1,0 +1,9 @@
+{
+  "http": 409,
+  "code": "CATEGORY_OWNERSHIP_CONFLICT",
+  "departmentCreated": false,
+  "instanceCreated": true,
+  "staffStillInOriginalDepartment": false,
+  "staffSupervisorChanged": false,
+  "categoryOwnerUnchanged": true
+}

@@ -1,4 +1,4 @@
-import React, { useContext, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -48,8 +48,8 @@ import { useRoomInventory } from "@/hooks/useRoomInventory";
 const CATEGORIES_GENERAL = ["Electrical", "Plumbing", "Furniture", "Cleanliness", "Other"];
 
 export default function StaffPerformanceAnalytics() {
-  const { user } = useContext(AuthContext);
-  const isWarden = user?.role === "WARDEN";
+
+
   const roomInventory = useRoomInventory();
 
   // Filter state
@@ -171,7 +171,7 @@ export default function StaffPerformanceAnalytics() {
   });
 
   const overview = overviewData?.overview || {};
-  const staffList = staffTableData?.staff || [];
+  const staffList = useMemo(() => staffTableData?.staff || [], [staffTableData?.staff]);
 
   // Filter staff table by name/role search
   const filteredStaff = useMemo(() => {
@@ -1103,4 +1103,3 @@ export default function StaffPerformanceAnalytics() {
     </div>
   );
 }
-

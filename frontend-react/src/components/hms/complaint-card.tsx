@@ -30,6 +30,16 @@ export interface ComplaintCardData {
   overdue?: boolean;
   media?: any[];
   attachments?: any[];
+  securityDeskIntake?: boolean;
+  securityAcknowledgedAt?: string;
+  securityIncident?: { status: string; incidentNumber: string; resolutionSummary?: string };
+}
+
+export function securityReportStatus(complaint: ComplaintCardData) {
+  if (!complaint.securityDeskIntake) return null;
+  const incident = complaint.securityIncident;
+  if (incident) return incident.status.charAt(0) + incident.status.slice(1).toLowerCase();
+  return complaint.securityAcknowledgedAt ? "Acknowledged by Security" : "Sent to Security";
 }
 
 export function ComplaintCard({
@@ -60,6 +70,7 @@ export function ComplaintCard({
   const localizedCategory = t(`categories.${complaint.category}`, complaint.category);
   const localizedTitle = translateComplaintText(complaint.title, currentLang);
   const localizedDescription = translateComplaintText(complaint.description, currentLang);
+  const securityStatus = securityReportStatus(complaint);
 
   const body = (
     <>
@@ -102,13 +113,15 @@ export function ComplaintCard({
           <p className="mt-2 line-clamp-2 text-sm leading-5 text-muted-foreground">{localizedDescription}</p>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1.5">
-          <StatusBadge status={complaint.status} withIcon />
+          {securityStatus
+            ? <span className="rounded-full bg-muted px-2 py-1 text-xs font-medium">{securityStatus}</span>
+            : <StatusBadge status={complaint.status} withIcon />}
           {complaint.overdue && !isResolved ? <OverdueBadge /> : null}
         </div>
       </div>
 
       {/* Live Timeline below the complaint */}
-      {showTimeline && (
+      {showTimeline && !securityStatus && (
         <div className="mt-3.5 border-t border-border/70 pt-3">
           <ComplaintTimeline complaint={complaint} compact />
         </div>

@@ -1,3 +1,4 @@
+const { activeAnnouncements, matchesAnnouncementTarget, findAnnouncementReader } = require("../services/announcementAudience");
 const notificationService = require("../services/notificationService");
 const logger = require("../utils/logger");
 
@@ -75,10 +76,11 @@ exports.markAllRead = async (req, res) => {
 exports.retryDelivery = async (req, res) => {
     try {
         const { id } = req.params;
-        const result = await notificationService.retryNotificationDelivery(id);
+        const result = await notificationService.retryNotificationDelivery(id, req.user);
         if (!result.success && result.reason === "Notification not found") {
             return res.status(404).json(result);
         }
+        if (result.deliveryStatus === "WITHHELD") return res.status(403).json(result);
         const AuditLog = require("../models/AuditLog");
         await AuditLog.create({
             action: "NOTIFICATION_RETRY_TRIGGERED",
@@ -93,61 +95,30 @@ exports.retryDelivery = async (req, res) => {
     }
 };
 
-/**
- * Get active published announcements targeted to the authenticated user's role
- */
 exports.getMyAnnouncements = async (req, res) => {
     try {
         const Announcement = require("../models/Announcement");
-        const { User } = require("../models/User");
-        const now = new Date();
-        const role = req.user?.role || "STUDENT";
-        const userDoc = await User.findById(req.user.id).select("departmentId authorizedDepartments doorNumber").lean();
-        const userDepts = [
-            ...(userDoc?.departmentId ? [String(userDoc.departmentId)] : []),
-            ...(userDoc?.authorizedDepartments || []).map(String)
-        ];
-        const door = String(userDoc?.doorNumber || "").trim().toUpperCase();
-
-        const list = await Announcement.find({
-            isPublished: { $ne: false },
-            targetRole: { $in: ["ALL", role] },
-            $and: [
-                { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
-                { $or: [{ expiresAt: null }, { expiresAt: { $gte: now } }] }
-            ]
-        })
+        const audience = await findAnnouncementReader(req.user.id);
+        const announcements = [];
+        const cursor = Announcement.find(activeAnnouncements(req.user.role))
             .populate("createdBy", "name role")
             .sort({ isEmergency: -1, pinned: -1, createdAt: -1 })
-            .limit(50)
-            .lean();
+            .lean().cursor();
 
-        const filtered = list.filter((a) => {
-            if (Array.isArray(a.targetDepartmentIds) && a.targetDepartmentIds.length > 0) {
-                const targetSet = a.targetDepartmentIds.map(String);
-                if (!userDepts.some((d) => targetSet.includes(d))) return false;
+        try {
+            for await (const item of cursor) {
+                if (!matchesAnnouncementTarget(item, audience)) continue;
+                const { acknowledgedBy = [], ...announcement } = item;
+                announcements.push({
+                    ...announcement,
+                    acknowledged: acknowledgedBy.some(ack => String(ack.userId) === String(req.user.id)),
+                    acknowledgedCount: acknowledgedBy.length
+                });
+                if (announcements.length === 30) break;
             }
-            if (Array.isArray(a.targetFloors) && a.targetFloors.length > 0) {
-                if (!door || !a.targetFloors.some((f) => door.startsWith(String(f).trim().toUpperCase()))) return false;
-            }
-            if (Array.isArray(a.targetBlocks) && a.targetBlocks.length > 0) {
-                if (!door || !a.targetBlocks.some((b) => door.startsWith(String(b).trim().toUpperCase()))) return false;
-            }
-            if (a.targetRoomRange?.from && a.targetRoomRange?.to) {
-                const doorNum = parseInt(door.replace(/\D/g, ""), 10);
-                const fromNum = parseInt(String(a.targetRoomRange.from).replace(/\D/g, ""), 10);
-                const toNum = parseInt(String(a.targetRoomRange.to).replace(/\D/g, ""), 10);
-                if (Number.isNaN(doorNum) || doorNum < fromNum || doorNum > toNum) return false;
-            }
-            return true;
-        });
-
-        const announcements = filtered.slice(0, 30).map((a) => ({
-            ...a,
-            acknowledged: (a.acknowledgedBy || []).some((ack) => String(ack.userId) === String(req.user.id)),
-            acknowledgedCount: (a.acknowledgedBy || []).length
-        }));
-
+        } finally {
+            await cursor.close();
+        }
         res.json({ success: true, announcements });
     } catch (err) {
         logger.error("getMyAnnouncements error:", err);
@@ -155,25 +126,29 @@ exports.getMyAnnouncements = async (req, res) => {
     }
 };
 
-/**
- * Record user acknowledgement for an announcement / emergency broadcast
- */
 exports.acknowledgeAnnouncement = async (req, res) => {
     try {
         const Announcement = require("../models/Announcement");
-        const { id } = req.params;
-        const ann = await Announcement.findById(id);
-        if (!ann) return res.status(404).json({ message: "Announcement not found" });
-
-        const role = req.user?.role || "STUDENT";
-        if (ann.targetRole !== "ALL" && ann.targetRole !== role) {
-            return res.status(403).json({ message: "Access denied: Announcement is not targeted to your role." });
+        const id = req.params.id;
+        const audience = await findAnnouncementReader(req.user.id);
+        const scope = { _id: id, ...activeAnnouncements(req.user.role) };
+        const current = await Announcement.findOne(scope).lean();
+        if (!current || !matchesAnnouncementTarget(current, audience)) {
+            return res.status(403).json({ message: "This announcement is unavailable to your account." });
         }
-
-        const already = (ann.acknowledgedBy || []).some((a) => String(a.userId) === String(req.user.id));
-        if (!already) {
-            ann.acknowledgedBy.push({ userId: req.user.id, acknowledgedAt: new Date() });
-            await ann.save();
+        const saved = await Announcement.updateOne({
+            ...scope,
+            updatedAt: current.updatedAt,
+            "acknowledgedBy.userId": { $ne: req.user.id }
+        }, { $push: { acknowledgedBy: { userId: req.user.id, acknowledgedAt: new Date() } } });
+        if (!saved.matchedCount) {
+            const latest = await Announcement.findOne(scope).lean();
+            if (!latest || !matchesAnnouncementTarget(latest, audience)) {
+                return res.status(403).json({ message: "This announcement is unavailable to your account." });
+            }
+            if (!latest.acknowledgedBy.some(ack => String(ack.userId) === String(req.user.id))) {
+                return res.status(409).json({ message: "The announcement changed. Reload it before acknowledging." });
+            }
         }
         res.json({ success: true, acknowledged: true });
     } catch (err) {

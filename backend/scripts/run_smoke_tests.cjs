@@ -80,7 +80,9 @@ async function run() {
         const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
         assert.strictEqual(hasAntiRaggingAccess({ role: "MAIN_ADMIN" }), true);
         assert.strictEqual(hasAntiRaggingAccess({ role: "MAIN_ADMIN", revokedPermissions: ["ANTIRAGGING:VIEW"] }), false);
-        assert.strictEqual(hasAntiRaggingAccess({ role: "INCHARGE" }), false);
+        assert.strictEqual(hasAntiRaggingAccess({ role: "INCHARGE" }), true);
+        assert.strictEqual(hasAntiRaggingAccess({ role: "ANTI_RAGGING" }), false);
+        assert.strictEqual(hasAntiRaggingAccess({ role: "ANTI_RAGGING", dashboardPermissions: ["ANTI_RAGGING"] }), true);
     });
 
     console.log(`\nSmoke tests complete: ${passed} passed, 0 failed.`);

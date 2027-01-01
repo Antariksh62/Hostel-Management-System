@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -26,14 +26,12 @@ function formatDeptName(name) {
 
 export default function UserManagementView({ onUserClick, onAddUserClick, departments = [] }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const subviewFromUrl = searchParams.get("subview");
-  const [activeSubView, setActiveSubView] = useState(() => subviewFromUrl || "directory"); // "directory" | "rbac" | "audit"
-
-  useEffect(() => {
-    if (subviewFromUrl && subviewFromUrl !== activeSubView) {
-      setActiveSubView(subviewFromUrl);
-    }
-  }, [subviewFromUrl]);
+  const activeSubView = searchParams.get("subview") || "directory";
+  const setActiveSubView = (subview) => setSearchParams(previous => {
+    const next = new URLSearchParams(previous);
+    next.set("subview", subview);
+    return next;
+  });
   const [activeCategory, setActiveCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const debouncedSearch = useDebounce(searchQuery.trim(), 300);

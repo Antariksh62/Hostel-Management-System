@@ -7,6 +7,8 @@ const { isValidRoom, ALL_ROOMS, getRoomCapacity } = require("../utils/hostelRoom
 const { atomicReserveRoomRoster, atomicReleaseRoomRoster, checkRoomCapacity } = require("./roomOccupancyService");
 const { createNotification } = require("./notificationService");
 const logger = require("../utils/logger");
+const mongoose = require("mongoose");
+const { getMongoTopologyStatus } = require("../utils/mongoTopology");
 
 const COLUMN_ALIASES = {
     prn: ["prn", "student prn", "registration number", "registration no", "reg no", "student id", "roll prn", "prn number", "prn no"],
@@ -119,7 +121,7 @@ async function parseWorksheetData(buffer, sheetName = null, originalname = "") {
  * Calculate active room occupancy:
  * Registered students in room + Approved (not yet registered) roster students in room
  */
-async function getCurrentRoomOccupancyMap() {
+async function getCurrentRoomOccupancyMap(session = null) {
     const occMap = {};
     ALL_ROOMS.forEach(r => { occMap[r] = 0; });
 
@@ -127,7 +129,7 @@ async function getCurrentRoomOccupancyMap() {
     const regStudents = await Student.aggregate([
         { $match: { role: "STUDENT", doorNumber: { $exists: true, $nin: [null, ""] } } },
         { $group: { _id: "$doorNumber", count: { $sum: 1 } } }
-    ]);
+    ]).session(session);
     regStudents.forEach(item => {
         if (occMap[item._id] !== undefined) {
             occMap[item._id] = item.count;
@@ -144,7 +146,7 @@ async function getCurrentRoomOccupancyMap() {
             }
         },
         { $group: { _id: "$doorNumber", count: { $sum: 1 } } }
-    ]);
+    ]).session(session);
     approvedRoster.forEach(item => {
         if (occMap[item._id] !== undefined) {
             occMap[item._id] = (occMap[item._id] || 0) + item.count;
@@ -271,7 +273,10 @@ async function generateImportPreview({ buffer, originalname = "", sheetName = nu
 
         // 6. Projected Room Capacity Check
         if (doorNumber && isValidRoom(doorNumber) && errors.length === 0) {
-            const projected = (projectedOccupancy[doorNumber] || 0) + 1;
+            const roster = existingRosterByPRN.get(prn) || existingRosterByEmail.get(email);
+            const occupied = existingStudent?.doorNumber || existingStudentEmail?.doorNumber;
+            const reserved = roster?.admissionStatus === "APPROVED" && roster.registrationStatus !== "REGISTERED" && roster.doorNumber;
+            const projected = (projectedOccupancy[doorNumber] || 0) + Number(occupied !== doorNumber && reserved !== doorNumber);
             projectedOccupancy[doorNumber] = projected;
             if (projected > getRoomCapacity(doorNumber)) {
                 errors.push(`Room ${doorNumber} will exceed its available capacity of ${getRoomCapacity(doorNumber)} students (projected: ${projected})`);
@@ -352,16 +357,46 @@ async function generateImportPreview({ buffer, originalname = "", sheetName = nu
  * Commit validated roster rows to the database.
  * Supports autoApprove = true ("Import and Approve Selected Valid Records")
  * or autoApprove = false ("Import as Pending Approval").
- * Additive: never revokes or deletes missing rows!
+ * Full synchronization requires an explicit review of the current missing records.
  */
-async function commitRosterImport({
+async function commitRosterImport(options) {
+    const { supportsTransactions } = await getMongoTopologyStatus();
+    let result;
+    if (supportsTransactions) {
+        const session = await mongoose.startSession();
+        try {
+            result = await session.withTransaction(() => persistRosterImport(options, session));
+        } finally {
+            await session.endSession();
+        }
+    } else {
+        result = await persistRosterImport(options, null);
+    }
+
+    const { batchId, approvedCount, pendingCount, revokedMissingCount, totalCommitted } = result;
+    const actor = options.actor || { name: "Administrator", role: "HEADWARDEN" };
+    await createNotification({
+        recipientRole: "ADMISSION_ADMINS",
+        title: "Student Roster Import Completed",
+        message: `${actor.name} (${actor.role}) imported ${totalCommitted} students (${approvedCount} approved, ${pendingCount} pending${revokedMissingCount > 0 ? `, ${revokedMissingCount} revoked via full sync` : ""}). Batch ID: ${batchId}`,
+        category: "ADMISSION",
+        priority: "MEDIUM",
+        entityType: "import",
+        entityId: batchId,
+        metadata: { batchId, total: totalCommitted, approved: approvedCount, pending: pendingCount, revokedMissing: revokedMissingCount }
+    }).catch(err => logger.warn("Roster import notification failed: " + err.message));
+    return result;
+}
+
+async function persistRosterImport({
     parsedRows,
     autoApprove = false,
     batchMeta = {},
     actor = { id: null, name: "Administrator", role: "HEADWARDEN" },
     mode = "ADD_UPDATE",
-    confirmRevokeMissing = false
-}) {
+    confirmRevokeMissing = false,
+    reviewedMissingIds
+}, session) {
     const batchId = `BATCH-${Date.now()}-${uuidv4().substring(0, 6).toUpperCase()}`;
 
     let approvedCount = 0;
@@ -376,15 +411,42 @@ async function commitRosterImport({
         throw new Error("No valid records to import");
     }
 
+    let missingRecords = [];
+    if (mode === "FULL_SYNC") {
+        if (validRows.length !== parsedRows.length) {
+            throw new Error("Correct all invalid rows before running a full roster sync");
+        }
+        const uploadedEmails = new Set(validRows.map(row => row.data.email.toLowerCase()));
+        const uploadedPRNs = new Set(validRows.map(row => row.data.prn.toUpperCase()));
+        const activeRoster = await StudentRoster.find({
+            admissionStatus: { $in: ["APPROVED", "PENDING_APPROVAL"] }
+        }).session(session);
+        missingRecords = activeRoster.filter(record =>
+            !uploadedEmails.has(record.email.toLowerCase()) && !uploadedPRNs.has(record.prn.toUpperCase())
+        );
+        if (missingRecords.length > 0 && confirmRevokeMissing !== true) {
+            throw new Error("Confirm the missing students before running a full roster sync");
+        }
+        const reviewed = new Set(Array.isArray(reviewedMissingIds) ? reviewedMissingIds : []);
+        if (reviewed.size !== missingRecords.length || missingRecords.some(record => !reviewed.has(record.id))) {
+            throw new Error("The roster has changed. Preview the workbook again before applying the full sync");
+        }
+    }
+
     // Revalidate concurrency-safe room capacity if auto-approving
     if (autoApprove) {
-        const occMap = await getCurrentRoomOccupancyMap();
+        const occMap = await getCurrentRoomOccupancyMap(session);
         for (const row of validRows) {
-            const room = row.data.doorNumber;
-            if ((occMap[room] || 0) + 1 > getRoomCapacity(room)) {
+            const { doorNumber: room, email, prn } = row.data;
+            const identity = { $or: [{ prn }, { email }] };
+            const student = await Student.findOne(identity, "doorNumber").session(session).lean();
+            const roster = await StudentRoster.findOne(identity, "doorNumber admissionStatus registrationStatus").session(session).lean();
+            const reserved = roster?.admissionStatus === "APPROVED" && roster.registrationStatus !== "REGISTERED" && roster.doorNumber;
+            const increment = Number(student?.doorNumber !== room && reserved !== room);
+            if ((occMap[room] || 0) + increment > getRoomCapacity(room)) {
                 throw new Error(`Room capacity conflict: Room ${room} would exceed its available capacity of ${getRoomCapacity(room)} students upon approval`);
             }
-            occMap[room] = (occMap[room] || 0) + 1;
+            occMap[room] = (occMap[room] || 0) + increment;
         }
     }
 
@@ -408,22 +470,28 @@ async function commitRosterImport({
         outcome: "COMPLETED",
         notes: batchMeta.notes || (autoApprove ? "Imported and approved directly" : "Imported as pending approval")
     });
-    await importBatch.save();
+    await importBatch.save({ session });
 
     for (const row of validRows) {
         const d = row.data;
-        const initialStatus = autoApprove ? "APPROVED" : "PENDING_APPROVAL";
-
         let roster = await StudentRoster.findOne({
             $or: [{ prn: d.prn }, { email: d.email }]
-        });
+        }).session(session);
 
         // Link with existing User account if one already exists
         const matchedUser = await Student.findOne({
             $or: [{ prn: d.prn }, { email: d.email }]
-        });
+        }).session(session);
+        if (matchedUser?.doorNumber && matchedUser.doorNumber !== d.doorNumber) {
+            throw new Error("Transfer the registered student's room before importing a different room");
+        }
 
         if (roster) {
+            const previousRoom = roster.doorNumber;
+            const roomChanged = previousRoom !== d.doorNumber;
+            if (roomChanged && !autoApprove && roster.admissionStatus === "APPROVED") {
+                throw new Error("Approve the changed room during import to move an existing reservation");
+            }
             // Additive update
             roster.name = d.name;
             roster.rollNumber = d.rollNumber;
@@ -436,7 +504,9 @@ async function commitRosterImport({
             roster.importBatchId = importBatch._id;
 
             if (autoApprove) {
-                const res = await atomicReserveRoomRoster({ roomNumber: d.doorNumber, rosterId: roster._id });
+                const res = matchedUser?.doorNumber
+                    ? { success: true }
+                    : await atomicReserveRoomRoster({ roomNumber: d.doorNumber, rosterId: roster._id, session });
                 if (res.success) {
                     roster.statusHistory.push({
                         fromStatus: roster.admissionStatus,
@@ -448,6 +518,7 @@ async function commitRosterImport({
                     roster.admissionStatus = "APPROVED";
                     approvedCount++;
                 } else {
+                    if (roster.admissionStatus === "APPROVED") throw new Error(res.message);
                     roster.statusHistory.push({
                         fromStatus: roster.admissionStatus,
                         toStatus: "PENDING_APPROVAL",
@@ -472,7 +543,8 @@ async function commitRosterImport({
                 timestamp: new Date()
             });
 
-            await roster.save();
+            await roster.save({ session });
+            if (roomChanged) await atomicReleaseRoomRoster({ roomNumber: previousRoom, rosterId: roster._id, session });
             updatedCount++;
             committedIds.push(roster._id);
         } else {
@@ -507,10 +579,12 @@ async function commitRosterImport({
                 }]
             });
 
-            await roster.save();
+            await roster.save({ session });
 
             if (autoApprove) {
-                const res = await atomicReserveRoomRoster({ roomNumber: d.doorNumber, rosterId: roster._id });
+                const res = matchedUser?.doorNumber
+                    ? { success: true }
+                    : await atomicReserveRoomRoster({ roomNumber: d.doorNumber, rosterId: roster._id, session });
                 if (res.success) {
                     roster.admissionStatus = "APPROVED";
                     roster.statusHistory.push({
@@ -520,7 +594,7 @@ async function commitRosterImport({
                         reason: "Imported and approved directly",
                         timestamp: new Date()
                     });
-                    await roster.save();
+                    await roster.save({ session });
                     approvedCount++;
                 } else {
                     pendingCount++;
@@ -540,67 +614,46 @@ async function commitRosterImport({
     const revokedMissingStudents = [];
 
     // Mode B: Full Roster Sync — Revoke active approved students missing from the imported workbook
-    if (mode === "FULL_SYNC" && confirmRevokeMissing) {
-        const uploadedEmails = new Set(validRows.map(r => r.data.email.toLowerCase()));
-        const uploadedPRNs = new Set(validRows.map(r => r.data.prn.toUpperCase()));
+    if (mode === "FULL_SYNC") {
+        for (const record of missingRecords) {
+            const prev = record.admissionStatus;
+            record.admissionStatus = "REVOKED";
+            record.rejectionReason = "Revoked via Full Roster Sync (absent from latest official uploaded roster)";
+            record.statusHistory.push({
+                fromStatus: prev,
+                toStatus: "REVOKED",
+                changedBy: actor,
+                reason: "Revoked via Full Roster Sync",
+                timestamp: new Date()
+            });
+            record.auditTrail.push({
+                action: "FULL_SYNC_BULK_REVOKED",
+                performedBy: actor,
+                details: { batchId, previousStatus: prev },
+                timestamp: new Date()
+            });
+            await record.save({ validateModifiedOnly: true, session });
 
-        const activeRoster = await StudentRoster.find({
-            admissionStatus: { $in: ["APPROVED", "PENDING_APPROVAL"] }
-        });
-
-        for (const record of activeRoster) {
-            const isPresent = uploadedEmails.has(record.email.toLowerCase()) || uploadedPRNs.has(record.prn.toUpperCase());
-            if (!isPresent) {
-                const prev = record.admissionStatus;
-                record.admissionStatus = "REVOKED";
-                record.rejectionReason = "Revoked via Full Roster Sync (absent from latest official uploaded roster)";
-                record.statusHistory.push({
-                    fromStatus: prev,
-                    toStatus: "REVOKED",
-                    changedBy: actor,
-                    reason: "Revoked via Full Roster Sync",
-                    timestamp: new Date()
-                });
-                record.auditTrail.push({
-                    action: "FULL_SYNC_BULK_REVOKED",
-                    performedBy: actor,
-                    details: { batchId, previousStatus: prev },
-                    timestamp: new Date()
-                });
-                await record.save({ validateModifiedOnly: true });
-
-                if (prev === "APPROVED" && record.doorNumber) {
-                    await atomicReleaseRoomRoster({ roomNumber: record.doorNumber, rosterId: record._id });
-                }
-
-                if (record.email) {
-                    await Student.updateMany(
-                        { email: record.email.toLowerCase() },
-                        { $set: { isVerified: false } }
-                    );
-                }
-
-                revokedMissingCount++;
-                revokedMissingStudents.push({ id: record._id, prn: record.prn, email: record.email, name: record.name });
+            if (prev === "APPROVED" && record.doorNumber) {
+                await atomicReleaseRoomRoster({ roomNumber: record.doorNumber, rosterId: record._id, session });
             }
+
+            if (record.email) {
+                await Student.updateMany(
+                    { email: record.email.toLowerCase() },
+                    { $set: { isVerified: false } },
+                    { session }
+                );
+            }
+
+            revokedMissingCount++;
+            revokedMissingStudents.push({ id: record._id, prn: record.prn, email: record.email, name: record.name });
         }
 
         importBatch.notes = (importBatch.notes || "") + ` [Full Roster Sync: ${revokedMissingCount} absent students revoked]`;
     }
 
-    await importBatch.save();
-
-    // Trigger administrative notifications for HEADWARDEN and INCHARGE
-    await createNotification({
-        recipientRole: "ADMISSION_ADMINS",
-        title: "Student Roster Import Completed",
-        message: `${actor.name} (${actor.role}) imported ${validRows.length} students (${approvedCount} approved, ${pendingCount} pending${revokedMissingCount > 0 ? `, ${revokedMissingCount} revoked via full sync` : ""}). Batch ID: ${batchId}`,
-        category: "ADMISSION",
-        priority: "MEDIUM",
-        entityType: "import",
-        entityId: batchId,
-        metadata: { batchId, total: validRows.length, approved: approvedCount, pending: pendingCount, revokedMissing: revokedMissingCount }
-    });
+    await importBatch.save({ session });
 
     return {
         batchId,

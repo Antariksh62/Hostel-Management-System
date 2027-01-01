@@ -1,0 +1,3 @@
+{"name":"Reassignment refuses inactive and out-of-department technicians","status":"PASS","detail":{"outside":400,"inactive":400,"assignmentUnchanged":true}}
+{"name":"Reassignment changes access on existing sessions and sends only the current technician the assignment","status":"PASS","detail":{"old":403,"current":200,"unrelated":403,"stale":409,"assignmentEvent":[false,true,false]}}
+{"name":"Scheduled and targeted announcement publishing honors live and archived audience boundaries","status":"PASS","detail":{"delivery":[true,false,true],"futureLeaked":false,"linkedCount":true,"publisherAcknowledged":1,"archivedDenial":403}}

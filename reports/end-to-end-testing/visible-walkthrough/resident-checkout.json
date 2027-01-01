@@ -1,0 +1,31 @@
+{
+  "checkoutDisabled": true,
+  "afterCancel": {
+    "occupied": 1,
+    "reserved": [],
+    "students": [
+      "6b36c957d49902be298c780d"
+    ]
+  },
+  "checkoutUser": {
+    "_id": "6b36c957d49902be298c780d",
+    "tokenInvalidBefore": "2026-12-31T21:30:37.655Z",
+    "doorNumber": "",
+    "isHostelResident": false,
+    "hostelAdmissionStatus": "CHECKED_OUT",
+    "departureDate": "2026-12-31T00:00:00.000Z"
+  },
+  "checkoutRoster": {
+    "_id": "6b36c90bd85702574f1c10e2",
+    "doorNumber": "508",
+    "isHostelResident": false,
+    "departureDate": "2026-12-31T00:00:00.000Z",
+    "admissionStatus": "APPROVED"
+  },
+  "checkoutRoom": {
+    "occupied": 0,
+    "reserved": [],
+    "students": []
+  },
+  "studentRedirectAfterRefresh": true
+}

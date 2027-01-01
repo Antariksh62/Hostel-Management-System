@@ -1,0 +1,7 @@
+{
+  "http": 200,
+  "recovered": 1,
+  "persistedStatus": "DELIVERED",
+  "attempts": 2,
+  "dupDrain": 0
+}

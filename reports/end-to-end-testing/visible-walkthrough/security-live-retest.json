@@ -1,0 +1,12 @@
+{
+  "workflow": "S01/G15",
+  "visibleWithinMs": 1194,
+  "deskReceivedScopedRefresh": [
+    [
+      "eventId",
+      "timestamp"
+    ]
+  ],
+  "wardenReceivedScopedRefresh": false,
+  "wardenReceivedTitle": false
+}

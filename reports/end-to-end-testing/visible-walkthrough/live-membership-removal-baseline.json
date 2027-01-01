@@ -1,0 +1,7 @@
+{
+  "http": 200,
+  "memberDepartmentCleared": true,
+  "supervisorCleared": true,
+  "browserStillShowsDepartment": true,
+  "browserStillShowsSupervisor": true
+}

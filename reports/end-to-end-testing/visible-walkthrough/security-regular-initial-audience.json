@@ -1,0 +1,51 @@
+{
+  "witness": {
+    "floor5": {
+      "url": "http://127.0.0.1:5517/admin-dashboard/complaints",
+      "hasQueueTitle": false,
+      "entityAlert": true,
+      "detailResponse": 200
+    },
+    "floor1": {
+      "url": "http://127.0.0.1:5517/admin-dashboard/complaints",
+      "hasQueueTitle": false,
+      "entityAlert": false,
+      "detailResponse": 403
+    },
+    "head": {
+      "url": "http://127.0.0.1:5517/headwarden-dashboard/complaints",
+      "hasQueueTitle": false,
+      "entityAlert": true,
+      "detailResponse": 200
+    },
+    "incharge": {
+      "url": "http://127.0.0.1:5517/incharge-dashboard?tab=complaints",
+      "hasQueueTitle": true,
+      "entityAlert": true,
+      "detailResponse": 200
+    },
+    "desk": {
+      "url": "http://127.0.0.1:5517/security-dashboard",
+      "hasQueueTitle": false
+    }
+  },
+  "queueAPI": [
+    {
+      "status": 200,
+      "found": true
+    },
+    {
+      "status": 200,
+      "found": false
+    },
+    {
+      "status": 200,
+      "found": true
+    },
+    {
+      "status": 200,
+      "found": true
+    }
+  ],
+  "floor5FoundAfterRefresh": true
+}

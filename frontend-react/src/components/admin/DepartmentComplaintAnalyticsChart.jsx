@@ -27,7 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import api from "@/services/api";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import { useInvestigation } from "@/components/hoidss/context";
 import SlaBadge from "./SlaBadge";
 
@@ -60,15 +60,17 @@ export default function DepartmentComplaintAnalyticsChart({ onComplaintClick, on
 
   const [mode, setMode] = useState("incoming"); // "incoming" | "open"
   const [selectedDeptId, setSelectedDeptId] = useState("");
-  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ key: null, page: 1 });
 
   const selectedRange = scope?.dateRange || "Last 14 days";
   const rParam = mapDateRangeToParam(selectedRange);
 
-  // Reset pagination when date range, mode, or department changes
-  useEffect(() => {
-    setPage(1);
-  }, [selectedRange, mode, selectedDeptId]);
+  const pageKey = JSON.stringify([selectedRange, mode, selectedDeptId]);
+  const page = pagination.key === pageKey ? pagination.page : 1;
+  const setPage = (update) => setPagination(current => ({
+    key: pageKey,
+    page: update(current.key === pageKey ? current.page : 1)
+  }));
 
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: ["admin-department-complaint-analytics", mode, rParam, selectedDeptId, page],

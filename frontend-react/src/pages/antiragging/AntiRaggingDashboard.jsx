@@ -17,18 +17,22 @@ import {
 import { AppShell, PageHeader } from "@/components/hms/app-shell";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AuthContext } from "@/context/AuthContext";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import { toast } from "sonner";
 import { formatDateTime } from "@/components/hms/status";
 import api from "@/services/api";
-import { cn } from "@/lib/utils";
+import { hasAntiRaggingAccess } from "@/lib/clearance";
+
+import { LogOut } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 export default function AntiRaggingDashboard() {
-  const { user } = useContext(AuthContext);
+  const { user, logout } = useContext(AuthContext);
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { socket } = useSocket();
 
@@ -40,6 +44,7 @@ export default function AntiRaggingDashboard() {
   const [noteText, setNoteText] = useState("");
   const [actionForm, setActionForm] = useState({ actionType: "WRITTEN_WARNING", details: "" });
   const [busy, setBusy] = useState(false);
+  const [reportPage, setReportPage] = useState(1);
 
   // New case form state
   const [form, setForm] = useState({
@@ -50,9 +55,13 @@ export default function AntiRaggingDashboard() {
     isAnonymous: true,
   });
 
-  const { data: casesData, isLoading, error } = useQuery({
+  const { data: casesData, isLoading, error, refetch } = useQuery({
     queryKey: ["antiragging-cases"],
     queryFn: () => api.get("/anti-ragging/cases").then((r) => r.data?.cases || (Array.isArray(r.data) ? r.data : [])),
+  });
+  const { data: studentReports, isLoading: reportsLoading, isError: reportsError, refetch: refetchReports } = useQuery({
+    queryKey: ["antiragging-student-reports", reportPage],
+    queryFn: () => api.get("/anti-ragging/reports", { params: { page: reportPage } }).then(r => r.data)
   });
 
   const cases = Array.isArray(casesData) ? casesData : [];
@@ -60,31 +69,56 @@ export default function AntiRaggingDashboard() {
   // Socket updates
   useEffect(() => {
     if (!socket) return;
-    const handleUpdate = () => queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
+    const handleUpdate = () => {
+      queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
+      queryClient.invalidateQueries({ queryKey: ["antiragging-student-reports"] });
+    };
     socket.on("antiragging:created", handleUpdate);
     socket.on("antiragging:updated", handleUpdate);
+    socket.on("complaint:created", handleUpdate);
     return () => {
       socket.off("antiragging:created", handleUpdate);
       socket.off("antiragging:updated", handleUpdate);
+      socket.off("complaint:created", handleUpdate);
     };
   }, [socket, queryClient]);
+
+  const openCaseFromReport = async (reportId) => {
+    setBusy(true);
+    try {
+      await api.post(`/anti-ragging/cases/from-complaint/${reportId}`);
+      setStatusFilter("ALL");
+      toast.success("Confidential case opened");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Could not open the confidential case.");
+    } finally {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] }),
+        queryClient.invalidateQueries({ queryKey: ["antiragging-student-reports"] })
+      ]);
+      setBusy(false);
+    }
+  };
 
   const filteredCases = cases.filter((c) => {
     if (statusFilter !== "ALL" && c.status !== statusFilter) return false;
     return true;
   });
 
-  const activeCount = cases.filter((c) => c.status !== "RESOLVED" && c.status !== "CLOSED").length;
-  const highRiskCount = cases.filter((c) => c.severity === "CRITICAL" || c.severity === "HIGH").length;
+  const activeCount = cases.filter((c) => c.status !== "ACTION_TAKEN" && c.status !== "CLOSED").length;
+  const highRiskCount = cases.filter((c) => ["CRITICAL_EMERGENCY", "SEVERE", "CRITICAL", "HIGH"].includes(c.severity)).length;
 
   const handleCreateCase = async (e) => {
     e.preventDefault();
     if (!form.title || !form.location) return;
     setBusy(true);
     try {
-      await api.post("/anti-ragging/cases", form);
+      await api.post("/anti-ragging/cases", {
+        ...form,
+        victimInfo: { isAnonymous: Boolean(form.isAnonymous) },
+      });
       setIsCaseOpen(false);
-      setForm({ title: "", description: "", location: "", severity: "HIGH", isAnonymous: true });
+      setForm({ title: "", description: "", location: "", severity: "SERIOUS", isAnonymous: true });
       toast.success("Confidential anti-ragging case logged successfully");
       queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
     } catch (err) {
@@ -142,12 +176,7 @@ export default function AntiRaggingDashboard() {
     { to: "/anti-ragging-dashboard", label: "Confidential Cases", icon: ShieldAlert },
   ];
 
-  const hasAntiRaggingAccess = user?.role === "MAIN_ADMIN" ||
-    (user?.dashboardPermissions || []).includes("ANTI_RAGGING") ||
-    (user?.grantedPermissions || []).includes("ANTIRAGGING:VIEW") ||
-    user?.role === "ANTI_RAGGING";
-
-  if (!hasAntiRaggingAccess || error?.response?.status === 403) {
+  if (!hasAntiRaggingAccess(user) || error?.response?.status === 403) {
     return (
       <AppShell
         product="Anti-Ragging Squad"
@@ -162,7 +191,7 @@ export default function AntiRaggingDashboard() {
           </div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">Access Denied: Strictly Confidential Anti-Ragging Vault</h2>
           <p className="text-sm text-slate-500 max-w-md">
-            This workspace is strictly restricted to designated Anti-Ragging Committee members and Main Administrators. General hostel staff, wardens, and in-charge management are excluded.
+            This workspace is restricted to the Hostel In-charge, Main Admin, and staff granted Anti-Ragging access.
           </p>
         </div>
       </AppShell>
@@ -176,6 +205,19 @@ export default function AntiRaggingDashboard() {
       userName={user?.fullName || "Squad Official"}
       userSubtitle={user?.email}
       nav={nav}
+      actions={
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-1.5 text-xs"
+          onClick={async () => {
+            await logout();
+            navigate("/");
+          }}
+        >
+          <LogOut className="size-3.5" /> Sign out
+        </Button>
+      }
     >
       <PageHeader
         title="Anti-Ragging Investigation Vault"
@@ -245,11 +287,42 @@ export default function AntiRaggingDashboard() {
         ))}
       </div>
 
+      <section className="mt-8 space-y-3" aria-labelledby="confidential-reports-heading">
+        <h2 id="confidential-reports-heading" className="text-lg font-semibold">Confidential student reports</h2>
+        {reportsLoading && <p role="status">Loading student reports…</p>}
+        {reportsError && (
+          <p role="alert">Could not load student reports. <Button variant="outline" onClick={() => refetchReports()}>Retry</Button></p>
+        )}
+        {studentReports?.reports.length === 0 && <p className="text-sm text-muted-foreground">No student reports awaiting review.</p>}
+        {studentReports?.reports.map(report => (
+          <article key={report._id} className="space-y-2 rounded-xl border border-border bg-card p-4">
+            <h3 className="font-medium">{report.title}</h3>
+            <p className="text-sm">{report.description}</p>
+            <p className="text-sm text-muted-foreground">
+              {report.studentId?.fullName || report.studentId?.name || "Student record unavailable"} · {report.doorNumber}
+            </p>
+            <Button variant="outline" disabled={busy} onClick={() => openCaseFromReport(report._id)}>Open case from report</Button>
+          </article>
+        ))}
+        {(reportPage > 1 || studentReports?.pages > 1) && (
+          <div className="flex items-center gap-3">
+            <Button variant="outline" disabled={reportPage <= 1} onClick={() => setReportPage(page => page - 1)}>Previous reports</Button>
+            <span className="text-sm">Page {reportPage}</span>
+            <Button variant="outline" disabled={reportPage >= (studentReports?.pages || 1)} onClick={() => setReportPage(page => page + 1)}>Next reports</Button>
+          </div>
+        )}
+      </section>
+
       {/* Cases List */}
       <div className="mt-6 space-y-4">
         {isLoading ? (
           <div className="flex justify-center p-12">
             <Loader2 className="size-6 animate-spin text-primary" />
+          </div>
+        ) : error ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3">
+            <p>Could not load confidential cases.</p>
+            <Button variant="outline" onClick={() => refetch()}>Retry cases</Button>
           </div>
         ) : filteredCases.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-12 text-center text-muted-foreground">
@@ -264,31 +337,31 @@ export default function AntiRaggingDashboard() {
               className="rounded-xl border border-red-500/30 bg-card p-5 space-y-3 shadow-xs"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-red-600 bg-red-500/10 px-2 py-0.5 rounded border border-red-500/20">
                       {c.referenceId || c.caseNumber}
                     </span>
-                    <span className="font-bold text-base text-foreground">{c.title}</span>
+                    <span className="min-w-0 break-words font-bold text-base text-foreground">{c.title}</span>
                     <Badge variant="destructive" className="text-[10px] font-extrabold">
                       {c.severity}
                     </Badge>
                     <Badge variant="outline" className="text-[10px]">
                       {c.status.replace(/_/g, " ")}
                     </Badge>
-                    {c.isAnonymous && (
+                    {(c.isAnonymous || c.victimInfo?.isAnonymous) && (
                       <Badge variant="secondary" className="text-[10px] gap-1">
                         <EyeOff className="size-2.5" /> Anonymous Complainant
                       </Badge>
                     )}
                   </div>
-                  <p className="text-xs text-muted-foreground flex items-center gap-3">
+                  <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-3">
                     <span>Location: <strong>{c.location}</strong></span>
                     <span>Logged: {formatDateTime(c.createdAt)}</span>
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     size="sm"
                     variant="outline"
@@ -313,13 +386,13 @@ export default function AntiRaggingDashboard() {
                     <FileCheck className="size-3.5" /> Record Action
                   </Button>
 
-                  {c.status !== "RESOLVED" && (
+                  {c.status !== "CLOSED" && (
                     <Button
                       size="sm"
                       className="text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white"
-                      onClick={() => handleStatusUpdate(c._id, "RESOLVED")}
+                      onClick={() => handleStatusUpdate(c._id, "CLOSED")}
                     >
-                      Resolve Case
+                      Close Case
                     </Button>
                   )}
                 </div>
@@ -329,6 +402,24 @@ export default function AntiRaggingDashboard() {
                 <p className="text-sm text-foreground/90 bg-muted/30 p-3 rounded-lg border border-border/40">
                   {c.description}
                 </p>
+              )}
+
+              {/* Investigation Notes Section */}
+              {c.investigationNotes && c.investigationNotes.length > 0 && (
+                <div className="pt-2 border-t border-border/40 space-y-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Investigation Notes:
+                  </span>
+                  <div className="space-y-1">
+                    {c.investigationNotes.map((n, idx) => (
+                      <div key={idx} className="text-xs text-muted-foreground flex items-center gap-2">
+                        <span className="font-semibold text-foreground">{n.author || "Officer"}:</span>
+                        <span>{n.note}</span>
+                        <span className="text-[10px] opacity-70">({formatDateTime(n.timestamp)})</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
 
               {/* Actions Taken Section */}
@@ -358,6 +449,7 @@ export default function AntiRaggingDashboard() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>File Anti-Ragging Investigation Case</DialogTitle>
+            <DialogDescription>Record the location, severity and details of the reported incident.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateCase} className="space-y-4 mt-2">
             <div className="space-y-1.5">
@@ -372,7 +464,7 @@ export default function AntiRaggingDashboard() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="case-loc">Genomic / Spatial Location</Label>
+              <Label htmlFor="case-loc">Incident location</Label>
               <Input
                 id="case-loc"
                 required

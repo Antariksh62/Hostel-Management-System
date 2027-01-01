@@ -1,3 +1,4 @@
+const { complaintVisibility } = require("../services/complaintVisibility");
 // Operational analytics never include confidential Anti-Ragging complaints
 const Complaint    = require("../utils/antiRaggingAccess").withConfidentialExcluded(require("../models/Complaint"));
 const { User }     = require("../models/User");
@@ -137,19 +138,22 @@ exports.getOverview = async (req, res) => {
 // =============================================================================
 exports.getComplaintAnalytics = async (req, res) => {
     try {
-        const { parseISTDateBoundary } = require("../utils/istTime");
+        const { getISTDateKey, getISTDayRange, parseISTDateBoundary } = require("../utils/istTime");
         const { days = 30, from, to } = req.query;
+        const dayMs = 86400000;
         // If explicit date range provided, use Asia/Kolkata day boundaries; otherwise fall back to 'days'
         let since, until;
         if (from) {
-            since = parseISTDateBoundary(from, false) || new Date(from);
-            until = to ? (parseISTDateBoundary(to, true) || new Date(to)) : new Date();
+            since = parseISTDateBoundary(from, false);
+            until = to ? parseISTDateBoundary(to, true) : new Date();
         } else {
-            const daysNum = Math.min(parseInt(days) || 30, 365);
-            since = new Date(); since.setDate(since.getDate() - daysNum);
+            const daysNum = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
             until = new Date();
+            since = new Date(getISTDayRange(until).startUtc.getTime() - (daysNum - 1) * dayMs);
         }
-        const daysNum = Math.round((until - since) / (1000*60*60*24)) || 30;
+        if (!since || !until || since > until) {
+            return res.status(400).json({ message: "Select a valid complaint analytics date range." });
+        }
 
         const [byCategory, trend, byStatus, funnel] = await Promise.all([
             // By category with percentage (all-time or filtered)
@@ -165,7 +169,8 @@ exports.getComplaintAnalytics = async (req, res) => {
                 {
                     $group: {
                         _id:   { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Kolkata" } },
-                        count: { $sum: 1 }
+                        count: { $sum: 1 },
+                        electrical: { $sum: { $cond: [{ $eq: [{ $toLower: "$category" }, "electrical"] }, 1, 0] } }
                     }
                 },
                 { $sort: { _id: 1 } }
@@ -200,13 +205,11 @@ exports.getComplaintAnalytics = async (req, res) => {
         }));
 
         // Fill days
-        const trendMap = {};
-        trend.forEach(({ _id, count }) => { trendMap[_id] = count; });
+        const trendMap = new Map(trend.map(({ _id, count, electrical }) => [_id, { count, electrical }]));
         const filledTrend = [];
-        for (let i = daysNum - 1; i >= 0; i--) {
-            const d = new Date(until); d.setDate(d.getDate() - i);
-            const key = d.toISOString().split("T")[0];
-            filledTrend.push({ date: key, count: trendMap[key] || 0 });
+        for (let day = since.getTime(); day <= until.getTime(); day += dayMs) {
+            const key = getISTDateKey(day);
+            filledTrend.push({ date: key, ...(trendMap.get(key) || { count: 0, electrical: 0 }) });
         }
 
         // Weekly aggregation
@@ -214,7 +217,7 @@ exports.getComplaintAnalytics = async (req, res) => {
         filledTrend.forEach(({ date, count }) => {
             const d    = new Date(date);
             const wStart = new Date(d);
-            wStart.setDate(d.getDate() - d.getDay());
+            wStart.setUTCDate(d.getUTCDate() - d.getUTCDay());
             const wKey = wStart.toISOString().split("T")[0];
             weeklyMap[wKey] = (weeklyMap[wKey] || 0) + count;
         });
@@ -834,7 +837,7 @@ exports.getSLABreaches = async (req, res) => {
         const h = parseInt(hours) || 48;
         const threshold = new Date(Date.now() - h * 60 * 60 * 1000);
 
-        const breaches = await Complaint.find({
+        const breaches = await Complaint.find({ $and: [await complaintVisibility(req.user)],
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             createdAt: { $lte: threshold },
             isAntiRagging: { $ne: true },
@@ -983,7 +986,7 @@ exports.getDrillDown = async (req, res) => {
             filter.createdAt = { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) };
         }
 
-        const complaints = await Complaint.find(filter)
+        const complaints = await Complaint.find({ $and: [filter, await complaintVisibility(req.user)] })
             .populate("studentId",  "name fullName email prn rollNumber doorNumber year branch")
             .populate("assignedTo", "name")
             .sort({ createdAt: -1 })
@@ -1069,9 +1072,10 @@ exports.getKanban = async (req, res) => {
 
         const statuses = ["Pending", "In Progress", "Reopened", "Resolved"];
 
-        const [docs, counts] = await Promise.all([
+        const visibility = await complaintVisibility(req.user);
+    const [docs, counts] = await Promise.all([
             Promise.all(statuses.map(s =>
-                Complaint.find({ ...baseFilter, status: s })
+                Complaint.find({ ...baseFilter, status: s, $and: [visibility] })
                     .populate("studentId", "name rollNumber doorNumber year branch")
                     .populate("assignedTo", "name")
                     .sort({ createdAt: -1 })
@@ -1140,7 +1144,7 @@ exports.getOperationalDashboard = async (req, res) => {
         };
 
         for (const staff of staffList) {
-            const openComplaints = await Complaint.find({
+            const openComplaints = await Complaint.find({ $and: [await complaintVisibility(req.user)],
                 assignedTo: staff._id,
                 status: { $in: ["Pending", "In Progress", "Reopened"] },
                 lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
@@ -1192,7 +1196,7 @@ exports.getOperationalDashboard = async (req, res) => {
         }
 
         // 2. Unassigned Complaints (excluding confidential Anti-Ragging)
-        const unassignedDocs = await Complaint.find({
+        const unassignedDocs = await Complaint.find({ $and: [await complaintVisibility(req.user)],
             assignedTo: null,
             status: { $in: ["Pending", "In Progress"] },
             isArchived: { $ne: true },
@@ -1218,7 +1222,7 @@ exports.getOperationalDashboard = async (req, res) => {
         }));
 
         // 3. Unacknowledged Assignments (excluding confidential Anti-Ragging)
-        const unackedDocs = await Complaint.find({
+        const unackedDocs = await Complaint.find({ $and: [await complaintVisibility(req.user)],
             assignedTo: { $ne: null },
             acceptedAt: null,
             lifecycleState: "ASSIGNED",
@@ -1244,7 +1248,7 @@ exports.getOperationalDashboard = async (req, res) => {
         }));
 
         // 4. Overdue Complaints (excluding confidential Anti-Ragging)
-        const overdueDocs = await Complaint.find({
+        const overdueDocs = await Complaint.find({ $and: [await complaintVisibility(req.user)],
             status: { $in: ["Pending", "In Progress", "Reopened"] },
             isAntiRagging: { $ne: true },
             isConfidential: { $ne: true },
@@ -1354,7 +1358,7 @@ exports.getOperationalDashboard = async (req, res) => {
         }
 
         // 7. Reopened Complaints
-        const reopenedDocs = await Complaint.find({
+        const reopenedDocs = await Complaint.find({ $and: [await complaintVisibility(req.user)],
             status: "Reopened"
         })
             .populate("studentId", "name doorNumber")

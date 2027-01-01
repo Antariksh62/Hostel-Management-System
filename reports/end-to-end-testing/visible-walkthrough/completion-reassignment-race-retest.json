@@ -1,0 +1,9 @@
+{
+  "assignment": 409,
+  "completion": 200,
+  "finalLifecycle": "AWAITING_STUDENT_CONFIRMATION",
+  "oldOwnerRetained": true,
+  "eventTypes": [
+    "WORK_COMPLETED"
+  ]
+}

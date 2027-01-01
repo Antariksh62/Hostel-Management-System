@@ -33,23 +33,35 @@ export const AuthProvider = ({ children }) => {
         return null;
     });
 
-    const [loading] = useState(false);
+    const [loading, setLoading] = useState(Boolean(user));
+
+    const revalidateUser = useCallback(async () => {
+        const savedUser = sessionStorage.getItem("user");
+        if (!savedUser || !sessionStorage.getItem("token")) return;
+        try {
+            const { data } = await api.get('/auth/me');
+            if (!data?.user || !sessionStorage.getItem("token") || sessionStorage.getItem("user") !== savedUser) return;
+            const updatedUser = JSON.stringify(data.user);
+            if (updatedUser !== savedUser) {
+                sessionStorage.setItem('user', updatedUser);
+                setUser(data.user);
+            }
+        } catch { /* The API interceptor handles expired sessions. */ }
+    }, []);
 
     useEffect(() => {
-        const token = sessionStorage.getItem("token");
-        if (!token) return;
         let cancelled = false;
-        api.get('/auth/me')
-            .then((res) => {
-                if (cancelled || !res.data?.user) return;
-                sessionStorage.setItem('user', JSON.stringify(res.data.user));
-                setUser(res.data.user);
+        Promise.resolve()
+            .then(() => {
+                if (!cancelled) return revalidateUser();
             })
-            .catch(() => {});
+            .finally(() => {
+                if (!cancelled) setLoading(false);
+            });
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [revalidateUser]);
 
     // 🔥 WARDEN / STAFF LOGIN (email + password)
     const login = async (email, password) => {
@@ -68,7 +80,7 @@ export const AuthProvider = ({ children }) => {
         try {
             localStorage.setItem(LANGUAGE_STORAGE_KEY, activeLang);
             localStorage.setItem('i18nextLng', activeLang);
-        } catch (_) {}
+        } catch { /* Optional operation failed. */ }
 
         return res.data;
     };
@@ -87,7 +99,7 @@ export const AuthProvider = ({ children }) => {
         try {
             localStorage.setItem(LANGUAGE_STORAGE_KEY, activeLang);
             localStorage.setItem('i18nextLng', activeLang);
-        } catch (_) {}
+        } catch { /* Optional operation failed. */ }
     }, []);
 
     // 🔥 UPDATE USER PROFILE IN STATE & STORAGE
@@ -117,13 +129,13 @@ export const AuthProvider = ({ children }) => {
             if (token) {
                 await api.post('/auth/logout', {}, { headers: { Authorization: `Bearer ${token}` } });
             }
-        } catch (_) {
+        } catch { /* Optional operation failed. */
             // Best-effort server revocation even if network/token already expired
         }
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, loading, login, studentLogin, logout, register, updateUser }}>
+        <AuthContext.Provider value={{ user, loading, login, studentLogin, logout, register, updateUser, revalidateUser }}>
             {children}
         </AuthContext.Provider>
     );

@@ -1,0 +1,21 @@
+{
+  "workflow": "D01/D02/D04/C05",
+  "created": {
+    "template": "GENERAL_STAFF",
+    "defaultModules": [
+      "assigned_work",
+      "work_history"
+    ]
+  },
+  "configured": [
+    "Calibration request",
+    "Equipment inspection"
+  ],
+  "openWorkBlocked": true,
+  "openWorkResponse": 409,
+  "rerouted": true,
+  "deactivatedAfterReroute": true,
+  "reactivated": true,
+  "requiredStaffAndSupervisor": true,
+  "categoriesReenabled": true
+}

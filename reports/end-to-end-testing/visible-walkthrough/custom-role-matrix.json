@@ -1,0 +1,8 @@
+{
+  "createdRole": "EQUIPMENT_REVIEW_DESK",
+  "scope": "DEPARTMENT",
+  "reasonRequired": false,
+  "viewReportsPersisted": true,
+  "linkedCustomAccountRole": "EQUIPMENT_REVIEW_DESK",
+  "visiblePortal": "/staff-dashboard"
+}

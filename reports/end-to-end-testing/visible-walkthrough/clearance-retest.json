@@ -1,0 +1,10 @@
+{
+  "revokedLive": true,
+  "activeFlagRemoved": true,
+  "auditActions": [
+    "CLEARANCE_REVOKED",
+    "CLEARANCE_RECERTIFIED",
+    "CLEARANCE_GRANTED"
+  ],
+  "firstNavigationAfterGrantAccepted": true
+}

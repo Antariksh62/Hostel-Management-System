@@ -1,0 +1,6 @@
+{
+  "http": 409,
+  "reason": "TARGET_DEPARTMENT_INACTIVE",
+  "originalDepartmentPreserved": true,
+  "noRoutingEvent": true
+}

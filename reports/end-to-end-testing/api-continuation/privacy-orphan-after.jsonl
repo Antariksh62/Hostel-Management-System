@@ -1,0 +1,4 @@
+{"name":"Known legacy complaint notices without record links remain quarantined","status":"PASS","detail":{"inbox":false,"mark":403,"retry":403,"failed":false}}
+{"name":"Historical role and former-handler notices stay hidden; assigned technician can read and mark read","status":"PASS","detail":{"wardenList":200,"visibleToWarden":false,"historicRead":403,"staleDirectRead":403,"staleBulkRead":false,"assignedList":true,"assignedRead":200}}
+{"name":"Failed notice view and manual retry enforce current complaint visibility","status":"PASS","detail":{"view":200,"leaked":false,"retry":403}}
+{"name":"Legacy outbox replay delivers only to the currently assigned recipient","status":"PASS","detail":{"assignedOutbox":true,"formerAndRoleRecipients":false,"assignedNotice":true,"unrelatedNotice":false}}

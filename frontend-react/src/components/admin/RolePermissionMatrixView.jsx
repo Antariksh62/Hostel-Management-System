@@ -94,10 +94,10 @@ export default function RolePermissionMatrixView() {
     }
   });
 
-  const catalog = data?.catalog || [];
+  const catalog = useMemo(() => data?.catalog || [], [data?.catalog]);
   const roles = data?.roles || [];
   const systemRoles = data?.systemRoles || [];
-  const customRoleRecords = data?.customRoleRecords || [];
+  const customRoleRecords = useMemo(() => data?.customRoleRecords || [], [data?.customRoleRecords]);
   const rolePermissions = data?.rolePermissions || {};
 
   const roleMetaMap = useMemo(() => {
@@ -118,7 +118,7 @@ export default function RolePermissionMatrixView() {
   const toggleMutation = useMutation({
     mutationFn: ({ role, permission, enabled, reason }) =>
       api.post("/admin/permissions/role/toggle", { role, permission, enabled, reason }),
-    onSuccess: (res, vars) => {
+    onSuccess: (res) => {
       toast.success(res.data?.message || "Role permission updated successfully.");
       queryClient.invalidateQueries({ queryKey: ["rbac-permission-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["permission-audit-logs"] });

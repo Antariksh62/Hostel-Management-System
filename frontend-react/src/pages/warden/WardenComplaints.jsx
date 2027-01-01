@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
-import { useSocket } from "@/context/SocketContext";
+import { useSocket } from "@/context/socket-context";
 import { translateComplaintText } from "@/utils/complaintTranslator";
 import api from "@/services/api";
 
@@ -68,41 +68,15 @@ export default function WardenComplaints() {
   const [selected, setSelected] = useState(null);
   const [expandedGroups, setExpandedGroups] = useState({});
 
-  // Sync with URL query parameter changes
-  useEffect(() => {
-    const s = searchParams.get("status");
-    if (s && s !== statusFilter) {
-      setStatusFilter(s);
-    } else if (!s && statusFilter !== "all") {
-      setStatusFilter("all");
-    }
-
-    const tm = searchParams.get("time");
-    if (tm && tm !== timeFilter) {
-      setTimeFilter(tm);
-    } else if (!tm && timeFilter !== "all") {
-      setTimeFilter("all");
-    }
-
-    const cat = searchParams.get("category");
-    if (cat && cat !== categoryFilter) {
-      setCategoryFilter(cat);
-    } else if (!cat && categoryFilter !== "all") {
-      setCategoryFilter("all");
-    }
-
-    const dep = searchParams.get("department");
-    if (dep && dep !== departmentFilter) {
-      setDepartmentFilter(dep);
-    } else if (!dep && departmentFilter !== "all") {
-      setDepartmentFilter("all");
-    }
-
-    const ov = searchParams.get("overdue") === "true";
-    if (ov !== overdueOnly) {
-      setOverdueOnly(ov);
-    }
-  }, [searchParams]);
+  const [previousSearchParams, setPreviousSearchParams] = useState(searchParams);
+  if (searchParams !== previousSearchParams) {
+    setPreviousSearchParams(searchParams);
+    setStatusFilter(searchParams.get("status") || "all");
+    setTimeFilter(searchParams.get("time") || "all");
+    setCategoryFilter(searchParams.get("category") || "all");
+    setDepartmentFilter(searchParams.get("department") || "all");
+    setOverdueOnly(searchParams.get("overdue") === "true");
+  }
 
   // Query all complaints
   const { data: complaints = [], isLoading: cLoading, isError: cError, error: cErrorObj, refetch: refetchComplaints } = useQuery({

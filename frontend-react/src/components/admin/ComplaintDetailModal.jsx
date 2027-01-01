@@ -14,10 +14,12 @@ import {
 } from "lucide-react";
 import api from "@/services/api";
 import { toast } from "sonner";
-import SlaBadge, { getEscalationInfo } from "./SlaBadge";
+import SlaBadge from "./SlaBadge";
+import { getEscalationInfo } from "./escalationInfo";
 
 export default function ComplaintDetailModal({ complaintId, open, onOpenChange, onDepartmentClick }) {
   const queryClient = useQueryClient();
+  const [renderTimestamp] = useState(Date.now);
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "timeline" | "resident" | "actions"
   const [lightboxMedia, setLightboxMedia] = useState(null);
 
@@ -99,7 +101,7 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
 
   // Calculate elapsed time
   const createdAtDate = complaint?.createdAt ? new Date(complaint.createdAt) : null;
-  const elapsedHours = createdAtDate ? Math.round((Date.now() - createdAtDate.getTime()) / (1000 * 60 * 60)) : 0;
+  const elapsedHours = createdAtDate ? Math.round((renderTimestamp - createdAtDate.getTime()) / (1000 * 60 * 60)) : 0;
   const escalationInfo = getEscalationInfo(complaint?.escalationLevel, complaint?.status, complaint?.createdAt);
 
   return (

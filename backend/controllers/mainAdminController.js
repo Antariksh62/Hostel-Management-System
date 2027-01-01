@@ -13,14 +13,43 @@ const staffImportService = require("../services/staffImportService");
 const { calculateEmployeeWorkload } = require("../services/workloadRoutingService");
 const { evaluateEscalations } = require("../services/escalationService");
 const { isValidRoom, ALL_ROOMS, getRoomCapacity } = require("../utils/hostelRooms");
+const { listOverCapacityRooms } = require("../services/topologyService");
+const { getMongoTopologyStatus } = require("../utils/mongoTopology");
 const { syncRoomOccupancy, assignStudentRoomAtomic, vacateStudentRoomAtomic } = require("../services/roomOccupancyService");
 const RoomOccupancy = require("../models/RoomOccupancy");
 const SecurityIncident = require("../models/SecurityIncident");
 const AntiRaggingCase = require("../models/AntiRaggingCase");
-const { disconnectUserSockets } = require("../socket");
+const { disconnectUserSockets, emitStaffWorkScopeChanged } = require("../socket");
 const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
 const { getDepartmentFlags, getConfidentialDepartmentIds, validateDepartmentPolicy, diffConfig } = require("../utils/departmentPolicy");
 const { escapeRegex } = require("../utils/sanitize");
+const { complaintVisibility } = require("../services/complaintVisibility");
+const { auditVisibility } = require("../services/auditVisibility");
+const { findAnnouncementAudience, emitAnnouncement } = require("../services/announcementAudience");
+
+function openDepartmentJobs(departmentId) {
+    return {
+        departmentId,
+        isArchived: { $ne: true },
+        status: { $in: ["Pending", "In Progress", "Reopened"] },
+        lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
+    };
+}
+
+function countOpenDepartmentJobs(departmentId) {
+    return Complaint.countDocuments(openDepartmentJobs(departmentId));
+}
+
+async function requireEmptyDepartmentQueue(departmentId, res) {
+    const activeComplaintsCount = await countOpenDepartmentJobs(departmentId);
+    if (!activeComplaintsCount) return true;
+    res.status(409).json({
+        message: "Reassign every open job before disabling this department.",
+        code: "DEPARTMENT_HAS_OPEN_JOBS",
+        activeComplaintsCount
+    });
+    return false;
+}
 
 // Helper to reliably identify test-generated or synthetic departments
 const isSyntheticDeptRecord = (d) => {
@@ -193,7 +222,7 @@ exports.getDepartmentById = async (req, res) => {
 
         // 2. Fetch complaint statistics for this department
         const now = new Date();
-        const allDeptComplaints = await Complaint.find({ departmentId: dept._id })
+        const allDeptComplaints = await Complaint.find({ departmentId: dept._id, $and: [await complaintVisibility(req.user)] })
             .select("title doorNumber status createdAt resolvedAt escalationLevel lifecycleState reassignmentHistory")
             .lean();
 
@@ -238,7 +267,7 @@ exports.getDepartmentById = async (req, res) => {
         const slaComplianceRate = totalAssigned > 0 ? Math.max(0, Math.round(((totalAssigned - overdue) / totalAssigned) * 100)) : 100;
 
         // 3. Fetch latest complaints
-        const complaints = await Complaint.find({ departmentId: dept._id })
+        const complaints = await Complaint.find({ departmentId: dept._id, $and: [await complaintVisibility(req.user)] })
             .populate("studentId", "name fullName email prn rollNumber doorNumber mobileNumber")
             .populate("assignedTo", "name email staffRole designation phoneNumber")
             .sort({ createdAt: -1 })
@@ -257,6 +286,7 @@ exports.getDepartmentById = async (req, res) => {
                 .limit(30)
                 .lean(),
             AuditLog.find({
+                ...await auditVisibility(req.user),
                 $or: [
                     { "target.id": dept._id },
                     { "details.departmentId": dept._id },
@@ -349,7 +379,7 @@ exports.getDepartmentHistory = async (req, res) => {
             }
         }
 
-        const deptComplaints = await Complaint.find({ departmentId: dept._id }).select("_id").lean();
+        const deptComplaints = await Complaint.find({ departmentId: dept._id, ...await complaintVisibility(req.user) }).select("_id").lean();
         const deptComplaintIds = deptComplaints.map(c => c._id);
 
         const [complaintEvents, deptAuditLogs] = await Promise.all([
@@ -362,6 +392,7 @@ exports.getDepartmentHistory = async (req, res) => {
                 .limit(100)
                 .lean(),
             AuditLog.find({
+                ...await auditVisibility(req.user),
                 $or: [
                     { "target.id": dept._id },
                     { "details.departmentId": dept._id },
@@ -432,7 +463,25 @@ exports.createDepartment = async (req, res) => {
             ? Array.from(new Set(modules.map((m) => String(m).trim()).filter(Boolean)))
             : ["assigned_work", "work_history"];
 
-        const department = await Department.create({
+        const categories = new Map();
+        for (const name of Array.isArray(complaintCategories) ? complaintCategories : []) {
+            const code = String(name || "").toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
+            if (code && !categories.has(code)) categories.set(code, name);
+        }
+
+        if (categories.size) {
+            const conflicts = await ComplaintCategory.find({ code: { $in: [...categories.keys()] } })
+                .populate("departmentId", "name").lean();
+            if (conflicts.length) {
+                const list = conflicts.map(c => `${c.name} (owned by ${c.departmentId?.name || "another department"})`).join(", ");
+                return res.status(409).json({
+                    message: `Category ownership conflict: ${list}. Categories cannot be silently reassigned during department creation.`,
+                    code: "CATEGORY_OWNERSHIP_CONFLICT"
+                });
+            }
+        }
+
+        const departmentConfig = {
             flags: { ...getDepartmentFlags({ code: cleanCode }), ...(flags || {}) },
             name: name.trim(),
             code: cleanCode,
@@ -453,64 +502,60 @@ exports.createDepartment = async (req, res) => {
             isActive: effectiveActive,
             lifecycleStatus: effectiveLifecycle,
             createdBy: req.user.id
-        });
+        };
 
-        if (supervisor) {
-            await User.findByIdAndUpdate(supervisor, { isSupervisor: true, departmentId: department._id });
-        }
-
-        // Create default instance for this department (upsert to handle recreation gracefully)
-        const instanceId = `${cleanCode}_INSTANCE_1`;
-        await DashboardInstance.findOneAndUpdate(
-            { instanceId },
-            {
-                instanceId,
-                name: `${name.trim()} Workspace`,
-                departmentId: department._id,
-                templateId: department.template,
-                activeModules: department.modules,
-                createdBy: req.user.id
-            },
-            { upsert: true, new: true }
-        );
-
-        // Create complaint categories (never steal ownership from another department)
-        if (Array.isArray(complaintCategories) && complaintCategories.length > 0) {
-            const catCodes = complaintCategories
-                .map(cat => String(cat || "").toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, ""))
-                .filter(Boolean);
-            const conflicting = await ComplaintCategory.find({
-                code: { $in: catCodes },
-                departmentId: { $ne: department._id }
-            }).populate("departmentId", "name").lean();
-            if (conflicting.length > 0) {
-                await Department.deleteOne({ _id: department._id });
-                const list = conflicting.map(c => `${c.name} (owned by ${c.departmentId?.name || "another department"})`).join(", ");
-                return res.status(409).json({
-                    message: `Category ownership conflict: ${list}. Categories cannot be silently reassigned during department creation.`,
-                    code: "CATEGORY_OWNERSHIP_CONFLICT"
-                });
+        const commitDepartment = async (session = null) => {
+            const [department] = await Department.create([departmentConfig], { session });
+            try {
+                for (const [code, categoryName] of categories) {
+                    await ComplaintCategory.updateOne({ code, departmentId: department._id }, {
+                        $setOnInsert: { name: categoryName, description: `${categoryName} category`, isActive: effectiveActive }
+                    }, { upsert: true, session });
+                }
+            } catch (error) {
+                if (!session) {
+                    await ComplaintCategory.deleteMany({ departmentId: department._id });
+                    await Department.deleteOne({ _id: department._id });
+                }
+                if (error.code === 11000) {
+                    error.statusCode = 409;
+                    error.responseCode = "CATEGORY_OWNERSHIP_CONFLICT";
+                }
+                throw error;
             }
-            for (const cat of complaintCategories) {
-                const catCode = String(cat || "").toUpperCase().replace(/\s+/g, "_").replace(/[^A-Z0-9_]/g, "");
-                if (!catCode) continue;
-                await ComplaintCategory.findOneAndUpdate(
-                    { code: catCode },
-                    { $setOnInsert: { name: cat, code: catCode, departmentId: department._id, description: `${cat} category`, isActive: effectiveActive } },
-                    { upsert: true }
-                );
-            }
-        }
 
-        await AuditLog.create({
-            action: "DEPARTMENT_CREATED",
-            performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
-            target: { id: department._id, model: "Department", identifier: department.name },
-            details: { code: department.code, template: department.template }
-        });
+            if (supervisor) {
+                await User.findByIdAndUpdate(supervisor, { isSupervisor: true, departmentId: department._id }, { session });
+            }
+
+            const instanceId = `${cleanCode}_INSTANCE_1`;
+            await DashboardInstance.updateOne({ instanceId }, {
+                $set: {
+                    name: `${department.name} Workspace`,
+                    departmentId: department._id,
+                    templateId: department.template,
+                    activeModules: department.modules,
+                    createdBy: req.user.id
+                }
+            }, { upsert: true, session });
+
+            await AuditLog.create([{
+                action: "DEPARTMENT_CREATED",
+                performedBy: { id: req.user.id, name: req.user.name || "Main Admin", role: req.user.role, email: req.user.email },
+                target: { id: department._id, model: "Department", identifier: department.name },
+                details: { code: department.code, template: department.template }
+            }], { session });
+            return department;
+        };
+
+        const { supportsTransactions } = await getMongoTopologyStatus();
+        const department = supportsTransactions ? await Department.db.transaction(commitDepartment) : await commitDepartment();
 
         res.status(201).json({ success: true, department });
     } catch (err) {
+        if (err.responseCode === "CATEGORY_OWNERSHIP_CONFLICT") {
+            return res.status(409).json({ message: "A category was claimed by another department. Refresh the category list and try again.", code: err.responseCode });
+        }
         res.status(500).json({ message: "Failed to create department", error: err.message });
     }
 };
@@ -530,6 +575,8 @@ exports.updateDepartment = async (req, res) => {
                 requiresConfirmation: true
             });
         }
+        if (isActive !== undefined && !Boolean(isActive) && dept.isActive !== false &&
+            !await requireEmptyDepartmentQueue(dept._id, res)) return;
 
         // Validate every policy/flag change against code-owned limits before mutating anything
         const policyErrors = validateDepartmentPolicy({ workloadPolicy, escalationPolicy, flags, escalationChain, routingRules, businessHoursSla }, dept);
@@ -911,6 +958,7 @@ exports.toggleDepartmentStatus = async (req, res) => {
 
         const dept = await Department.findById(id);
         if (!dept) return res.status(404).json({ message: "Department not found" });
+        if (!isActive && dept.isActive !== false && !await requireEmptyDepartmentQueue(dept._id, res)) return;
 
         // Readiness gate when activating a DRAFT or RETIRED department
         if (isActive === true && (dept.lifecycleStatus === "DRAFT" || dept.lifecycleStatus === "RETIRED" || !dept.isActive)) {
@@ -943,11 +991,7 @@ exports.toggleDepartmentStatus = async (req, res) => {
                 $or: [{ departmentId: dept._id }, { authorizedDepartments: dept._id }],
                 isActive: true
             }),
-            Complaint.countDocuments({
-                departmentId: dept._id,
-                status: { $in: ["Pending", "In Progress", "Reopened"] },
-                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] }
-            })
+            countOpenDepartmentJobs(dept._id)
         ]);
 
         await AuditLog.create({
@@ -1029,6 +1073,7 @@ exports.assignStaffToDepartment = async (req, res) => {
             target: { id: dept._id, model: "Department", identifier: dept.name },
             details: { assignedCount: updated.modifiedCount, skippedAlreadyAssigned: alreadyAssigned.length, staffIds: toAssign }
         });
+        toAssign.forEach(emitStaffWorkScopeChanged);
 
         res.json({
             success: true,
@@ -1069,6 +1114,7 @@ exports.removeStaffFromDepartment = async (req, res) => {
             target: { id: dept._id, model: "Department", identifier: dept.name },
             details: { staffId: staff._id, staffName: staff.name }
         });
+        emitStaffWorkScopeChanged(staff._id);
 
         res.json({ success: true, message: `Removed ${staff.name} from ${dept.name}` });
     } catch (err) {
@@ -1085,6 +1131,7 @@ exports.setDepartmentSupervisor = async (req, res) => {
         if (!dept) return res.status(404).json({ message: "Department not found" });
 
         // If removing supervisor
+        const previousSupervisorId = dept.supervisor;
         if (!supervisorId) {
             if (dept.supervisor) {
                 const prevSupId = String(dept.supervisor);
@@ -1099,6 +1146,7 @@ exports.setDepartmentSupervisor = async (req, res) => {
             }
             dept.supervisor = null;
             await dept.save();
+            emitStaffWorkScopeChanged(previousSupervisorId);
             return res.json({ success: true, message: "Department supervisor cleared" });
         }
 
@@ -1139,6 +1187,10 @@ exports.setDepartmentSupervisor = async (req, res) => {
             target: { id: dept._id, model: "Department", identifier: dept.name },
             details: { supervisorId: supervisor._id, supervisorName: supervisor.name }
         });
+        if (previousSupervisorId && String(previousSupervisorId) !== String(supervisor._id)) {
+            emitStaffWorkScopeChanged(previousSupervisorId);
+        }
+        emitStaffWorkScopeChanged(supervisor._id);
 
         res.json({ success: true, message: `Set ${supervisor.name} as supervisor of ${dept.name}`, supervisor: { id: supervisor._id, name: supervisor.name } });
     } catch (err) {
@@ -1235,6 +1287,7 @@ exports.getAllStaff = async (req, res) => {
                 authorizedDepartments: s.authorizedDepartments || [],
                 isSupervisor: Boolean(s.isSupervisor),
                 dashboardPermissions: s.dashboardPermissions || [],
+                antiRaggingCleared: hasAntiRaggingAccess(req.user) && hasAntiRaggingAccess(s),
                 isActive: s.isActive !== false,
                 isAvailable: s.isAvailable !== false,
                 availabilityReason: s.availabilityReason || "",
@@ -1629,7 +1682,7 @@ exports.getGlobalMonitoringFeed = async (req, res) => {
     try {
         const { department, status, priority, escalated, search, range, startDate, endDate, page = 1, limit = 50 } = req.query;
         const filter = {};
-        const andClauses = [];
+        const andClauses = [await complaintVisibility(req.user)];
 
         // Anti-Ragging Strict Confidentiality Barrier:
         // Confidential Anti-Ragging complaints must NEVER leak into the global operational feed
@@ -1945,6 +1998,7 @@ exports.getAuditLogs = async (req, res) => {
             ];
         }
 
+        filter.$and = [...(filter.$and || []), await auditVisibility(req.user)];
         const skip = (Number(page) - 1) * Number(limit);
         const logs = await AuditLog.find(filter)
             .sort({ timestamp: -1 })
@@ -2085,7 +2139,7 @@ exports.getSystemOverview = async (req, res) => {
         const RoomOccupancy = require("../models/RoomOccupancy");
         const [roomDocs, recentAuditLogs] = await Promise.all([
             RoomOccupancy.find().select("currentOccupancy maxCapacity").lean(),
-            AuditLog.find().sort({ createdAt: -1 }).limit(8).lean()
+            AuditLog.find(await auditVisibility(req.user)).sort({ timestamp: -1 }).limit(8).lean()
         ]);
         const occupiedRoomsCount = roomDocs.filter(r => (r.currentOccupancy || 0) > 0).length;
         const totalOccupiedBeds = roomDocs.reduce((acc, r) => acc + (r.currentOccupancy || 0), 0);
@@ -2497,7 +2551,7 @@ exports.getOperationalCategoryDetail = async (req, res) => {
                 if (!isResolved && !c.assignedTo) unassigned++;
             }
 
-            const filteredComplaints = await Complaint.find(complaintFilter)
+            const filteredComplaints = await Complaint.find({ $and: [complaintFilter, await complaintVisibility(req.user)] })
                 .populate("studentId", "name fullName email prn doorNumber mobileNumber")
                 .populate("assignedTo", "name email staffRole designation")
                 .sort({ createdAt: -1 })
@@ -2916,13 +2970,13 @@ exports.getUserById = async (req, res) => {
         // Fetch recent complaints associated with this user
         let complaints = [];
         if (user.role === "STUDENT") {
-            complaints = await Complaint.find({ studentId: user._id })
+            complaints = await Complaint.find({ studentId: user._id, $and: [await complaintVisibility(req.user)] })
                 .populate("departmentId", "name code")
                 .sort({ createdAt: -1 })
                 .limit(20)
                 .lean();
         } else if (["STAFF", "WIFI_INCHARGE"].includes(user.role)) {
-            complaints = await Complaint.find({ assignedTo: user._id })
+            complaints = await Complaint.find({ assignedTo: user._id, $and: [await complaintVisibility(req.user)] })
                 .populate("departmentId", "name code")
                 .sort({ createdAt: -1 })
                 .limit(20)
@@ -2930,7 +2984,7 @@ exports.getUserById = async (req, res) => {
         }
 
         // Fetch recent audit logs targeting this user
-        const auditLogs = await AuditLog.find({ "target.id": user._id })
+        const auditLogs = await AuditLog.find({ "target.id": user._id, ...await auditVisibility(req.user) })
             .sort({ timestamp: -1 })
             .limit(15)
             .lean();
@@ -3877,9 +3931,10 @@ exports.getDepartmentComplaintAnalytics = async (req, res) => {
                     departmentId: new mongoose.Types.ObjectId(departmentId)
                 };
 
+                const visibility = await complaintVisibility(req.user);
                 const [drillTotal, drillDocs] = await Promise.all([
-                    Complaint.countDocuments(drillMatch),
-                    Complaint.find(drillMatch)
+                    Complaint.countDocuments({ $and: [drillMatch, visibility] }),
+                    Complaint.find({ $and: [drillMatch, visibility] })
                         .populate("studentId", "name fullName doorNumber prn")
                         .populate("assignedTo", "name designation staffRole")
                         .sort({ createdAt: -1 })
@@ -3958,7 +4013,6 @@ exports.getExceptionInbox = async (req, res) => {
 
         const Notification = require("../models/Notification");
         const ExceptionState = require("../models/ExceptionState");
-        const RoomOccupancy = require("../models/RoomOccupancy");
         const ActingDelegation = require("../models/ActingDelegation");
         const Incident = require("../models/Incident");
         const { calculateEmployeeWorkload } = require("../services/workloadRoutingService");
@@ -4028,8 +4082,7 @@ exports.getExceptionInbox = async (req, res) => {
                 "metadata.deliveryStatus": "FAILED",
                 createdAt: { $gte: sevenDaysAgo }
             }).sort({ createdAt: -1 }).limit(20).lean(),
-            RoomOccupancy.find({ $expr: { $gt: [{ $size: { $ifNull: ["$occupants", []] } }, "$capacity"] } })
-                .select("roomNumber capacity occupants").lean(),
+            listOverCapacityRooms(),
             Complaint.countDocuments({
                 $or: [{ isAntiRagging: true }, { isConfidential: true }],
                 status: { $in: ["Pending", "In Progress", "Reopened"] },
@@ -4234,11 +4287,11 @@ exports.getExceptionInbox = async (req, res) => {
                 category: "ROOM_OVER_CAPACITY",
                 department: "Admissions & Rooms",
                 complaintRef: `RM-${r.roomNumber}`,
-                title: `Room ${r.roomNumber} Over Capacity (${(r.occupants || []).length}/${r.capacity})`,
+                title: `Room ${r.roomNumber} Over Capacity (${r.occupantCount}/${r.capacity})`,
                 status: "OVER_CAPACITY",
                 assignee: null,
                 elapsedMinutes: 0,
-                reason: `Room occupancy ${(r.occupants || []).length} exceeds configured capacity ${r.capacity}`,
+                reason: `Room occupancy ${r.occupantCount} exceeds configured capacity ${r.capacity}`,
                 availableAction: "Review Room Allocation"
             });
         }
@@ -4550,18 +4603,7 @@ exports.createAnnouncementAdmin = async (req, res) => {
             details: { targetRole, priority: ann.priority, isEmergency: ann.isEmergency, isPublished: ann.isPublished }
         });
 
-        if (ann.isPublished) {
-            try {
-                const { getIO } = require("../socket");
-                const io = getIO();
-                const payload = { announcement: ann, timestamp: new Date().toISOString() };
-                if (targetRole === "ALL") {
-                    io.emit("announcement:new", payload);
-                } else {
-                    io.to(`role:${targetRole}`).emit("announcement:new", payload);
-                }
-            } catch (_) {}
-        }
+        await emitAnnouncement(ann).catch(() => {});
 
         res.status(201).json({ success: true, announcement: ann });
     } catch (err) {
@@ -4598,6 +4640,7 @@ exports.updateAnnouncementAdmin = async (req, res) => {
             details: { previousPublished: prevPublished, newPublished: ann.isPublished, targetRole: ann.targetRole }
         });
 
+        if (!prevPublished && ann.isPublished) await emitAnnouncement(ann).catch(() => {});
         res.json({ success: true, announcement: ann });
     } catch (err) {
         res.status(500).json({ success: false, message: "Failed to update announcement", error: err.message });
@@ -4686,7 +4729,7 @@ exports.updateInstitutionalSettingsAdmin = async (req, res) => {
 exports.getFailedNotificationsAdmin = async (req, res) => {
     try {
         const { getFailedNotifications } = require("../services/notificationService");
-        const notifications = await getFailedNotifications({ limit: req.query.limit });
+        const notifications = await getFailedNotifications({ limit: req.query.limit, user: req.user });
         res.json({ success: true, notifications });
     } catch (err) {
         res.status(500).json({ success: false, message: "Failed to fetch failed notifications", error: err.message });
@@ -4989,7 +5032,6 @@ exports.getSystemHealthJobsAdmin = async (req, res) => {
         const JobExecutionLog = require("../models/JobExecutionLog");
         const SocketOutbox = require("../models/SocketOutbox");
         const Notification = require("../models/Notification");
-        const RoomOccupancy = require("../models/RoomOccupancy");
 
         const jobNames = ["SLA_ESCALATION_SCAN", "DELEGATION_EXPIRY_SCAN", "OUTBOX_RECOVERY", "MEDIA_CLEANUP"];
         const latestJobs = await Promise.all(jobNames.map(async (name) => {
@@ -5003,19 +5045,19 @@ exports.getSystemHealthJobsAdmin = async (req, res) => {
             };
         }));
 
-        const [pendingOutbox, failedOutbox, failedNotifications, overCapacityRoomsCount] = await Promise.all([
+        const [pendingOutbox, failedOutbox, failedNotifications, overCapacityRooms] = await Promise.all([
             SocketOutbox.countDocuments({ status: "PENDING" }),
             SocketOutbox.countDocuments({ status: "FAILED" }),
             Notification.countDocuments({ "metadata.deliveryStatus": "FAILED" }),
-            RoomOccupancy.countDocuments({ $expr: { $gt: [{ $size: { $ifNull: ["$occupants", []] } }, "$capacity"] } })
+            listOverCapacityRooms()
         ]);
 
         res.json({
             success: true,
             jobs: latestJobs,
             queues: { pendingOutbox, failedOutbox, failedNotifications },
-            dataQualityWarnings: overCapacityRoomsCount > 0
-                ? [`${overCapacityRoomsCount} room(s) exceed configured occupancy capacity.`]
+            dataQualityWarnings: overCapacityRooms.length > 0
+                ? [`${overCapacityRooms.length} room(s) exceed configured occupancy capacity.`]
                 : []
         });
     } catch (err) {
@@ -5092,27 +5134,32 @@ exports.decideApprovalAdmin = async (req, res) => {
             });
         }
 
-        doc.status = decision;
-        doc.approver = req.user.id;
-        doc.decisionReason = String(reason).trim();
-        doc.decidedAt = new Date();
-        doc.afterState = afterState;
-        await doc.save();
+        const decisionReason = String(reason).trim();
+        const decidedAt = new Date();
+        const commitDecision = async (session = null) => {
+            const approval = await ApprovalRequest.findOneAndUpdate({ _id: doc._id, status: "PENDING" }, {
+                $set: { status: decision, approver: req.user.id, decisionReason, decidedAt, afterState }
+            }, { returnDocument: "after", session });
 
-        await AuditLog.create({
-            action: `HIGH_IMPACT_APPROVAL_${decision}`,
-            performedBy: { id: req.user.id, name: req.user.name || "Admin", role: req.user.role, email: req.user.email || "" },
-            target: { id: doc._id, model: "ApprovalRequest", identifier: doc.actionType },
-            details: {
-                requestedBy: doc.requestedBy,
-                decision,
-                decisionReason: doc.decisionReason,
-                beforeState: doc.beforeState,
-                afterState: doc.afterState
-            }
-        });
+            if (!approval) return null;
 
-        res.json({ success: true, approval: doc });
+            await AuditLog.create([{
+                action: `HIGH_IMPACT_APPROVAL_${decision}`,
+                performedBy: { id: req.user.id, name: req.user.name || "Admin", role: req.user.role, email: req.user.email || "" },
+                target: { id: approval._id, model: "ApprovalRequest", identifier: approval.actionType },
+                details: { requestedBy: approval.requestedBy, decision, decisionReason, beforeState: approval.beforeState, afterState }
+            }], { session });
+
+            return approval;
+        };
+
+        const { supportsTransactions } = await getMongoTopologyStatus();
+        const approval = supportsTransactions ? await ApprovalRequest.db.transaction(commitDecision) : await commitDecision();
+        if (!approval) {
+            return res.status(409).json({ message: "Another reviewer already decided this request.", code: "APPROVAL_ALREADY_DECIDED" });
+        }
+
+        res.json({ success: true, approval });
     } catch (err) {
         res.status(500).json({ success: false, message: "Failed to process approval decision", error: err.message });
     }
@@ -5127,19 +5174,13 @@ exports.getAnnouncementAcknowledgementsAdmin = async (req, res) => {
         if (!ann) return res.status(404).json({ message: "Announcement not found." });
 
         const ackUserIds = new Set((ann.acknowledgedBy || []).map(a => String(a.userId)));
-        const userFilter = { isActive: true };
-        if (ann.targetRole && ann.targetRole !== "ALL") userFilter.role = ann.targetRole;
-        if (Array.isArray(ann.targetDepartmentIds) && ann.targetDepartmentIds.length > 0) {
-            userFilter.departmentId = { $in: ann.targetDepartmentIds };
-        }
-
-        const targetedUsers = await User.find(userFilter).select("name email role doorNumber").limit(200).lean();
+        const targetedUsers = await findAnnouncementAudience(ann);
         const unacknowledged = targetedUsers.filter(u => !ackUserIds.has(String(u._id)));
 
         res.json({
             success: true,
             announcementId: ann._id,
-            acknowledgedCount: ackUserIds.size,
+            acknowledgedCount: targetedUsers.length - unacknowledged.length,
             targetedCount: targetedUsers.length,
             unacknowledgedUsers: unacknowledged.map(u => ({ id: u._id, name: u.name, role: u.role, doorNumber: u.doorNumber || null }))
         });
@@ -5153,25 +5194,20 @@ exports.getAnnouncementAcknowledgementsAdmin = async (req, res) => {
 exports.getOccupancyMigrationPreviewAdmin = async (req, res) => {
     try {
         const RoomOccupancy = require("../models/RoomOccupancy");
-        const [rooms, activeResidents] = await Promise.all([
+        const [rooms, activeResidents, overCapacityRooms] = await Promise.all([
             RoomOccupancy.find().lean(),
-            User.find({ role: "STUDENT", isHostelResident: true, hostelAdmissionStatus: "ACTIVE" }).select("_id name prn doorNumber").lean()
+            User.find({ role: "STUDENT", isHostelResident: true, hostelAdmissionStatus: "ACTIVE" }).select("_id name prn doorNumber").lean(),
+            listOverCapacityRooms()
         ]);
 
         const roomMap = new Map(rooms.map(r => [String(r.roomNumber).toUpperCase(), r]));
         const mismatches = [];
-        const overCapacity = [];
-
-        for (const r of rooms) {
-            if ((r.occupants || []).length > r.capacity) {
-                overCapacity.push({ roomNumber: r.roomNumber, occupantCount: r.occupants.length, capacity: r.capacity });
-            }
-        }
+        const overCapacity = overCapacityRooms.map(({ roomNumber, occupantCount, capacity }) => ({ roomNumber, occupantCount, capacity }));
 
         for (const st of activeResidents) {
             if (!st.doorNumber) continue;
             const r = roomMap.get(String(st.doorNumber).toUpperCase());
-            const inRoom = r && (r.occupants || []).some(o => String(o.studentId) === String(st._id));
+            const inRoom = r && (r.occupants || []).some(o => String(o?.studentId || o) === String(st._id));
             if (!inRoom) {
                 mismatches.push({ studentId: st._id, prn: st.prn, doorNumber: st.doorNumber, issue: "ACTIVE_STUDENT_MISSING_FROM_ROOM_OCCUPANCY" });
             }
@@ -5248,11 +5284,7 @@ exports.retireDepartmentAdmin = async (req, res) => {
         if (!dept) return res.status(404).json({ message: "Department not found." });
 
         const [openComplaints, activeCategories] = await Promise.all([
-            Complaint.find({
-                departmentId: dept._id,
-                status: { $in: ["Pending", "In Progress", "Reopened"] },
-                lifecycleState: { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED", "ADMINISTRATIVELY_CLOSED"] }
-            }),
+            Complaint.find(openDepartmentJobs(dept._id)),
             ComplaintCategory.find({ departmentId: dept._id, isActive: { $ne: false } })
         ]);
 
@@ -5265,13 +5297,20 @@ exports.retireDepartmentAdmin = async (req, res) => {
         }
 
         if (openComplaints.length > 0) {
-            if (!["TRANSFER_TO_DEPARTMENT", "HOLD_UNASSIGNED"].includes(openWorkPlan)) {
-                return res.status(400).json({
-                    message: "An explicit openWorkPlan ('TRANSFER_TO_DEPARTMENT' or 'HOLD_UNASSIGNED') is required when retiring a department with open complaints.",
+            if (openWorkPlan === "HOLD_UNASSIGNED") {
+                return res.status(409).json({
+                    message: "Transfer every open job to an active department before retiring this department.",
+                    code: "DEPARTMENT_HAS_OPEN_JOBS",
                     openComplaintsCount: openComplaints.length
                 });
             }
-            if (openWorkPlan === "TRANSFER_TO_DEPARTMENT" && !targetDept) {
+            if (openWorkPlan !== "TRANSFER_TO_DEPARTMENT") {
+                return res.status(400).json({
+                    message: "TRANSFER_TO_DEPARTMENT is required when retiring a department with open complaints.",
+                    openComplaintsCount: openComplaints.length
+                });
+            }
+            if (!targetDept) {
                 return res.status(400).json({ message: "targetDepartmentId is required for TRANSFER_TO_DEPARTMENT openWorkPlan." });
             }
         }
@@ -5306,6 +5345,7 @@ exports.retireDepartmentAdmin = async (req, res) => {
                 transferredComplaintsCount++;
             }
         }
+        if (!await requireEmptyDepartmentQueue(dept._id, res)) return;
 
         // Execute category resolution plan
         if (activeCategories.length > 0) {
