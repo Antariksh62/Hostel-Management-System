@@ -1,0 +1,52 @@
+{
+  "run": "1798838321951",
+  "checks": {
+    "headWardenInbox": {
+      "status": "PASS",
+      "aria": "Notifications, 21 unread"
+    },
+    "inchargeInbox": {
+      "status": "PASS",
+      "aria": "Notifications, 46 unread"
+    },
+    "independentWardenRead": {
+      "status": "PASS",
+      "beforeA": 12,
+      "afterA": 11,
+      "beforeB": 12,
+      "afterB": 12
+    },
+    "outOfScopeWardenInbox": {
+      "status": "PASS",
+      "aria": "Notifications, 2 unread"
+    },
+    "wardenAttachmentAndHms70": {
+      "status": "PARTIAL",
+      "imgs": []
+    },
+    "mainAdminComplaintRead": {
+      "status": "PASS",
+      "url": "/uploads/db81b166-87a0-4cb6-8759-f4f61daddaa9.png"
+    },
+    "studentMobileViewport": {
+      "status": "PASS",
+      "overflowPx": -15
+    },
+    "customSecurityDeptMetadata": {
+      "status": "PASS",
+      "deptName": "QA Safety 1798838321951",
+      "categoryName": "QA Flag Cat 1798838321951"
+    }
+  },
+  "screenshots": [
+    "S01-gap-headwarden-inbox.png",
+    "S01-gap-incharge-inbox.png",
+    "S01-gap-wardenA-read-independent.png",
+    "S01-gap-warden-out-inbox.png",
+    "HMS-70-warden-attachment-detail.png",
+    "S01-gap-student-mobile-390.png"
+  ],
+  "errors": [],
+  "complaintId": "6b38183201a74ce722f98af1",
+  "mediaUrl": "/uploads/db81b166-87a0-4cb6-8759-f4f61daddaa9.png"
+}

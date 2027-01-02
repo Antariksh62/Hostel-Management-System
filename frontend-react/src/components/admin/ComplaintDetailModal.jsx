@@ -16,6 +16,7 @@ import api from "@/services/api";
 import { toast } from "sonner";
 import SlaBadge from "./SlaBadge";
 import { getEscalationInfo } from "./escalationInfo";
+import { getMediaUrl } from "@/lib/media";
 
 export default function ComplaintDetailModal({ complaintId, open, onOpenChange, onDepartmentClick }) {
   const queryClient = useQueryClient();
@@ -275,7 +276,7 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                           {mediaItems.map((item, idx) => {
                             const isVid = item.type === "video" || item.url?.match(/\.(mp4|webm|mov)$/i);
-                            const fileUrl = item.url.startsWith("http") ? item.url : `http://127.0.0.1:5000${item.url.startsWith("/") ? "" : "/"}${item.url}`;
+                            const fileUrl = getMediaUrl(item.url);
                             return (
                               <div
                                 key={idx}

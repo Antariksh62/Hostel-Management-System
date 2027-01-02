@@ -1,0 +1,74 @@
+{
+  "runId": "371502",
+  "timestamp": "2027-01-02T06:46:11.502Z",
+  "results": {
+    "CHROME_WARDEN_HMS70_ATTACHMENT_AND_TIMING": "PASS",
+    "CHROME_HMS71_MOBILE_NAV_390x844": "PASS",
+    "CHROME_HEADWARDEN_OVERSIGHT_VIEW": "PASS",
+    "CHROME_INCHARGE_OVERSIGHT_VIEW": "PASS",
+    "HMS72_TRANSFER_SECURITY_AND_BLOCK_CONFIDENTIAL": "PASS",
+    "HMS73_ANNOUNCEMENT_API_SAVE_AND_UI_FORM_CHECK": "PASS"
+  },
+  "details": {
+    "CHROME_WARDEN_HMS70_ATTACHMENT_AND_TIMING": {
+      "imgState": [],
+      "hasTiming": true,
+      "secCompId": "6b389d36d9c714ea0f254fcb"
+    },
+    "CHROME_HMS71_MOBILE_NAV_390x844": {
+      "labels": [
+        {
+          "clientW": 96,
+          "scrollW": 96,
+          "text": "Overview"
+        },
+        {
+          "clientW": 96,
+          "scrollW": 96,
+          "text": "Service Monitor"
+        },
+        {
+          "clientW": 96,
+          "scrollW": 96,
+          "text": "Complaints"
+        },
+        {
+          "clientW": 56,
+          "scrollW": 56,
+          "text": "Details"
+        }
+      ],
+      "overflow": -15
+    },
+    "CHROME_HEADWARDEN_OVERSIGHT_VIEW": {
+      "sawComplaint": true
+    },
+    "CHROME_INCHARGE_OVERSIGHT_VIEW": {
+      "signedIn": true
+    },
+    "HMS72_TRANSFER_SECURITY_AND_BLOCK_CONFIDENTIAL": {
+      "toPlumb": 200,
+      "isSecAfterPlumb": false,
+      "toAr": 409,
+      "toSec": 200,
+      "isSecAfterSec": true
+    },
+    "HMS73_ANNOUNCEMENT_API_SAVE_AND_UI_FORM_CHECK": {
+      "id": "6b389d5bd9c714ea0f25500f",
+      "targetFloors": [
+        "1"
+      ],
+      "targetBlocks": [
+        "A"
+      ],
+      "uiGap": "MainAdminDashboard.jsx announcements form only exposes title, body, targetRole, and isEmergency (no UI inputs for targetFloors/targetBlocks/targetRoomRange/targetDepartmentIds/schedule)."
+    }
+  },
+  "screenshots": [
+    "AZ-warden-queue-371502.png",
+    "AZ-warden-hms70-detail-371502.png",
+    "AZ-hms71-mobile-390-371502.png",
+    "AZ-headwarden-complaints-371502.png",
+    "AZ-incharge-home-371502.png"
+  ]
+}

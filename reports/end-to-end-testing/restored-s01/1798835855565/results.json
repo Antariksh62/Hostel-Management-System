@@ -1,0 +1,57 @@
+{
+  "run": "1798835855565",
+  "accounts": {
+    "reporter": {
+      "email": "s01.reporter.1798835855565@ms.pict.edu",
+      "role": "STUDENT",
+      "room": "101"
+    },
+    "roommate": {
+      "email": "s01.roommate.1798835855565@ms.pict.edu",
+      "role": "STUDENT",
+      "room": "101"
+    },
+    "inside": {
+      "email": "s01.inside.1798835855565@example.test",
+      "role": "WARDEN",
+      "floors": [
+        "1"
+      ]
+    },
+    "outside": {
+      "email": "s01.outside.1798835855565@example.test",
+      "role": "WARDEN",
+      "floors": [
+        "2"
+      ]
+    },
+    "peer": {
+      "email": "s01.peer.1798835855565@example.test",
+      "role": "WARDEN",
+      "floors": [
+        "1"
+      ]
+    },
+    "head": {
+      "email": "s01.head.1798835855565@example.test",
+      "role": "HEADWARDEN"
+    },
+    "incharge": {
+      "email": "s01.incharge.1798835855565@example.test",
+      "role": "INCHARGE"
+    },
+    "officer": {
+      "email": "s01.officer.1798835855565@example.test",
+      "role": "SECURITY"
+    },
+    "unrelated": {
+      "email": "s01.unrelated.1798835855565@example.test",
+      "role": "STAFF"
+    }
+  },
+  "requests": [],
+  "sockets": [],
+  "results": {},
+  "records": {},
+  "error": "websocket error"
+}

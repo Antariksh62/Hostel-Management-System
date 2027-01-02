@@ -484,7 +484,9 @@ Student / operator → permitted evidence reviewers
 
 ### S01 · Student Security complaint and automatic Warden alert
 
-**Current requirement · P0**
+**Verified on the isolated replica set · P0**
+
+All seven requested S01 scenarios and one additional department-flag case passed on a local replica set. [Restored S01 evidence](reports/end-to-end-testing/restored-s01/1798836082646/results.json).
 
 The student submits a Security complaint. The complaint service stores it, attempts ordinary department routing and issues the Warden notification. The student follows the same complaint ID through assignment, resolution and feedback. A separate Security incident is optional. Earlier desk submissions retain their original tracking.
 

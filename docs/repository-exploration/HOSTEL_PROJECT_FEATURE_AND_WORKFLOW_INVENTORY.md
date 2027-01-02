@@ -1,6 +1,8 @@
 # PICT Hostel Hub — Feature and workflow inventory
 
-**S01 requirement update.** New student Security reports enter the regular complaint queue. Submission automatically alerts Wardens, and students track the normal complaint status. Reports previously submitted directly to the Security desk retain officer tracking. The desk-first findings and test results below describe the earlier review. The restored workflow awaits end-to-end verification.
+**S01 requirement update.** New student Security reports enter the regular complaint queue. Submission automatically alerts Wardens, and students track the normal complaint status. Reports previously submitted directly to the Security desk retain officer tracking. The desk-first findings and test results below describe the earlier review. All seven requested S01 scenarios and one additional department-flag case passed on a local replica set. [Restored S01 evidence](../../reports/end-to-end-testing/restored-s01/1798836082646/results.json).
+
+In the regular Staff queue, claiming a complaint records its assignment. Start work is a separate action that starts the work timer. The visible follow-up verified the complete Student and Staff lifecycle for a Security report. [Visible S01 follow-up](../../HOSTEL_MANAGEMENT_SYSTEM_COMPLETE_TESTING_DEBUGGING_AND_FIX_REPORT.md).
 
 [Master context](HOSTEL_PROJECT_MASTER_CONTEXT.md) · [Architecture](HOSTEL_PROJECT_COMPLETE_ARCHITECTURE.md) · [Codebase map](HOSTEL_PROJECT_CODEBASE_MAP.md) · [Technical findings](HOSTEL_PROJECT_TECHNICAL_FINDINGS.md)
 

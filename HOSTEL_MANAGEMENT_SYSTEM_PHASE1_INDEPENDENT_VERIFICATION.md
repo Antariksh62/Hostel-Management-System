@@ -1,6 +1,6 @@
 # PICT Hostel Management System — independent source verification
 
-**S01 requirement update.** New student Security reports enter the regular complaint queue. Submission automatically alerts Wardens, and students track the normal complaint status. Reports previously submitted directly to the Security desk retain officer tracking. The desk-first findings and test results below describe the earlier review. The restored workflow awaits end-to-end verification.
+**S01 requirement update.** New student Security reports enter the regular complaint queue. Submission automatically alerts Wardens, and students track the normal complaint status. Reports previously submitted directly to the Security desk retain officer tracking. The desk-first findings and test results below describe the earlier review. All seven requested S01 scenarios and one additional department-flag case passed on a local replica set. [Restored S01 evidence](reports/end-to-end-testing/restored-s01/1798836082646/results.json).
 
 ## 1. Verification methodology
 

@@ -381,7 +381,7 @@ exports.claimComplaint = async (req, res) => {
                     },
                     $push: {
                         statusHistory: {
-                            status: "In Progress",
+                            status: "Assigned",
                             note: `Claimed and assigned to ${staff.name}`,
                             timestamp: now,
                             actor: staff.name,

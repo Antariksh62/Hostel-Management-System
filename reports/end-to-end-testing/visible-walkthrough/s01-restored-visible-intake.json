@@ -1,0 +1,15 @@
+{
+  "id": "6b38126633aec08ae55d8d4d",
+  "room": "504",
+  "status": "Pending",
+  "lifecycle": "ROUTED",
+  "isSecurity": true,
+  "earlierDeskIntake": false,
+  "assigned": false,
+  "linkedDeskIncidents": 0,
+  "noticeRoles": [
+    "HEADWARDEN",
+    "INCHARGE",
+    "WARDEN"
+  ]
+}

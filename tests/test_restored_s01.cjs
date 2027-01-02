@@ -66,6 +66,16 @@ async function screen(who, route, required, filename) {
     },12000, "Expected visible text: "+required.join(", "));
     fs.writeFileSync(path.join(dir,filename+".png"),await driver.takeScreenshot(),"base64");
 }
+async function liveCard(title, status, filename) {
+    await driver.wait(async () => {
+        for (const card of await driver.findElements(By.css('[role="button"]'))) {
+            const lines = (await card.getText()).split("\n");
+            if (lines.includes(title) && lines.includes(status)) return true;
+        }
+        return false;
+    },15000,"Expected live student card "+status);
+    fs.writeFileSync(path.join(dir,filename+".png"),await driver.takeScreenshot(),"base64");
+}
 async function test(id, fn) {
     try { await fn(); evidence.results[id]="PASS"; }
     catch(e) { evidence.results[id]="FAIL: "+e.message; }
@@ -82,6 +92,7 @@ async function main() {
     db=mongoose.connection.db;
     assert.equal((await db.admin().command({hello:1})).setName,"hmsvisible");
     department = await db.collection("departments").findOne({code:"SECURITY"});
+    assert.ok(department && (await fetch(api+"/health")).ok, "Start and bootstrap the isolated QA API before running the suite");
     await account("reporter","STUDENT"); await account("roommate","STUDENT");
     await account("inside","WARDEN",{assignedFloors:["1"]}); await account("outside","WARDEN",{assignedFloors:["2"]});
     await account("peer","WARDEN",{assignedFloors:["1"]}); await account("head","HEADWARDEN");
@@ -113,6 +124,7 @@ async function main() {
             assert.equal(evidence.sockets.filter(e=>e.who===who && e.event==="notification:new" && creation(e)).length,1);
             assert.equal((await notes(who)).notifications.filter(creation).length,1);
             assert.ok(await unread(who)>before[who]);
+            await request(who,"GET","/api/complaints/"+report);
         }
         const notice=(await notes("inside")).notifications.find(creation);
         const count=await unread("inside"), peerCount=await unread("peer");
@@ -160,13 +172,37 @@ async function main() {
         await request("handler","POST",job+"/claim",{});
         await request("handler","POST",job+"/start",{});
         assert.equal((await complaint()).status,"In Progress");
+        await liveCard(title,"In Progress","live-in-progress");
         await request("handler","POST",job+"/complete",{resolutionNote:"Inspection complete"});
         let doc=await complaint();
         assert.equal(doc.status,"Resolved");assert.equal(doc.lifecycleState,"AWAITING_STUDENT_CONFIRMATION");
+        await request("reporter","POST","/api/complaints/"+report+"/feedback",{isSatisfied:false,text:"Follow-up inspection requested"});
+        assert.equal((await complaint()).status,"Reopened");
+        await liveCard(title,"Reopened","live-reopened");
+        await request("handler","POST",job+"/start",{});
+        await request("handler","POST",job+"/complete",{resolutionNote:"Follow-up inspection complete"});
         await request("reporter","POST","/api/complaints/"+report+"/feedback",{isSatisfied:true});
         doc=await complaint();assert.equal(doc.lifecycleState,"CONFIRMED");
         evidence.records.final={status:doc.status,lifecycle:doc.lifecycleState,history:doc.statusHistory.map(h=>h.status)};
         await screen("reporter","/student-dashboard/complaints",[title,"Resolved"],"new-resolved");
+    });
+    await test("S01-FLAGS",async()=>{
+        for (const confidential of [false,true]) {
+            const code=(confidential?"RESTRICTED_":"SAFETY_")+run;
+            const custom={_id:new mongoose.Types.ObjectId(),name:code,code,isActive:true,
+                flags:{securityDesk:true,confidential,requiresRoom:false,allowsNonResidents:true}};
+            const categoryName="Category "+code;
+            await db.collection("departments").insertOne(custom);
+            await db.collection("complaintcategories").insertOne({name:categoryName, code,departmentId:custom._id,isActive:true});
+            const {complaint:c}=await request("reporter","POST","/api/complaints",{title:categoryName,category:categoryName,description:"Synthetic category-only intake"},201);
+            assert.equal(String(c.departmentId._id),String(custom._id));
+            assert.equal(c.isSecurity,!confidential);
+            assert.equal(c.isConfidential,confidential);
+            const created=await db.collection("notifications").find({entityId:c._id,title:"New Security complaint"}).toArray();
+            assert.equal(created.length,confidential?0:3);
+            await request("inside","GET","/api/complaints/"+c._id,undefined,confidential?403:200);
+            evidence.records[code]={id:c._id,department:custom._id,confidential,security:c.isSecurity,creationAlerts:created.length};
+        }
     });
     await test("S01-OLD-01",async()=>{
         legacy={_id:new mongoose.Types.ObjectId(),title:"Earlier fixture "+run,category:"Security",description:"Historical test intake",doorNumber:"101",
@@ -196,6 +232,7 @@ async function main() {
 main().catch(e=>{evidence.error=e.message;console.error(e.message);}).finally(async()=>{
     for(const socket of sockets) socket.disconnect();
     if(driver) await driver.quit();
+    if(users.handler) await db.collection("users").updateOne({_id:users.handler._id},{$set:{isAvailable:false}});
     await mongoose.disconnect();
     fs.writeFileSync(path.join(dir,"results.json"),JSON.stringify(evidence,null,2));
     console.log(dir);

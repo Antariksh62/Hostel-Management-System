@@ -406,7 +406,6 @@ export default function StaffWork() {
                   const door = c.doorNumber || (studentObj ? studentObj.doorNumber : "General");
                   const assignedPerson = c.assignedTo;
                   const isAssignedToMe = String(assignedPerson?.id || assignedPerson?._id || assignedPerson || "") === myId;
-                  const isInProg = c.status === "In Progress" || c.status === "in_progress";
                   const isResolved = c.status === "Resolved";
 
                   return (
@@ -452,7 +451,7 @@ export default function StaffWork() {
                               className="min-h-9 text-xs bg-blue-600 hover:bg-blue-700 cursor-pointer"
                               onClick={() => handleClaimTask(c._id || c.id)}
                             >
-                              Claim & Start Work
+                              Claim work
                             </Button>
                           )}
 
@@ -474,7 +473,7 @@ export default function StaffWork() {
                           )}
 
                           {/* Staff work actions */}
-                          {isAssignedToMe && !isInProg && !isResolved && (
+                          {isAssignedToMe && !c.workStartedAt && !isResolved && (
                             <Button
                               size="sm"
                               variant="outline"

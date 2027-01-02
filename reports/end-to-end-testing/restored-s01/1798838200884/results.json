@@ -1,0 +1,586 @@
+{
+  "run": "1798838200884",
+  "accounts": {
+    "reporter": {
+      "email": "s01.reporter.1798838200884@ms.pict.edu",
+      "role": "STUDENT",
+      "room": "101"
+    },
+    "roommate": {
+      "email": "s01.roommate.1798838200884@ms.pict.edu",
+      "role": "STUDENT",
+      "room": "101"
+    },
+    "inside": {
+      "email": "s01.inside.1798838200884@example.test",
+      "role": "WARDEN",
+      "floors": [
+        "1"
+      ]
+    },
+    "outside": {
+      "email": "s01.outside.1798838200884@example.test",
+      "role": "WARDEN",
+      "floors": [
+        "2"
+      ]
+    },
+    "peer": {
+      "email": "s01.peer.1798838200884@example.test",
+      "role": "WARDEN",
+      "floors": [
+        "1"
+      ]
+    },
+    "head": {
+      "email": "s01.head.1798838200884@example.test",
+      "role": "HEADWARDEN"
+    },
+    "incharge": {
+      "email": "s01.incharge.1798838200884@example.test",
+      "role": "INCHARGE"
+    },
+    "officer": {
+      "email": "s01.officer.1798838200884@example.test",
+      "role": "SECURITY"
+    },
+    "unrelated": {
+      "email": "s01.unrelated.1798838200884@example.test",
+      "role": "STAFF"
+    },
+    "handler": {
+      "email": "s01.handler.1798838200884@example.test",
+      "role": "STAFF"
+    }
+  },
+  "requests": [
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "outside",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "peer",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "head",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "incharge",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "reporter",
+      "method": "POST",
+      "endpoint": "/api/complaints",
+      "status": 201
+    },
+    {
+      "who": "reporter",
+      "method": "POST",
+      "endpoint": "/api/complaints",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/notifications?limit=100",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 200
+    },
+    {
+      "who": "head",
+      "method": "GET",
+      "endpoint": "/api/notifications?limit=100",
+      "status": 200
+    },
+    {
+      "who": "head",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "head",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 200
+    },
+    {
+      "who": "incharge",
+      "method": "GET",
+      "endpoint": "/api/notifications?limit=100",
+      "status": 200
+    },
+    {
+      "who": "incharge",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "incharge",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/notifications?limit=100",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "peer",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "PATCH",
+      "endpoint": "/api/notifications/6b3817b901a74ce722f98a56/read",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "peer",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "peer",
+      "method": "GET",
+      "endpoint": "/api/notifications?limit=100",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/complaints/all",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/uploads/d22c4115-3c3e-454e-b77a-1bf699616733.png",
+      "status": 200
+    },
+    {
+      "who": "outside",
+      "method": "GET",
+      "endpoint": "/api/complaints/all",
+      "status": 200
+    },
+    {
+      "who": "outside",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 403
+    },
+    {
+      "who": "outside",
+      "method": "GET",
+      "endpoint": "/uploads/d22c4115-3c3e-454e-b77a-1bf699616733.png",
+      "status": 403
+    },
+    {
+      "who": "outside",
+      "method": "GET",
+      "endpoint": "/api/notifications?limit=100",
+      "status": 200
+    },
+    {
+      "who": "outside",
+      "method": "GET",
+      "endpoint": "/api/notifications/unread-count",
+      "status": 200
+    },
+    {
+      "who": "officer",
+      "method": "GET",
+      "endpoint": "/api/security/reports",
+      "status": 200
+    },
+    {
+      "who": "roommate",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 403
+    },
+    {
+      "who": "roommate",
+      "method": "GET",
+      "endpoint": "/uploads/d22c4115-3c3e-454e-b77a-1bf699616733.png",
+      "status": 403
+    },
+    {
+      "who": "roommate",
+      "method": "GET",
+      "endpoint": "/api/complaints/my-complaints",
+      "status": 200
+    },
+    {
+      "who": "unrelated",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 403
+    },
+    {
+      "who": "unrelated",
+      "method": "GET",
+      "endpoint": "/uploads/d22c4115-3c3e-454e-b77a-1bf699616733.png",
+      "status": 403
+    },
+    {
+      "who": "unrelated",
+      "method": "GET",
+      "endpoint": "/api/complaints/all",
+      "status": 200
+    },
+    {
+      "who": "inside",
+      "method": "POST",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b/admin-note",
+      "status": 200
+    },
+    {
+      "who": "reporter",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817b901a74ce722f98a4b",
+      "status": 200
+    },
+    {
+      "who": "reporter",
+      "method": "POST",
+      "endpoint": "/api/complaints",
+      "status": 201
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817ba01a74ce722f98a5c",
+      "status": 403
+    },
+    {
+      "who": "handler",
+      "method": "POST",
+      "endpoint": "/api/staff/complaint/6b3817b901a74ce722f98a4b/claim",
+      "status": 409
+    },
+    {
+      "who": "reporter",
+      "method": "POST",
+      "endpoint": "/api/complaints",
+      "status": 201
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817bd01a74ce722f98a68",
+      "status": 200
+    },
+    {
+      "who": "reporter",
+      "method": "POST",
+      "endpoint": "/api/complaints",
+      "status": 201
+    },
+    {
+      "who": "inside",
+      "method": "GET",
+      "endpoint": "/api/complaints/6b3817bd01a74ce722f98a71",
+      "status": 403
+    },
+    {
+      "who": "officer",
+      "method": "GET",
+      "endpoint": "/api/security/reports",
+      "status": 200
+    },
+    {
+      "who": "officer",
+      "method": "POST",
+      "endpoint": "/api/security/incidents",
+      "status": 201
+    },
+    {
+      "who": "officer",
+      "method": "PATCH",
+      "endpoint": "/api/security/incidents/6b3817bf01a74ce722f98a7a/status",
+      "status": 200
+    },
+    {
+      "who": "officer",
+      "method": "POST",
+      "endpoint": "/api/security/incidents/6b3817bf01a74ce722f98a7a/notes",
+      "status": 200
+    },
+    {
+      "who": "officer",
+      "method": "PATCH",
+      "endpoint": "/api/security/incidents/6b3817bf01a74ce722f98a7a/status",
+      "status": 200
+    }
+  ],
+  "sockets": [
+    {
+      "who": "head",
+      "event": "notification:new",
+      "ref": "6b3817b901a74ce722f98a4b",
+      "title": "New Security complaint",
+      "category": "COMPLAINT"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817b901a74ce722f98a4b",
+      "title": "New Security complaint",
+      "category": "COMPLAINT"
+    },
+    {
+      "who": "inside",
+      "event": "notification:new",
+      "ref": "6b3817b901a74ce722f98a4b",
+      "title": "New Security complaint",
+      "category": "COMPLAINT"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817ba01a74ce722f98a5c",
+      "title": "Confidential Anti-Ragging Update",
+      "category": "ANTI_RAGGING"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817ba01a74ce722f98a5c",
+      "title": "Confidential Anti-Ragging Update",
+      "category": "ANTI_RAGGING"
+    },
+    {
+      "who": "incharge",
+      "event": "complaint:created",
+      "ref": "6b3817ba01a74ce722f98a5c"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817ba01a74ce722f98a5c",
+      "title": "Confidential Anti-Ragging Report Filed",
+      "category": "ANTI_RAGGING"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817bd01a74ce722f98a68",
+      "title": "New Security complaint",
+      "category": "COMPLAINT"
+    },
+    {
+      "who": "head",
+      "event": "notification:new",
+      "ref": "6b3817bd01a74ce722f98a68",
+      "title": "New Security complaint",
+      "category": "COMPLAINT"
+    },
+    {
+      "who": "inside",
+      "event": "notification:new",
+      "ref": "6b3817bd01a74ce722f98a68",
+      "title": "New Security complaint",
+      "category": "COMPLAINT"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817bd01a74ce722f98a71",
+      "title": "Confidential Anti-Ragging Update",
+      "category": "ANTI_RAGGING"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817bd01a74ce722f98a71",
+      "title": "Confidential Anti-Ragging Update",
+      "category": "ANTI_RAGGING"
+    },
+    {
+      "who": "incharge",
+      "event": "complaint:created",
+      "ref": "6b3817bd01a74ce722f98a71"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "ref": "6b3817bd01a74ce722f98a71",
+      "title": "Confidential Anti-Ragging Report Filed",
+      "category": "ANTI_RAGGING"
+    },
+    {
+      "who": "inside",
+      "event": "incident:created"
+    },
+    {
+      "who": "outside",
+      "event": "incident:created"
+    },
+    {
+      "who": "head",
+      "event": "incident:created"
+    },
+    {
+      "who": "incharge",
+      "event": "incident:created"
+    },
+    {
+      "who": "incharge",
+      "event": "notification:new",
+      "title": "🚨 Security Alert [MEDIUM]: Patrol 1798838200884",
+      "category": "OPERATIONS"
+    },
+    {
+      "who": "inside",
+      "event": "incident:updated"
+    },
+    {
+      "who": "outside",
+      "event": "incident:updated"
+    },
+    {
+      "who": "head",
+      "event": "incident:updated"
+    },
+    {
+      "who": "incharge",
+      "event": "incident:updated"
+    },
+    {
+      "who": "head",
+      "event": "notification:new",
+      "title": "🚨 Security Alert [MEDIUM]: Patrol 1798838200884",
+      "category": "OPERATIONS"
+    },
+    {
+      "who": "inside",
+      "event": "incident:updated"
+    },
+    {
+      "who": "outside",
+      "event": "incident:updated"
+    },
+    {
+      "who": "head",
+      "event": "incident:updated"
+    },
+    {
+      "who": "incharge",
+      "event": "incident:updated"
+    }
+  ],
+  "results": {
+    "S01-NEW-02": "PASS",
+    "S01-NEW-03": "PASS",
+    "S01-NEW-04": "PASS",
+    "S01-PRIV-REG": "PASS",
+    "S01-NEW-01": "FAIL: handler POST /api/staff/complaint/6b3817b901a74ce722f98a4b/claim 409 Conflict: This complaint has already been claimed by or assigned to another staff member.",
+    "S01-FLAGS": "PASS",
+    "S01-OLD-01": "PASS",
+    "S01-S02-REG": "PASS"
+  },
+  "records": {
+    "initial": {
+      "id": "6b3817b901a74ce722f98a4b",
+      "status": "Pending",
+      "lifecycle": "ASSIGNED",
+      "security": true,
+      "desk": false
+    },
+    "alerts": [
+      {
+        "id": "6b3817b901a74ce722f98a55",
+        "role": "HEADWARDEN",
+        "dedupKey": "security_complaint_created_6b3817b901a74ce722f98a4b_r_HEADWARDEN"
+      },
+      {
+        "id": "6b3817b901a74ce722f98a56",
+        "role": "WARDEN",
+        "dedupKey": "security_complaint_created_6b3817b901a74ce722f98a4b_r_WARDEN"
+      },
+      {
+        "id": "6b3817b901a74ce722f98a57",
+        "role": "INCHARGE",
+        "dedupKey": "security_complaint_created_6b3817b901a74ce722f98a4b_r_INCHARGE"
+      }
+    ],
+    "SAFETY_1798838200884": {
+      "id": "6b3817bd01a74ce722f98a68",
+      "department": "6b3817bd2a6d00fd00f361bf",
+      "confidential": false,
+      "security": true,
+      "creationAlerts": 3
+    },
+    "RESTRICTED_1798838200884": {
+      "id": "6b3817bd01a74ce722f98a71",
+      "department": "6b3817bd2a6d00fd00f361c1",
+      "confidential": true,
+      "security": false,
+      "creationAlerts": 0
+    },
+    "historical": {
+      "complaint": "6b3817bd2a6d00fd00f361c3",
+      "incident": "6b3817bd2a6d00fd00f361c4",
+      "unchanged": true
+    },
+    "standalone": {
+      "id": "6b3817bf01a74ce722f98a7a",
+      "status": "RESOLVED",
+      "notes": 1
+    }
+  }
+}

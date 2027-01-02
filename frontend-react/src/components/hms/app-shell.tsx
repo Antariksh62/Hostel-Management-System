@@ -262,7 +262,7 @@ export function AppShell({
               to={item.to}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex flex-col items-center gap-1 px-2.5 py-1 text-[11px] font-medium transition-colors max-w-[80px] text-center truncate",
+                "flex min-w-0 flex-1 flex-col items-center gap-1 px-1 py-1 text-[11px] font-medium transition-colors max-w-[96px] text-center",
                 active ? "text-primary font-bold" : "text-muted-foreground hover:text-foreground"
               )}
             >

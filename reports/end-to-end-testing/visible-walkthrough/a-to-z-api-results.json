@@ -1,0 +1,158 @@
+{
+  "runId": "281495",
+  "timestamp": "2027-01-02T06:44:41.495Z",
+  "results": {
+    "ROUTING_ALL_DEPARTMENTS_NO_SECURITY_LEAK": "PASS",
+    "SECURITY_WARDEN_EMPTY_FLOORS_EDGE_CASE": "PASS",
+    "LIFECYCLE_AND_TIMING_VISIBILITY_NORMAL_AND_SECURITY": "PASS",
+    "E04_INACTIVE_DEPT_TRANSFER_AND_RETIREMENT": "PASS",
+    "E05_COMBINED_CLEARANCE_REVOCATION": "PASS",
+    "E08_ROUTING_RESILIENCE_NO_STAFF": "PASS",
+    "E11_LIVE_PERMISSION_REVOKE_COMBO": "PASS",
+    "E15_COMPLAINT_PAGING_NO_OVERLAP": "PASS",
+    "E16_OUTBOX_DRAIN_AND_SOCKET_CHECK": "PASS",
+    "E21_MALFORMED_AND_UNKNOWN_IDS": "PASS",
+    "E23_API_ONLY_ROOM_CLEAR_BEHAVIOR": "PASS"
+  },
+  "details": {
+    "ROUTING_ALL_DEPARTMENTS_NO_SECURITY_LEAK": {
+      "Plumbing": {
+        "id": "6b389cddd9c714ea0f254f27",
+        "departmentId": "6b36c8d39f9f3c407edff793",
+        "isSecurity": false,
+        "isConfidential": false,
+        "secAlerts": 0,
+        "lifecycleState": "ASSIGNED"
+      },
+      "Electrical": {
+        "id": "6b389cded9c714ea0f254f2f",
+        "departmentId": "6b36c8d39f9f3c407edff7bd",
+        "isSecurity": false,
+        "isConfidential": false,
+        "secAlerts": 0,
+        "lifecycleState": "ASSIGNED"
+      },
+      "Workshop": {
+        "id": "6b389cded9c714ea0f254f37",
+        "departmentId": "6b36c8d39f9f3c407edff7db",
+        "isSecurity": false,
+        "isConfidential": false,
+        "secAlerts": 0,
+        "lifecycleState": "ROUTED"
+      },
+      "Cleaning": {
+        "id": "6b389cded9c714ea0f254f3e",
+        "departmentId": "6b36c8d39f9f3c407edff7fe",
+        "isSecurity": false,
+        "isConfidential": false,
+        "secAlerts": 0,
+        "lifecycleState": "ROUTED"
+      },
+      "Wi-Fi": {
+        "id": "6b389cded9c714ea0f254f45",
+        "departmentId": "6b36c8d39f9f3c407edff813",
+        "isSecurity": false,
+        "isConfidential": false,
+        "secAlerts": 0,
+        "lifecycleState": "ASSIGNED"
+      },
+      "CustomNonSec": {
+        "id": "6b389cded9c714ea0f254f4e",
+        "departmentId": "6b389cddacdfecb43e8d1cb5",
+        "isSecurity": false,
+        "isConfidential": false,
+        "secAlerts": 0,
+        "lifecycleState": "ROUTED"
+      },
+      "Security": {
+        "id": "6b389cdfd9c714ea0f254f55",
+        "departmentId": "6b36c8d39f9f3c407edff822",
+        "isSecurity": true,
+        "isConfidential": false,
+        "secAlerts": 3,
+        "lifecycleState": "ROUTED"
+      },
+      "Anti-Ragging": {
+        "id": "6b389cdfd9c714ea0f254f5e",
+        "departmentId": "6b36c8d49f9f3c407edff82f",
+        "isSecurity": false,
+        "isConfidential": true,
+        "secAlerts": 0,
+        "lifecycleState": "ROUTED"
+      }
+    },
+    "SECURITY_WARDEN_EMPTY_FLOORS_EDGE_CASE": {
+      "wardenF1_status": 200,
+      "wardenF2_status": 403,
+      "wardenEmpty_status": 200,
+      "note": "CONFIRMED EDGE CASE: A Warden with empty assignedFloors=[] and assignedBlocks=[] CAN view a Floor-1 Security complaint (no floor filter applied when prefixes.length === 0 in complaintVisibility.js)."
+    },
+    "LIFECYCLE_AND_TIMING_VISIBILITY_NORMAL_AND_SECURITY": {
+      "Electrical": {
+        "id": "6b389cded9c714ea0f254f2f",
+        "finalStatus": "Confirmed",
+        "hasSlaDueAt": true,
+        "hasAckDeadline": true,
+        "hasWorkStartedAt": true,
+        "internalNoteHiddenFromStudent": true
+      },
+      "Security": {
+        "id": "6b389cdfd9c714ea0f254f55",
+        "finalStatus": "Confirmed",
+        "hasSlaDueAt": true,
+        "hasAckDeadline": true,
+        "hasWorkStartedAt": true,
+        "internalNoteHiddenFromStudent": true
+      }
+    },
+    "E04_INACTIVE_DEPT_TRANSFER_AND_RETIREMENT": {
+      "transferStatus": 409,
+      "preservedDept": "6b36c8d39f9f3c407edff793"
+    },
+    "E05_COMBINED_CLEARANCE_REVOCATION": {
+      "grantStatus": 201,
+      "duringStatus": 200,
+      "afterCasesStatus": 403,
+      "afterDetailStatus": 403
+    },
+    "E08_ROUTING_RESILIENCE_NO_STAFF": {
+      "id": "6b389ce2d9c714ea0f254fba",
+      "assignedTo": null,
+      "lifecycleState": "ROUTED",
+      "status": "Pending"
+    },
+    "E11_LIVE_PERMISSION_REVOKE_COMBO": {
+      "beforeStatus": 200,
+      "afterStatus": 403
+    },
+    "E15_COMPLAINT_PAGING_NO_OVERLAP": {
+      "page1Count": 2,
+      "page2Count": 2,
+      "overlap": 0
+    },
+    "E16_OUTBOX_DRAIN_AND_SOCKET_CHECK": {
+      "socketConnected": true,
+      "outboxEndpointStatus": 404
+    },
+    "E21_MALFORMED_AND_UNKNOWN_IDS": {
+      "/api/complaints/not-an-id": 400,
+      "/api/complaints/6b389ce3acdfecb43e8d1cba": 404,
+      "/api/security/reports/not-an-id": 404,
+      "/api/security/reports/6b389ce3acdfecb43e8d1cba": 404,
+      "/api/anti-ragging/cases/not-an-id": 400,
+      "/api/anti-ragging/cases/6b389ce3acdfecb43e8d1cba": 404
+    },
+    "E23_API_ONLY_ROOM_CLEAR_BEHAVIOR": {
+      "httpStatus": 400,
+      "message": "Valid 10-digit mobile number is required",
+      "doorNumberAfter": "101"
+    }
+  },
+  "bugsFound": [
+    {
+      "id": "OBS-WARDEN-EMPTY-FLOOR",
+      "severity": "Medium (Policy/Scoping)",
+      "detail": "CONFIRMED EDGE CASE: A Warden with empty assignedFloors=[] and assignedBlocks=[] CAN view a Floor-1 Security complaint (no floor filter applied when prefixes.length === 0 in complaintVisibility.js)."
+    }
+  ]
+}

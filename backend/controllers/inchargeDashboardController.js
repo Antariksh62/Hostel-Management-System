@@ -1030,11 +1030,11 @@ exports.getAnnouncements = async (req, res) => {
 
 exports.createAnnouncement = async (req, res) => {
     try {
-        const { title, body, targetRole = "ALL", priority = "NORMAL", pinned = false } = req.body;
+        const { title, body, targetRole = "ALL", targetDepartmentIds = [], targetFloors = [], targetBlocks = [], targetRoomRange = { from: "", to: "" }, priority = "NORMAL", isEmergency = false, isPublished = true, startsAt = null, expiresAt = null, pinned = false } = req.body;
         if (!title || !body) return res.status(400).json({ message: "Title and body are required" });
         // JWT stores 'id' not '_id'
         const createdBy = req.user.id || req.user._id;
-        const ann = await Announcement.create({ title, body, targetRole, priority, pinned, createdBy });
+        const ann = await Announcement.create({ title, body, targetRole, targetDepartmentIds, targetFloors, targetBlocks, targetRoomRange, priority, isEmergency, isPublished, startsAt, expiresAt, pinned, createdBy });
         const populated = await Announcement.findById(ann._id).populate("createdBy", "name role");
         res.status(201).json(populated);
     } catch (err) {

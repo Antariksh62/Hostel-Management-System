@@ -1,0 +1,437 @@
+{
+  "run": "1798838481770",
+  "passed": 86,
+  "failed": 0,
+  "checks": [
+    {
+      "id": "UNAUTH /api/complaints/my-complaints",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "UNAUTH /api/complaints/all",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "UNAUTH /api/security/reports",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "UNAUTH /api/anti-ragging/cases",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "UNAUTH /api/admin/departments",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "UNAUTH /api/residents",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "E21-BAD /api/complaints/not-an-object-id",
+      "ok": true,
+      "detail": "HTTP 400"
+    },
+    {
+      "id": "E21-BAD /api/residents/not-an-object-id",
+      "ok": true,
+      "detail": "HTTP 400"
+    },
+    {
+      "id": "E21-404 /api/complaints/6b3818d156954fdda893ba3c",
+      "ok": true,
+      "detail": "HTTP 404"
+    },
+    {
+      "id": "E21-404 /api/residents/6b3818d156954fdda893ba3c",
+      "ok": true,
+      "detail": "HTTP 404"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x STAFF",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x WARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x SECURITY",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC MAIN_ADMIN_USERS x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x STAFF",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x WARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x SECURITY",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ADMISSIONS_LIST x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x STAFF",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x WARDEN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x SECURITY",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC RESIDENTS_LIST x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x STAFF",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x WARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x SECURITY",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC SECURITY_REPORTS x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x STAFF",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x WARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x SECURITY",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC ANTIRAGGING_CASES x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x STAFF",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x WARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x INCHARGE",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x SECURITY",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC WIFI_QUEUE x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x STAFF",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x WARDEN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x SECURITY",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_1 x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x STUDENT",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x STAFF",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x WARDEN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x HEADWARDEN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x MAIN_ADMIN",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x WIFI_INCHARGE",
+      "ok": true,
+      "detail": "expected 200, got 200"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x SECURITY",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "RBAC STAFF_PREFIX_2 x ANTI_RAGGING",
+      "ok": true,
+      "detail": "expected 401/403, got 403"
+    },
+    {
+      "id": "STAFF_PREFIX_PARITY",
+      "ok": true,
+      "detail": "200 vs 200"
+    },
+    {
+      "id": "S01_HISTORICAL_PRESENT",
+      "ok": true,
+      "detail": "earlierDesk=6, linkedIncidents=5"
+    },
+    {
+      "id": "C08_AWAITING_PRESERVED",
+      "ok": true,
+      "detail": "awaitingConfirmation=6"
+    },
+    {
+      "id": "E15_COMPLAINT_PAGING_NO_OVERLAP",
+      "ok": true,
+      "detail": "p1=2, p2=2, overlap=0"
+    }
+  ]
+}

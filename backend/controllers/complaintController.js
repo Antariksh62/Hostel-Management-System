@@ -2460,10 +2460,28 @@ exports.changeDepartment = async (req, res) => {
             });
         }
 
+        const targetFlags = getDepartmentFlags(dept);
+        const alreadyConfidential = Boolean(complaint.isConfidential || complaint.isAntiRagging);
+        if (targetFlags.confidential && !alreadyConfidential) {
+            return res.status(409).json({
+                message: "Confidential departments require confidential intake and cannot receive ordinary complaints.",
+                code: "CONFIDENTIAL_TRANSFER_BLOCKED"
+            });
+        }
+        if (alreadyConfidential && !targetFlags.confidential) {
+            return res.status(409).json({
+                message: "Confidential Anti-Ragging reports cannot be transferred to a regular department.",
+                code: "CONFIDENTIAL_TRANSFER_BLOCKED"
+            });
+        }
+
         const previousDept = complaint.departmentId;
         complaint.departmentId = dept._id;
         complaint.assignedTo = null; // Unassign from previous staff since department changed
         complaint.lifecycleState = "ROUTED";
+        if (!alreadyConfidential) {
+            complaint.isSecurity = Boolean(targetFlags.securityDesk);
+        }
         complaint.statusHistory.push({
             status: complaint.status,
             actor: req.user.name || "Main Admin",
