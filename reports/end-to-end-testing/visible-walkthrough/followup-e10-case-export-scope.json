@@ -1,0 +1,50 @@
+{
+  "workflow": "S05/E10",
+  "caseId": "6b38b25c9d79bdfa24983e6b",
+  "method": "Genuine role sessions calling the normal export endpoint on a synthetic case",
+  "rows": [
+    {
+      "role": "MAIN_ADMIN",
+      "actual": 200,
+      "expected": 200,
+      "reportMatches": true,
+      "ok": true
+    },
+    {
+      "role": "INCHARGE",
+      "actual": 200,
+      "expected": 200,
+      "reportMatches": true,
+      "ok": true
+    },
+    {
+      "role": "HEADWARDEN",
+      "actual": 403,
+      "expected": 403,
+      "reportMatches": false,
+      "ok": true
+    },
+    {
+      "role": "WARDEN in scope",
+      "actual": 403,
+      "expected": 403,
+      "reportMatches": false,
+      "ok": true
+    },
+    {
+      "role": "STAFF",
+      "actual": 403,
+      "expected": 403,
+      "reportMatches": false,
+      "ok": true
+    },
+    {
+      "role": "STUDENT",
+      "actual": 403,
+      "expected": 403,
+      "reportMatches": false,
+      "ok": true
+    }
+  ],
+  "exportAudits": 2
+}

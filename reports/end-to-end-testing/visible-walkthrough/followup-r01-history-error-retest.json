@@ -1,0 +1,16 @@
+{
+  "workflow": "R01",
+  "residentId": "6b38b0a59d79bdfa24983e14",
+  "loadingWasVisible": true,
+  "failureHasNoZero": true,
+  "retriedFromSameDrawer": true,
+  "recoveredExpected": true,
+  "recoveredSummary": {
+    "activeCount": 2,
+    "reopenedCount": 0,
+    "resolvedCount": 1,
+    "total": 3
+  },
+  "restAndDrawerAgree": true,
+  "fixtureChange": "Department retirement added an authorized Security complaint for the same resident after the original one-active-row observation."
+}

@@ -1,0 +1,38 @@
+{
+  "workflow": "G12",
+  "method": "Main Admin legitimate API snapshot of one synthetic operational cohort",
+  "departmentId": "6b38fb07db7914dba8248d89",
+  "fixtureIds": [
+    "6b38fb07db7914dba8248d8a",
+    "6b38fb07db7914dba8248d8b",
+    "6b38fb07db7914dba8248d8c",
+    "6b38fb07db7914dba8248d8d",
+    "6b38fb07db7914dba8248d8e",
+    "6b38fb07db7914dba8248d8f"
+  ],
+  "tests": [
+    {
+      "mode": "incoming",
+      "http": 200,
+      "chartTotal": 5,
+      "detailTotal": 4,
+      "detailIds": [
+        "6b38fb07db7914dba8248d8a",
+        "6b38fb07db7914dba8248d8c",
+        "6b38fb07db7914dba8248d8d",
+        "6b38fb07db7914dba8248d8e"
+      ]
+    },
+    {
+      "mode": "open",
+      "http": 200,
+      "chartTotal": 4,
+      "detailTotal": 3,
+      "detailIds": [
+        "6b38fb07db7914dba8248d8a",
+        "6b38fb07db7914dba8248d8c",
+        "6b38fb07db7914dba8248d8d"
+      ]
+    }
+  ]
+}

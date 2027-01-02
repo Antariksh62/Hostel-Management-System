@@ -1,0 +1,22 @@
+{
+  "workflow": "R01/D04",
+  "residentId": "6b38b0a59d79bdfa24983e14",
+  "method": "Visible Warden browsers for the scoped retired-to-Security ticket in room 104",
+  "roles": [
+    {
+      "floor": "1",
+      "canOpen": true,
+      "scopeSecurity": true,
+      "ordinaryExcluded": true,
+      "empty": false
+    },
+    {
+      "floor": "2",
+      "canOpen": true,
+      "scopeSecurity": false,
+      "ordinaryExcluded": true,
+      "empty": true
+    }
+  ],
+  "passed": true
+}

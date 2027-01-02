@@ -1,0 +1,14 @@
+{
+  "workflow": "R01/E15",
+  "editedGone": true,
+  "incompleteResetPageOne": true,
+  "compoundFilter": {
+    "status": 200,
+    "total": 1,
+    "cutoffProvided": true,
+    "onlyEdited": true
+  },
+  "invalidCutoffStatus": 400,
+  "completeProfileCountBefore": 18,
+  "completeProfileCountAfter": 17
+}

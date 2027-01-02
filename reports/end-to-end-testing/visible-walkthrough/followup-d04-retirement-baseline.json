@@ -1,0 +1,51 @@
+{
+  "workflow": "D04",
+  "fixtures": {
+    "bad": {
+      "dep": "6b38b0f99d79bdfa24983e1b",
+      "open": "6b38b0f99d79bdfa24983e1f",
+      "historical": "6b38b0f99d79bdfa24983e20",
+      "cat": "6b38b0f99d79bdfa24983e21"
+    },
+    "good": {
+      "dep": "6b38b0f99d79bdfa24983e1c",
+      "open": "6b38b0f99d79bdfa24983e22",
+      "historical": "6b38b0f99d79bdfa24983e23",
+      "cat": "6b38b0f99d79bdfa24983e24"
+    }
+  },
+  "targets": {
+    "ordinary1": "6b38b0f99d79bdfa24983e1b",
+    "ordinary2": "6b38b0f99d79bdfa24983e1c",
+    "security": "6b38b0f99d79bdfa24983e1d",
+    "confidential": "6b38b0f99d79bdfa24983e1e"
+  },
+  "observed": {
+    "blocked": {
+      "status": 200,
+      "active": false,
+      "lifecycle": "RETIRED",
+      "openDept": "6b38b0f99d79bdfa24983e1e",
+      "assigned": false,
+      "security": false,
+      "confidential": false,
+      "historicalDept": "6b38b0f99d79bdfa24983e1b",
+      "historicalStatus": "CONFIRMED",
+      "categoryActive": false,
+      "categoryDept": "6b38b0f99d79bdfa24983e1b"
+    },
+    "security": {
+      "status": 200,
+      "active": false,
+      "lifecycle": "RETIRED",
+      "openDept": "6b38b0f99d79bdfa24983e1d",
+      "assigned": false,
+      "security": false,
+      "confidential": false,
+      "historicalDept": "6b38b0f99d79bdfa24983e1c",
+      "historicalStatus": "CONFIRMED",
+      "categoryActive": true,
+      "categoryDept": "6b38b0f99d79bdfa24983e1d"
+    }
+  }
+}

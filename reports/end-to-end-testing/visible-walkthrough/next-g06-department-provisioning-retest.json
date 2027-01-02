@@ -1,0 +1,57 @@
+{
+  "workflow": [
+    "D01",
+    "G06"
+  ],
+  "method": "Visible Chrome, authenticated REST and synthetic MongoDB",
+  "department": {
+    "id": "6b393ebdb10ee7553dfb71d8",
+    "code": "METER_CAL_13711637",
+    "category": "Meter calibration requests 13711637",
+    "supervisor": "6b393f7d5122c551fcf54a48"
+  },
+  "batch": {
+    "valid": 4,
+    "invalid": 1,
+    "existing": 1,
+    "initialImported": 3,
+    "retriedWifiImported": 1,
+    "allActiveSignedIn": true,
+    "previewReadOnly": true,
+    "existingUnchanged": true,
+    "unsupportedWardenAbsent": true
+  },
+  "staff": [
+    {
+      "email": "meter-a-13711637@example.test",
+      "path": "/staff-dashboard",
+      "departmentCode": "METER_CAL_13711637",
+      "assignedRecord": "6b39400dd0921b0fcafb3c31",
+      "rendered": true,
+      "detailOpened": true
+    },
+    {
+      "email": "meter-b-13711637@example.test",
+      "path": "/staff-dashboard",
+      "departmentCode": "METER_CAL_13711637",
+      "assignedRecord": "6b39402bd0921b0fcafb3c32",
+      "rendered": true,
+      "persistedAction": "In Progress"
+    }
+  ],
+  "wifi": {
+    "id": "6b393fc6fc8ebc2e77f07798",
+    "department": "WIFI",
+    "route": "/wifi-dashboard",
+    "queueHttp": 200,
+    "ticketId": "6b394032d0921b0fcafb3c33",
+    "savedStatus": "In Progress",
+    "unrelatedMeterTicketAbsent": true
+  },
+  "inactive": {
+    "reason": "Your account has been deactivated. Please contact Administration.",
+    "path": "/",
+    "credentialMatches": true
+  },
+  "ordinaryStaffWifiHttp": 403
+}

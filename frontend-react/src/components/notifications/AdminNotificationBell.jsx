@@ -41,7 +41,7 @@ const cleanNotificationTitle = (title) => {
 
 export default function AdminNotificationBell({ className }) {
   const { user } = useContext(AuthContext);
-  const { socket } = useSocket();
+  const { socket, isConnected } = useSocket();
   const navigate = useNavigate();
   const { t } = useTranslation();
 
@@ -52,6 +52,7 @@ export default function AdminNotificationBell({ className }) {
   const [activeTab, setActiveTab] = useState("all"); // "all" | "unread"
 
   const dropdownRef = useRef(null);
+  const hasConnected = useRef(false);
 
     const getLocalizedTitle = (notif) => {
     if (!notif?.title) return "";
@@ -88,6 +89,12 @@ export default function AdminNotificationBell({ className }) {
   useEffect(() => {
     fetchNotifications();
   }, [fetchNotifications]);
+
+  useEffect(() => {
+    if (!isConnected) return;
+    if (hasConnected.current) fetchNotifications();
+    hasConnected.current = true;
+  }, [isConnected, fetchNotifications]);
 
   // Real-time socket event subscription
   useEffect(() => {

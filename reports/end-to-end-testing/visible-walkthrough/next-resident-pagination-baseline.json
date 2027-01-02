@@ -1,0 +1,13 @@
+{
+  "workflow": "R01/E15",
+  "scope": "Head Warden Resident Directory browser search with one new matching registration during traversal",
+  "firstPageCount": 15,
+  "secondPageCount": 3,
+  "totals": [
+    17,
+    18
+  ],
+  "overlap": [
+    "Cohort Cedar 1798896090578 14"
+  ]
+}

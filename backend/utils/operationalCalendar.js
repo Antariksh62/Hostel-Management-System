@@ -10,6 +10,8 @@ const DEFAULT_CALENDAR = Object.freeze({
     endMinutes: 18 * 60,
     holidays: []
 });
+const MINUTE_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
 
 const SHIFT_WINDOWS = {
     MORNING: [6 * 60, 14 * 60],
@@ -19,11 +21,17 @@ const SHIFT_WINDOWS = {
 
 function normalizeCalendar(input) {
     const src = input || {};
-    const days = Array.isArray(src.workingDays) ? src.workingDays.map(Number).filter((d) => d >= 0 && d <= 6) : DEFAULT_CALENDAR.workingDays;
+    const days = Array.isArray(src.workingDays)
+        ? src.workingDays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+        : DEFAULT_CALENDAR.workingDays;
+    const startMinutes = Number(src.startMinutes ?? DEFAULT_CALENDAR.startMinutes);
+    const endMinutes = Number(src.endMinutes ?? DEFAULT_CALENDAR.endMinutes);
+    const validHours = Number.isInteger(startMinutes) && Number.isInteger(endMinutes)
+        && startMinutes >= 0 && endMinutes <= 1440 && startMinutes < endMinutes;
     return {
         workingDays: days.length ? [...new Set(days)] : [...DEFAULT_CALENDAR.workingDays],
-        startMinutes: Number.isFinite(Number(src.startMinutes)) ? Number(src.startMinutes) : DEFAULT_CALENDAR.startMinutes,
-        endMinutes: Number.isFinite(Number(src.endMinutes)) ? Number(src.endMinutes) : DEFAULT_CALENDAR.endMinutes,
+        startMinutes: validHours ? startMinutes : DEFAULT_CALENDAR.startMinutes,
+        endMinutes: validHours ? endMinutes : DEFAULT_CALENDAR.endMinutes,
         holidays: Array.isArray(src.holidays) ? src.holidays.map(String) : []
     };
 }
@@ -49,37 +57,44 @@ function isBusinessInstant(date, calendar) {
     return parts.minutes >= cal.startMinutes && parts.minutes < cal.endMinutes;
 }
 
+function startOfIstDay(timestamp) {
+    return Math.floor((timestamp + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS;
+}
+
+function workingWindow(dayStart, calendar) {
+    const weekday = new Date(dayStart + IST_OFFSET_MS).getUTCDay();
+    if (!calendar.workingDays.includes(weekday) || calendar.holidays.includes(getISTDateKey(dayStart))) return null;
+    return [dayStart + calendar.startMinutes * MINUTE_MS, dayStart + calendar.endMinutes * MINUTE_MS];
+}
+
 /** Minutes of business time between two instants (holidays and off-hours excluded). */
 function businessMinutesBetween(from, to, calendar) {
     const start = new Date(from).getTime();
     const end = new Date(to).getTime();
     if (end <= start) return 0;
     const cal = normalizeCalendar(calendar);
-    let minutes = 0;
-    // Walk hour by hour, then the remainder, so a multi-day SLA stays cheap.
-    let cursor = start;
-    while (cursor < end) {
-        const step = Math.min(60 * 60 * 1000, end - cursor);
-        if (isBusinessInstant(new Date(cursor), cal)) minutes += step / 60000;
-        cursor += step;
+    let elapsed = 0;
+    for (let day = startOfIstDay(start); day < end; day += DAY_MS) {
+        const window = workingWindow(day, cal);
+        if (window) elapsed += Math.max(0, Math.min(end, window[1]) - Math.max(start, window[0]));
     }
-    return minutes;
+    return elapsed / MINUTE_MS;
 }
 
 /** Wall-clock instant at which `minutes` of business time will have elapsed. */
 function addBusinessMinutes(from, minutes, calendar) {
-    const target = Math.max(0, Number(minutes) || 0);
-    if (target === 0) return new Date(from);
+    const start = new Date(from).getTime();
+    let remaining = Number(minutes) * MINUTE_MS;
+    if (!Number.isFinite(start) || !Number.isFinite(remaining) || remaining <= 0) return new Date(start);
     const cal = normalizeCalendar(calendar);
-    let cursor = new Date(from).getTime();
-    let left = target;
-    const limit = cursor + 120 * 24 * 60 * 60 * 1000;
-    while (left > 0 && cursor < limit) {
-        const stepMin = Math.min(60, left);
-        if (isBusinessInstant(new Date(cursor), cal)) left -= stepMin;
-        cursor += stepMin * 60000;
+    for (let day = startOfIstDay(start); ; day += DAY_MS) {
+        const window = workingWindow(day, cal);
+        if (!window) continue;
+        const cursor = Math.max(start, window[0]);
+        const available = Math.max(0, window[1] - cursor);
+        if (remaining <= available) return new Date(cursor + remaining);
+        remaining -= available;
     }
-    return new Date(cursor);
 }
 
 /** GENERAL and ON_CALL cover every hour. NIGHT wraps past midnight. */

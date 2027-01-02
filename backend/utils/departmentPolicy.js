@@ -33,6 +33,21 @@ function getDepartmentFlags(dept) {
     return flags;
 }
 
+function getComplaintTransferPolicy(complaint, targetFlags) {
+    const confidential = Boolean(complaint.isConfidential || complaint.isAntiRagging);
+    if (targetFlags.confidential !== confidential) {
+        return {
+            error: {
+                message: confidential
+                    ? "Confidential Anti-Ragging reports cannot be transferred to a regular department."
+                    : "Confidential departments require confidential intake and cannot receive ordinary complaints.",
+                code: "CONFIDENTIAL_TRANSFER_BLOCKED"
+            }
+        };
+    }
+    return { isSecurity: confidential ? undefined : Boolean(targetFlags.securityDesk) };
+}
+
 /** IDs of every department whose complaints fall under the confidentiality barrier. */
 async function getConfidentialDepartmentIds() {
     const Department = require("../models/Department");
@@ -175,6 +190,7 @@ module.exports = {
     FLAG_KEYS,
     SYSTEM_DEPARTMENT_FLAGS,
     getDepartmentFlags,
+    getComplaintTransferPolicy,
     getConfidentialDepartmentIds,
     validateDepartmentPolicy,
     diffConfig

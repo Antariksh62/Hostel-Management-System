@@ -1,0 +1,7 @@
+{
+  "workflow": "E15",
+  "method": "Change a synthetic Pending record on page two, then navigate Previous and Next in visible Chrome",
+  "databaseStatus": "Resolved",
+  "displayedTotal": "Showing page 2 of 2 (27 total records)",
+  "staleRecordStillDisplayed": true
+}

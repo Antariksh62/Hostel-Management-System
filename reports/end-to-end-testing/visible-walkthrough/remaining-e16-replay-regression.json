@@ -1,0 +1,20 @@
+{
+  "workflow": "E16",
+  "reason": "Student reconnect patch shares comparison with complaint socket updates",
+  "replayCases": [
+    {
+      "type": "complaint:status-updated",
+      "received": true,
+      "cardKept": true,
+      "drain": 200,
+      "outbox": "DELIVERED"
+    },
+    {
+      "type": "complaint:assigned",
+      "received": true,
+      "cardKept": true,
+      "drain": 200,
+      "outbox": "DELIVERED"
+    }
+  ]
+}

@@ -21,9 +21,10 @@ const SecurityIncident = require("../models/SecurityIncident");
 const AntiRaggingCase = require("../models/AntiRaggingCase");
 const { disconnectUserSockets, emitStaffWorkScopeChanged } = require("../socket");
 const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
-const { getDepartmentFlags, getConfidentialDepartmentIds, validateDepartmentPolicy, diffConfig } = require("../utils/departmentPolicy");
+const { getDepartmentFlags, getComplaintTransferPolicy, getConfidentialDepartmentIds, validateDepartmentPolicy, diffConfig } = require("../utils/departmentPolicy");
 const { escapeRegex } = require("../utils/sanitize");
 const { complaintVisibility } = require("../services/complaintVisibility");
+const { applyPageSnapshot } = require("../utils/pageSnapshot");
 const { auditVisibility } = require("../services/auditVisibility");
 const { findAnnouncementAudience, emitAnnouncement } = require("../services/announcementAudience");
 
@@ -1103,7 +1104,10 @@ exports.removeStaffFromDepartment = async (req, res) => {
         staff.authorizedDepartments = (staff.authorizedDepartments || []).filter(dId => String(dId) !== String(dept._id));
         if (String(dept.supervisor) === String(staff._id)) {
             dept.supervisor = null;
-            staff.isSupervisor = false;
+            staff.isSupervisor = Boolean(await Department.exists({
+                _id: { $ne: dept._id },
+                supervisor: staff._id
+            }));
             await dept.save();
         }
         await staff.save();
@@ -1455,7 +1459,7 @@ exports.previewStaffImport = async (req, res) => {
 exports.commitStaffImport = async (req, res) => {
     try {
         const { rows, confirmImport, defaultDepartmentId } = req.body;
-        if (confirmImport !== true) {
+        if (req.file ? confirmImport !== "true" : confirmImport !== true) {
             return res.status(400).json({ message: "Explicit confirmation is required before importing staff records." });
         }
 
@@ -1463,12 +1467,21 @@ exports.commitStaffImport = async (req, res) => {
         const canonicalDepartments = rawDepts.filter(d => !isSyntheticDeptRecord(d));
 
         const actor = { id: req.user.id, name: req.user.name || "Administrator", role: req.user.role, email: req.user.email };
-        const result = await staffImportService.commitStaffImport({
-            rows,
+        const options = {
             defaultDepartmentId: defaultDepartmentId || null,
             canonicalDepartments,
             actor
-        });
+        };
+        const result = req.file
+            ? await staffImportService.commitStaffImportFile({
+                ...options,
+                buffer: req.file.buffer,
+                originalname: req.file.originalname,
+                sheetName: req.body.sheetName || null,
+                customMappings: req.body.mappings ? JSON.parse(req.body.mappings) : null,
+                rowNumbers: JSON.parse(req.body.rowNumbers || "[]")
+            })
+            : await staffImportService.commitStaffImport({ ...options, rows });
 
         res.status(201).json({
             success: true,
@@ -1752,6 +1765,8 @@ exports.getGlobalMonitoringFeed = async (req, res) => {
             filter.$and = andClauses;
         }
 
+        const snapshotAt = applyPageSnapshot(filter, req.query.snapshotAt);
+        if (!snapshotAt) return res.status(400).json({ message: "Invalid complaint page snapshot" });
         const pageNum = Math.max(1, Number(page) || 1);
         const limitNum = Math.min(100, Math.max(1, Number(limit) || 50));
         const skip = (pageNum - 1) * limitNum;
@@ -1761,7 +1776,7 @@ exports.getGlobalMonitoringFeed = async (req, res) => {
                 .populate("studentId", "name email prn doorNumber mobileNumber")
                 .populate("assignedTo", "name email staffRole")
                 .populate("departmentId", "name code")
-                .sort({ createdAt: -1 })
+                .sort({ createdAt: -1, _id: -1 })
                 .skip(skip)
                 .limit(limitNum)
                 .lean(),
@@ -1773,6 +1788,7 @@ exports.getGlobalMonitoringFeed = async (req, res) => {
             total,
             page: pageNum,
             pages: Math.max(1, Math.ceil(total / limitNum)),
+            snapshotAt,
             complaints
         });
     } catch (err) {
@@ -3741,8 +3757,7 @@ exports.adminResetUserPassword = async (req, res) => {
 };
 
 // ─── IST DATE RANGE HELPER FOR ANALYTICS ────────────────────────────────────
-function resolveIstDateRange(range = "14d", startParam = null, endParam = null) {
-    const now = new Date();
+function resolveIstDateRange(range = "14d", startParam = null, endParam = null, now = new Date()) {
     const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
     const istNow = new Date(now.getTime() + IST_OFFSET_MS);
 
@@ -3801,10 +3816,6 @@ exports.getDepartmentComplaintAnalytics = async (req, res) => {
             limit = "10"
         } = req.query;
 
-        const now = new Date();
-        const overdueCutoff = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-        const { rangeKey, startDate, endDate } = resolveIstDateRange(range, startParam, endParam);
-
         // Fetch canonical operational departments (exclude synthetic QA/test records)
         const rawDepts = await Department.find().sort({ isSystem: -1, name: 1 }).lean();
         const depts = rawDepts.filter(d => !isSyntheticDeptRecord(d));
@@ -3813,18 +3824,27 @@ exports.getDepartmentComplaintAnalytics = async (req, res) => {
         const matchStage = {
             departmentId: { $in: deptIds }
         };
+        const hasDrilldown = Boolean(departmentId && mongoose.Types.ObjectId.isValid(departmentId));
+        const snapshotAt = hasDrilldown ? applyPageSnapshot(matchStage, req.query.snapshotAt) : null;
+        if (hasDrilldown && !snapshotAt) return res.status(400).json({ message: "Invalid complaint page snapshot" });
+        const now = snapshotAt ? new Date(snapshotAt) : new Date();
+        const overdueCutoff = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+        const { rangeKey, startDate, endDate } = resolveIstDateRange(range, startParam, endParam, now);
+
         if (startDate || endDate) {
             matchStage.createdAt = {};
             if (startDate) matchStage.createdAt.$gte = startDate;
             if (endDate) matchStage.createdAt.$lte = endDate;
         }
         if (mode === "open") {
-            matchStage.status = { $in: ["Pending", "In Progress", "Reopened"] };
-            matchStage.lifecycleState = { $nin: ["RESOLVED", "AWAITING_STUDENT_CONFIRMATION", "CONFIRMED", "CLOSED"] };
+            Object.assign(matchStage, openDepartmentJobs(matchStage.departmentId));
         }
+        matchStage.$and = [...(matchStage.$and || []), await complaintVisibility(req.user)];
+        // Aggregation does not cast the viewer's user ID and other scope conditions.
+        const scopedMatch = Complaint.find(matchStage).cast(Complaint);
 
         const aggRows = await Complaint.aggregate([
-            { $match: matchStage },
+            { $match: scopedMatch },
             {
                 $project: {
                     departmentId: 1,
@@ -3919,25 +3939,20 @@ exports.getDepartmentComplaintAnalytics = async (req, res) => {
 
         // Optional Department Drill-Down (filtered by BOTH departmentId AND date range)
         let drilldown = null;
-        if (departmentId && mongoose.Types.ObjectId.isValid(departmentId)) {
+        if (hasDrilldown) {
             const selectedDept = deptStats.find(d => String(d.id) === String(departmentId));
             if (selectedDept) {
                 const parsedPage = Math.max(parseInt(page, 10) || 1, 1);
                 const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 50);
                 const skip = (parsedPage - 1) * parsedLimit;
 
-                const drillMatch = {
-                    ...matchStage,
-                    departmentId: new mongoose.Types.ObjectId(departmentId)
-                };
-
-                const visibility = await complaintVisibility(req.user);
+                const drillMatch = { ...scopedMatch, departmentId: new mongoose.Types.ObjectId(departmentId) };
                 const [drillTotal, drillDocs] = await Promise.all([
-                    Complaint.countDocuments({ $and: [drillMatch, visibility] }),
-                    Complaint.find({ $and: [drillMatch, visibility] })
+                    Complaint.countDocuments(drillMatch),
+                    Complaint.find(drillMatch)
                         .populate("studentId", "name fullName doorNumber prn")
                         .populate("assignedTo", "name designation staffRole")
-                        .sort({ createdAt: -1 })
+                        .sort({ createdAt: -1, _id: -1 })
                         .skip(skip)
                         .limit(parsedLimit)
                         .lean()
@@ -3947,6 +3962,7 @@ exports.getDepartmentComplaintAnalytics = async (req, res) => {
                     department: selectedDept,
                     page: parsedPage,
                     limit: parsedLimit,
+                    snapshotAt,
                     totalComplaints: drillTotal,
                     totalPages: Math.max(Math.ceil(drillTotal / parsedLimit), 1),
                     complaints: drillDocs.map(c => {
@@ -5331,10 +5347,19 @@ exports.retireDepartmentAdmin = async (req, res) => {
         let transferredComplaintsCount = 0;
         if (openComplaints.length > 0 && openWorkPlan === "TRANSFER_TO_DEPARTMENT" && targetDept) {
             const now = new Date();
-            for (const c of openComplaints) {
+            const flags = getDepartmentFlags(targetDept);
+            const transfers = openComplaints.map(complaint => ({
+                complaint,
+                ...getComplaintTransferPolicy(complaint, flags)
+            }));
+            const blocked = transfers.find(transfer => transfer.error);
+            if (blocked) return res.status(409).json(blocked.error);
+
+            for (const { complaint: c, isSecurity } of transfers) {
                 c.departmentId = targetDept._id;
                 c.assignedTo = null;
                 c.lifecycleState = "ROUTED";
+                if (isSecurity !== undefined) c.isSecurity = isSecurity;
                 c.statusHistory.push({
                     status: c.status,
                     note: `Transferred from retiring department '${dept.name}' to '${targetDept.name}' (${reason.trim()}).`,

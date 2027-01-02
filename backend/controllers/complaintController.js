@@ -29,7 +29,8 @@ const {
     canAccessComplaint,
     AR_DENIED_RESPONSE
 } = require("../utils/antiRaggingAccess");
-const { getDepartmentFlags, getConfidentialDepartmentIds } = require("../utils/departmentPolicy");
+const { getDepartmentFlags, getComplaintTransferPolicy, getConfidentialDepartmentIds } = require("../utils/departmentPolicy");
+const { applyPageSnapshot } = require("../utils/pageSnapshot");
 const { escapeRegex } = require("../utils/sanitize");
 
 const { getUserScope, roomInScope, isSystemRole } = require("../services/accessPolicy");
@@ -649,6 +650,8 @@ exports.getStudentComplaints = async (req, res) => {
             ];
         }
 
+        const snapshotAt = req.query.page ? applyPageSnapshot(filter, req.query.snapshotAt) : null;
+        if (req.query.page && !snapshotAt) return res.status(400).json({ message: "Invalid complaint page snapshot" });
         const total = await Complaint.countDocuments(filter);
         res.set("X-Total-Count", String(total));
 
@@ -663,7 +666,7 @@ exports.getStudentComplaints = async (req, res) => {
                 .populate("assignedTo", "name email staffRole")
                 .populate("departmentId", "name code template supervisor")
                 .populate("securityIncident", "sourceComplaintId incidentNumber status resolutionSummary")
-                .sort({ createdAt: -1 })
+                .sort({ createdAt: -1, _id: -1 })
                 .skip(skip)
                 .limit(limit)
                 .lean();
@@ -678,7 +681,8 @@ exports.getStudentComplaints = async (req, res) => {
                 page,
                 totalPages,
                 limit,
-                hasMore: page < totalPages
+                hasMore: page < totalPages,
+                snapshotAt
             });
         }
 
@@ -914,6 +918,8 @@ exports.getAllComplaints = async (req, res) => {
             ? "name doorNumber mobileNumber"
             : "name fullName email prn rollNumber classDiv year doorNumber";
 
+        const snapshotAt = req.query.page ? applyPageSnapshot(filter, req.query.snapshotAt) : null;
+        if (req.query.page && !snapshotAt) return res.status(400).json({ message: "Invalid complaint page snapshot" });
         const total = await Complaint.countDocuments(filter);
         res.set("X-Total-Count", String(total));
 
@@ -928,7 +934,7 @@ exports.getAllComplaints = async (req, res) => {
                 .populate("studentId", populateFields)
                 .populate("assignedTo", "name email staffRole")
                 .populate("departmentId", "name code template supervisor")
-                .sort({ createdAt: -1 })
+                .sort({ createdAt: -1, _id: -1 })
                 .skip(skip)
                 .limit(limit)
                 .lean();
@@ -943,7 +949,8 @@ exports.getAllComplaints = async (req, res) => {
                 page,
                 totalPages,
                 limit,
-                hasMore: page < totalPages
+                hasMore: page < totalPages,
+                snapshotAt
             });
         }
 
@@ -2166,6 +2173,8 @@ exports.getWifiQueue = async (req, res) => {
             }
         }
 
+        const snapshotAt = req.query.page ? applyPageSnapshot(filter, req.query.snapshotAt) : null;
+        if (req.query.page && !snapshotAt) return res.status(400).json({ message: "Invalid complaint page snapshot" });
         const total = await Complaint.countDocuments(filter);
         res.set("X-Total-Count", String(total));
 
@@ -2179,7 +2188,7 @@ exports.getWifiQueue = async (req, res) => {
                 .populate("studentId", "name fullName email prn rollNumber classDiv year doorNumber")
                 .populate("assignedTo", "name email staffRole")
                 .populate("departmentId", "name code template supervisor")
-                .sort({ createdAt: -1 })
+                .sort({ createdAt: -1, _id: -1 })
                 .skip(skip)
                 .limit(limit)
                 .lean();
@@ -2194,7 +2203,8 @@ exports.getWifiQueue = async (req, res) => {
                 page,
                 totalPages,
                 limit,
-                hasMore: page < totalPages
+                hasMore: page < totalPages,
+                snapshotAt
             });
         }
 
@@ -2460,28 +2470,14 @@ exports.changeDepartment = async (req, res) => {
             });
         }
 
-        const targetFlags = getDepartmentFlags(dept);
-        const alreadyConfidential = Boolean(complaint.isConfidential || complaint.isAntiRagging);
-        if (targetFlags.confidential && !alreadyConfidential) {
-            return res.status(409).json({
-                message: "Confidential departments require confidential intake and cannot receive ordinary complaints.",
-                code: "CONFIDENTIAL_TRANSFER_BLOCKED"
-            });
-        }
-        if (alreadyConfidential && !targetFlags.confidential) {
-            return res.status(409).json({
-                message: "Confidential Anti-Ragging reports cannot be transferred to a regular department.",
-                code: "CONFIDENTIAL_TRANSFER_BLOCKED"
-            });
-        }
+        const transfer = getComplaintTransferPolicy(complaint, getDepartmentFlags(dept));
+        if (transfer.error) return res.status(409).json(transfer.error);
 
         const previousDept = complaint.departmentId;
         complaint.departmentId = dept._id;
         complaint.assignedTo = null; // Unassign from previous staff since department changed
         complaint.lifecycleState = "ROUTED";
-        if (!alreadyConfidential) {
-            complaint.isSecurity = Boolean(targetFlags.securityDesk);
-        }
+        if (transfer.isSecurity !== undefined) complaint.isSecurity = transfer.isSecurity;
         complaint.statusHistory.push({
             status: complaint.status,
             actor: req.user.name || "Main Admin",

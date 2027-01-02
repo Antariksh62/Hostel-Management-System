@@ -1,12 +1,14 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Camera, User, FileText, Calendar, Clock, MapPin, Tag } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/hms/app-shell";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { useInvestigation } from "./context";
+import { useInvestigation, type DrawerEntity } from "./context";
 import { DRAWER_TIMELINE } from "./data";
 import { healthRail, StatusPill } from "./primitives";
 import { fetchDrillDown } from "../../services/inchargeApi";
@@ -152,34 +154,75 @@ export function InvestigationDrawer() {
 }
 
 export function DrilldownListSheet() {
-  const { drilldownList, closeDrilldownList, openDrawer } = useInvestigation();
+  const { drilldownList, closeDrilldownList } = useInvestigation();
 
-  const { data: complaints, isLoading } = useQuery({
-    queryKey: ['drillDownModal', drilldownList?.filter],
-    queryFn: () => fetchDrillDown(drilldownList?.filter || {}),
+  const filterKey = JSON.stringify(drilldownList?.filter ?? null);
+  const [focusedRecord, setFocusedRecord] = useState<{ key: string; record: DrawerEntity } | null>(null);
+  const record = focusedRecord?.key === filterKey ? focusedRecord.record : null;
+  const [pagination, setPagination] = useState<{ key: string; page: number; snapshotAt: string | null }>({
+    key: filterKey,
+    page: 1,
+    snapshotAt: null
+  });
+  if (pagination.key !== filterKey) {
+    setPagination({ key: filterKey, page: 1, snapshotAt: null });
+  }
+  const page = pagination.key === filterKey ? pagination.page : 1;
+  const snapshotAt = pagination.key === filterKey ? pagination.snapshotAt : null;
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
+    queryKey: ['drillDownModal', drilldownList?.filter, page, snapshotAt],
+    queryFn: () => fetchDrillDown({ ...drilldownList?.filter, page, limit: 20, snapshotAt }),
+    staleTime: 0,
     enabled: Boolean(drilldownList)
+  });
+  const complaints = data?.complaints || [];
+  const goToPage = (nextPage: number) => setPagination({
+    key: filterKey,
+    page: nextPage,
+    snapshotAt: snapshotAt || data?.snapshotAt || null
   });
 
   if (!drilldownList) return null;
 
   return (
-    <Sheet open={Boolean(drilldownList)} onOpenChange={(o) => !o && closeDrilldownList()}>
+    <Sheet open={Boolean(drilldownList)} onOpenChange={(open) => {
+      if (!open) {
+        setFocusedRecord(null);
+        closeDrilldownList();
+      }
+    }}>
       <SheetContent side="right" className="flex w-full flex-col border-border bg-background p-0 sm:max-w-[580px]">
         <SheetHeader className="border-b border-border px-6 py-5">
-          <SheetTitle className="text-lg font-extrabold">{drilldownList.title}</SheetTitle>
+          <SheetTitle className="text-lg font-extrabold">{record?.title || drilldownList.title}</SheetTitle>
           <SheetDescription className="text-xs">
-            {drilldownList.subtitle || `${complaints?.length || 0} matching complaint records found`}
+            {record?.subtitle || drilldownList.subtitle || "Matching complaint records"}
           </SheetDescription>
         </SheetHeader>
 
         <ScrollArea className="flex-1 px-6 py-5">
-          {isLoading ? (
+          {record ? (
+            <div className="space-y-4">
+              <Button type="button" variant="outline" size="sm" onClick={() => setFocusedRecord(null)}>
+                Back to complaints
+              </Button>
+              <dl className="space-y-3">
+                {record.facts.map((fact) => (
+                  <div key={fact.label}>
+                    <dt className="text-xs font-semibold text-muted-foreground">{fact.label}</dt>
+                    <dd className="mt-1 text-sm">{fact.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          ) : isLoading ? (
             <div className="space-y-3 animate-pulse">
               {[1, 2, 3, 4].map((i) => (
                 <div key={i} className="h-24 bg-card rounded-2xl border border-border" />
               ))}
             </div>
-          ) : !complaints || complaints.length === 0 ? (
+          ) : isError ? (
+            <ErrorState title="Could not load complaint records" onRetry={() => refetch()} />
+          ) : complaints.length === 0 ? (
             <div className="p-8 text-center text-sm text-muted-foreground">
               No matching complaint records found for this filter.
             </div>
@@ -190,7 +233,7 @@ export function DrilldownListSheet() {
                   key={c.id}
                   type="button"
                   onClick={() => {
-                    openDrawer({
+                    const selectedRecord: DrawerEntity = {
                       kind: "Complaint",
                       title: `${c.category} Issue — Room ${c.room}`,
                       subtitle: `${c.studentName} (PRN: ${c.prn || c.rollNumber}) · Room ${c.room}`,
@@ -209,7 +252,8 @@ export function DrilldownListSheet() {
                         { label: "Resolved Date", value: c.resolvedAt ? new Date(c.resolvedAt).toLocaleString() : "Not resolved" },
                         { label: "Full Description", value: c.description || "No description provided." }
                       ]
-                    });
+                    };
+                    setFocusedRecord({ key: filterKey, record: selectedRecord });
                   }}
                   className="w-full rounded-2xl border border-border bg-card p-4 text-left transition-all duration-150 hover:border-primary/50 hover:shadow-soft"
                 >
@@ -229,6 +273,21 @@ export function DrilldownListSheet() {
             </div>
           )}
         </ScrollArea>
+        {data && !isError && !record && (
+          <div className="flex items-center justify-between gap-3 border-t border-border px-6 py-3 text-xs">
+            <span>Page {data.page} of {data.totalPages} ({data.total} complaints)</span>
+            {data.totalPages > 1 && (
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" size="sm" disabled={page <= 1 || isFetching} onClick={() => goToPage(page - 1)}>
+                  Previous
+                </Button>
+                <Button type="button" variant="outline" size="sm" disabled={page >= data.totalPages || isFetching} onClick={() => goToPage(page + 1)}>
+                  Next
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
       </SheetContent>
     </Sheet>
   );

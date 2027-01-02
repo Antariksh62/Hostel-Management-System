@@ -28,6 +28,8 @@ export type DrilldownListConfig = {
     recent24h?: boolean;
     floor?: string;
     room?: string;
+    from?: string;
+    to?: string;
   };
 } | null;
 

@@ -1,0 +1,17 @@
+{
+  "workflow": "E15/C09",
+  "totals": [
+    5,
+    5,
+    5
+  ],
+  "pageLengths": [
+    2,
+    2,
+    1
+  ],
+  "uniqueMatchingRows": 5,
+  "exactOrderedCohort": true,
+  "freshContainsNew": true,
+  "invalidCutoffStatus": 400
+}

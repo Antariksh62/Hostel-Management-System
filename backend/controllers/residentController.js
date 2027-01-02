@@ -8,6 +8,7 @@ const logger = require("../utils/logger");
 const { getMongoTopologyStatus } = require("../utils/mongoTopology");
 const { hasAntiRaggingAccess, scopeConfidential } = require("../utils/antiRaggingAccess");
 const { complaintVisibility } = require("../services/complaintVisibility");
+const { applyPageSnapshot } = require("../utils/pageSnapshot");
 const TERM_ACTIONS = ["RENEW", "CHECK_OUT", "MARK_EXPIRED"];
 
 // Helper to escape regex input
@@ -165,7 +166,10 @@ exports.getResidents = async (req, res) => {
         const allowedSortFields = ["fullName", "name", "prn", "doorNumber", "createdAt", "year", "branch"];
         const cleanSortField = allowedSortFields.includes(sortBy) ? sortBy : "createdAt";
         sortOptions[cleanSortField] = sortOrder === "asc" ? 1 : -1;
+        sortOptions._id = sortOptions[cleanSortField];
 
+        const snapshotAt = applyPageSnapshot(filter, req.query.snapshotAt, { includeUndated: true });
+        if (!snapshotAt) return res.status(400).json({ message: "Invalid resident page snapshot" });
         const total = await Student.countDocuments(filter);
         const students = await Student.find(filter)
             .sort(sortOptions)
@@ -235,7 +239,8 @@ exports.getResidents = async (req, res) => {
                 total,
                 page: pageNum,
                 limit: limitNum,
-                totalPages: Math.ceil(total / limitNum) || 1
+                totalPages: Math.ceil(total / limitNum) || 1,
+                snapshotAt
             }
         });
     } catch (err) {

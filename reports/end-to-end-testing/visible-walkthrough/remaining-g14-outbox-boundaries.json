@@ -1,0 +1,42 @@
+{
+  "workflow": "G14",
+  "method": "Authorized Main Admin drain with synthetic isolated terminal and lease fixtures",
+  "http": [
+    200,
+    200
+  ],
+  "checks": [
+    {
+      "label": "already-terminal",
+      "first": "FAILED",
+      "second": "FAILED",
+      "error": "Synthetic prior terminal failure",
+      "delivered": false,
+      "stable": true
+    },
+    {
+      "label": "retry-limit",
+      "first": "FAILED",
+      "second": "FAILED",
+      "error": "Max retry attempts exceeded",
+      "delivered": false,
+      "stable": true
+    },
+    {
+      "label": "stale",
+      "first": "PENDING",
+      "second": "PENDING",
+      "error": null,
+      "delivered": false,
+      "stable": true
+    },
+    {
+      "label": "leased",
+      "first": "PENDING",
+      "second": "PENDING",
+      "error": null,
+      "delivered": false,
+      "stable": true
+    }
+  ]
+}

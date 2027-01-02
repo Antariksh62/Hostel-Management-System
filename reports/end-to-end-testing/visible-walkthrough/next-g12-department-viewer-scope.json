@@ -1,0 +1,42 @@
+{
+  "workflow": "G12",
+  "method": "Two genuine Main Admin sessions, separately assigned ordinary fixtures and a synthetic allowed confidential department",
+  "checks": [
+    {
+      "label": "unrelated ordinary is not counted for first administrator",
+      "http": 200,
+      "aggregate": 14,
+      "list": 14,
+      "expectedTotal": 14,
+      "expectedRecordPresent": true,
+      "ok": true
+    },
+    {
+      "label": "second administrator sees own ordinary complaint",
+      "http": 200,
+      "aggregate": 1,
+      "list": 1,
+      "expectedTotal": 1,
+      "expectedRecordPresent": true,
+      "ok": true
+    },
+    {
+      "label": "first administrator sees permitted confidential class",
+      "http": 200,
+      "aggregate": 1,
+      "list": 1,
+      "expectedTotal": 1,
+      "expectedRecordPresent": true,
+      "ok": true
+    },
+    {
+      "label": "second administrator sees permitted confidential class",
+      "http": 200,
+      "aggregate": 1,
+      "list": 1,
+      "expectedTotal": 1,
+      "expectedRecordPresent": true,
+      "ok": true
+    }
+  ]
+}

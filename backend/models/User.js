@@ -216,18 +216,21 @@ const Incharge = User.discriminator("INCHARGE", new mongoose.Schema({
 }));
 
 // 5. Dedicated Wi-Fi In-Charge Extension
-const WifiIncharge = User.discriminator("WIFI_INCHARGE", new mongoose.Schema({
-    officeLocation: { type: String, default: "IT / Networking Cell" },
-    shift: { type: String }
-}));
-
-const Staff = User.discriminator("STAFF", new mongoose.Schema({
+const staffProfileFields = {
     staffRole: { type: String, default: "Technician" },
     designation: { type: String, default: "Technician" },
     employeeId: { type: String, default: "" },
     phoneNumber: { type: String, default: "" },
     isSupervisor: { type: Boolean, default: false }
+};
+
+const WifiIncharge = User.discriminator("WIFI_INCHARGE", new mongoose.Schema({
+    ...staffProfileFields,
+    officeLocation: { type: String, default: "IT / Networking Cell" },
+    shift: { type: String }
 }));
+
+const Staff = User.discriminator("STAFF", new mongoose.Schema(staffProfileFields));
 
 // 6. Main Administrator Extension (Supreme Authority)
 const MainAdmin = User.discriminator("MAIN_ADMIN", new mongoose.Schema({

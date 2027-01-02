@@ -1,0 +1,16 @@
+{
+  "workflow": "R01",
+  "residentId": "6b38b0a59d79bdfa24983e14",
+  "complaintIds": [
+    "6b38b0a59d79bdfa24983e16",
+    "6b38b0a59d79bdfa24983e17",
+    "6b38b0a59d79bdfa24983e18",
+    "6b38b0a59d79bdfa24983e19",
+    "6b38b0a59d79bdfa24983e1a"
+  ],
+  "role": "HEADWARDEN",
+  "open": true,
+  "resolved": true,
+  "excluded": true,
+  "counts": true
+}

@@ -1,0 +1,102 @@
+{
+  "workflow": "E15",
+  "endpoint": "/api/complaints/my-complaints",
+  "ownerFirst": {
+    "ids": [
+      "6b38a54fd9d84a90456c6dcd",
+      "6b38a41bd9d84a90456c6cd5"
+    ],
+    "snapshotAt": "2027-01-02T07:28:05.789Z",
+    "status": 200,
+    "total": 36
+  },
+  "ownerBefore": {
+    "ids": [
+      "6b38a2b2a19ce61df9413aed",
+      "6b381423d1cb8f60213d5c60"
+    ],
+    "snapshotAt": "2027-01-02T07:28:05.789Z",
+    "status": 200,
+    "total": 36
+  },
+  "ownerAfter": {
+    "ids": [
+      "6b38a2b2a19ce61df9413aed",
+      "6b381423d1cb8f60213d5c60"
+    ],
+    "snapshotAt": "2027-01-02T07:28:05.789Z",
+    "status": 200,
+    "total": 36
+  },
+  "freshOwner": {
+    "ids": [
+      "6b38a7059d79bdfa24983de6",
+      "6b38a54fd9d84a90456c6dcd"
+    ],
+    "snapshotAt": "2027-01-02T07:28:05.921Z",
+    "status": 200,
+    "total": 37
+  },
+  "badOwner": {
+    "error": "Request failed with status code 400",
+    "status": 400
+  },
+  "fixtureId": "6b38a7059d79bdfa24983de6",
+  "checks": {
+    "sameSecondPage": true,
+    "noOverlap": true,
+    "sameTotal": true,
+    "freshIncludesNew": true,
+    "invalidRejected": true
+  },
+  "shared": {
+    "endpoint": "/api/complaints/all",
+    "staff1": {
+      "status": 200,
+      "total": 4,
+      "ids": [
+        "6b38a7329d79bdfa24983dea",
+        "6b38a7329d79bdfa24983de9"
+      ],
+      "snapshotAt": "2027-01-02T07:28:50.527Z"
+    },
+    "staff2before": {
+      "status": 200,
+      "total": 4,
+      "ids": [
+        "6b38a7329d79bdfa24983de8",
+        "6b38a7329d79bdfa24983de7"
+      ],
+      "snapshotAt": "2027-01-02T07:28:50.527Z"
+    },
+    "staff2after": {
+      "status": 200,
+      "total": 4,
+      "ids": [
+        "6b38a7329d79bdfa24983de8",
+        "6b38a7329d79bdfa24983de7"
+      ],
+      "snapshotAt": "2027-01-02T07:28:50.527Z"
+    },
+    "staffFresh": {
+      "status": 200,
+      "total": 5,
+      "ids": [
+        "6b38a7329d79bdfa24983dec",
+        "6b38a7329d79bdfa24983dea"
+      ],
+      "snapshotAt": "2027-01-02T07:28:50.648Z"
+    },
+    "staffInvalid": {
+      "status": 400
+    },
+    "checks": {
+      "sameSecondPage": true,
+      "sameTotal": true,
+      "zeroOverlap": true,
+      "allowedSet": true,
+      "freshIncludesNew": true,
+      "futureRejected": true
+    }
+  }
+}

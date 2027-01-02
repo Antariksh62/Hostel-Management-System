@@ -152,7 +152,7 @@ export default function MainAdminDashboard() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [dateRangeFilter, setDateRangeFilter] = useState("all");
-  const [feedPage, setFeedPage] = useState(1);
+  const [{ page: feedPage, snapshotAt: feedSnapshotAt }, setFeedTraversal] = useState({ page: 1, snapshotAt: null });
   const [searchQuery, setSearchQuery] = useState("");
 
   // Modal states
@@ -268,9 +268,11 @@ export default function MainAdminDashboard() {
   });
 
   const { data: monitoringData } = useQuery({
-    queryKey: ["admin-feed", deptFilter, statusFilter, priorityFilter, dateRangeFilter, searchQuery, feedPage],
+    queryKey: ["admin-feed", deptFilter, statusFilter, priorityFilter, dateRangeFilter, searchQuery, feedPage, feedSnapshotAt],
+    staleTime: 0,
     queryFn: () => {
       let url = `/admin/monitoring/feed?page=${feedPage}&limit=25`;
+      if (feedSnapshotAt) url += `&snapshotAt=${encodeURIComponent(feedSnapshotAt)}`;
       if (deptFilter !== "all") url += `&department=${deptFilter}`;
       if (statusFilter !== "all") url += `&status=${statusFilter}`;
       if (priorityFilter !== "all") url += `&priority=${priorityFilter}`;
@@ -278,6 +280,12 @@ export default function MainAdminDashboard() {
       if (searchQuery) url += `&search=${encodeURIComponent(searchQuery)}`;
       return api.get(url).then((r) => r.data);
     },
+  });
+
+  const resetFeedTraversal = () => setFeedTraversal({ page: 1, snapshotAt: null });
+  const goToFeedPage = (page) => setFeedTraversal({
+    page,
+    snapshotAt: feedSnapshotAt || monitoringData?.snapshotAt || null,
   });
 
   const { data: exceptionsData } = useQuery({
@@ -1153,13 +1161,13 @@ export default function MainAdminDashboard() {
                         <Input
                           placeholder="Search complaint or room..."
                           value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
+                          onChange={(e) => { setSearchQuery(e.target.value); resetFeedTraversal(); }}
                           className="pl-9 h-9 text-xs rounded-xl"
                         />
                       </div>
                       <select
                         value={deptFilter}
-                        onChange={(e) => setDeptFilter(e.target.value)}
+                        onChange={(e) => { setDeptFilter(e.target.value); resetFeedTraversal(); }}
                         className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                       >
                         <option value="all">All Departments</option>
@@ -1169,7 +1177,7 @@ export default function MainAdminDashboard() {
                       </select>
                       <select
                         value={statusFilter}
-                        onChange={(e) => { setStatusFilter(e.target.value); setFeedPage(1); }}
+                        onChange={(e) => { setStatusFilter(e.target.value); resetFeedTraversal(); }}
                         className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                       >
                         <option value="all">All Statuses</option>
@@ -1181,7 +1189,7 @@ export default function MainAdminDashboard() {
                       </select>
                       <select
                         value={priorityFilter}
-                        onChange={(e) => { setPriorityFilter(e.target.value); setFeedPage(1); }}
+                        onChange={(e) => { setPriorityFilter(e.target.value); resetFeedTraversal(); }}
                         className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                       >
                         <option value="all">All Priorities</option>
@@ -1192,7 +1200,7 @@ export default function MainAdminDashboard() {
                       </select>
                       <select
                         value={dateRangeFilter}
-                        onChange={(e) => { setDateRangeFilter(e.target.value); setFeedPage(1); }}
+                        onChange={(e) => { setDateRangeFilter(e.target.value); resetFeedTraversal(); }}
                         className="h-9 px-3 rounded-xl border border-border text-xs bg-background text-foreground"
                       >
                         <option value="all">All Dates</option>
@@ -1205,7 +1213,10 @@ export default function MainAdminDashboard() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => queryClient.invalidateQueries({ queryKey: ["admin-feed"] })}
+                      onClick={() => {
+                        resetFeedTraversal();
+                        queryClient.invalidateQueries({ queryKey: ["admin-feed"] });
+                      }}
                       className="rounded-xl h-8 text-xs cursor-pointer gap-1.5"
                     >
                       <RefreshCw className="size-3.5" />
@@ -1327,7 +1338,7 @@ export default function MainAdminDashboard() {
                         size="sm"
                         variant="outline"
                         disabled={(monitoringData?.page || 1) <= 1}
-                        onClick={() => setFeedPage((p) => Math.max(1, p - 1))}
+                        onClick={() => goToFeedPage(Math.max(1, feedPage - 1))}
                         className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
                       >
                         Previous
@@ -1336,7 +1347,7 @@ export default function MainAdminDashboard() {
                         size="sm"
                         variant="outline"
                         disabled={(monitoringData?.page || 1) >= (monitoringData?.pages || 1)}
-                        onClick={() => setFeedPage((p) => p + 1)}
+                        onClick={() => goToFeedPage(feedPage + 1)}
                         className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
                       >
                         Next
@@ -1492,7 +1503,7 @@ export default function MainAdminDashboard() {
                             )}
                             <Badge variant="outline" className="text-[10px] uppercase font-mono">{dept.code}</Badge>
                             <Badge variant={dept.isActive ? "default" : "secondary"}>
-                              {dept.isActive ? "Active" : "Inactive"}
+                              {dept.lifecycleStatus === "RETIRED" ? "Retired" : dept.isActive ? "Active" : "Inactive"}
                             </Badge>
                           </div>
                         </div>

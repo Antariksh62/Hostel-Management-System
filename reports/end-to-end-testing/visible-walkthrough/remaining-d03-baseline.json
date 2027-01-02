@@ -1,0 +1,17 @@
+{
+  "workflow": "D03",
+  "status": 200,
+  "deptIds": [
+    "6b38ac5e9d79bdfa24983def",
+    "6b38ac5e9d79bdfa24983df0"
+  ],
+  "staffId": "6b38ac5f38ca08f627b6cfc3",
+  "removedPrimary": true,
+  "remainingAccess": [
+    "6b38ac5e9d79bdfa24983df0"
+  ],
+  "stillSupervisor": true,
+  "userSupervisorFlag": false,
+  "beforeMeSupervisor": true,
+  "afterMeSupervisor": false
+}

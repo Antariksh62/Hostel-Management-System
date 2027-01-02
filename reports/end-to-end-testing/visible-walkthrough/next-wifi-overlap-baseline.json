@@ -1,0 +1,12 @@
+{
+  "workflow": "C09/G15/E16",
+  "complaintId": "6b38f903db7914dba8248d6b",
+  "initialVersion": 1,
+  "peerVersion": 2,
+  "peerUpdate": 200,
+  "evict": 200,
+  "samePage": true,
+  "queueRefetched": true,
+  "observed": "Resolved",
+  "staleNotePersisted": true
+}

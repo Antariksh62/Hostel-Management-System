@@ -1,0 +1,9 @@
+{
+  "workflow": "R01",
+  "residentId": "6b38b0a59d79bdfa24983e14",
+  "blockedRequestObserved": true,
+  "blockedFailureObserved": true,
+  "displayedZero": true,
+  "showedError": false,
+  "showsPopulatedRecord": false
+}

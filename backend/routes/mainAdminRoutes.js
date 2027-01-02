@@ -90,7 +90,7 @@ router.get("/staff", authMiddleware, staffManagementMiddleware, requirePermissio
 router.get("/staff/search", authMiddleware, staffManagementMiddleware, requirePermission("users:view"), controller.searchStaff);
 router.get("/staff/import-template", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), controller.downloadStaffImportTemplate);
 router.post("/staff/import-preview", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), staffExcelUpload.single("file"), controller.previewStaffImport);
-router.post("/staff/import-commit", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), controller.commitStaffImport);
+router.post("/staff/import-commit", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), staffExcelUpload.single("file"), controller.commitStaffImport);
 router.post("/staff", authMiddleware, staffManagementMiddleware, requirePermission("users:create"), controller.createStaff);
 router.patch("/staff/:id", authMiddleware, staffManagementMiddleware, requirePermission("users:edit"), controller.updateStaff);
 router.post("/staff/:id/reset-password", authMiddleware, mainAdminOnlyMiddleware, requirePermission("users:reset_password"), requireRecentStepUp(), controller.resetStaffPassword);

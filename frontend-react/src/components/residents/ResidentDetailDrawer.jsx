@@ -23,6 +23,7 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/hms/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -123,7 +124,12 @@ export default function ResidentDetailDrawer({
   });
 
   // Fetch student authorized complaints (strictly Wi-Fi isolated)
-  const { data: complaintData } = useQuery({
+  const {
+    data: complaintData,
+    isPending: complaintsPending,
+    isError: complaintsFailed,
+    refetch: refetchComplaints,
+  } = useQuery({
     queryKey: ["resident-complaints", residentId],
     queryFn: () => api.get(`/residents/${residentId}/complaints`).then((r) => r.data),
     enabled: Boolean(isOpen && residentId),
@@ -452,72 +458,80 @@ export default function ResidentDetailDrawer({
 
               {/* ────────────────── 3. COMPLAINTS TAB (WI-FI ISOLATED) ────────────────── */}
               <TabsContent value="complaints" className="space-y-6">
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="rounded-xl border border-border bg-card p-3 text-center">
-                    <span className="text-xs text-muted-foreground">Total Complaints</span>
-                    <p className="text-xl font-bold text-foreground mt-1">{complaintData?.summary?.total || 0}</p>
-                  </div>
-                  <div className="rounded-xl border border-border bg-card p-3 text-center">
-                    <span className="text-xs text-muted-foreground">Currently Active</span>
-                    <p className="text-xl font-bold text-amber-500 mt-1">{complaintData?.summary?.activeCount || 0}</p>
-                  </div>
-                  <div className="rounded-xl border border-border bg-card p-3 text-center">
-                    <span className="text-xs text-muted-foreground">Resolved</span>
-                    <p className="text-xl font-bold text-emerald-500 mt-1">{complaintData?.summary?.resolvedCount || 0}</p>
-                  </div>
-                </div>
-
-                {/* Current Active Complaints */}
-                <div className="space-y-3">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Active Complaints ({complaintData?.currentComplaints?.length || 0})
-                  </h4>
-                  {complaintData?.currentComplaints?.length === 0 ? (
-                    <p className="text-xs text-muted-foreground italic">No active maintenance complaints.</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {complaintData?.currentComplaints?.map((c) => (
-                        <div key={c._id} className="rounded-lg border border-border bg-card p-3.5 text-xs space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-foreground">{c.title || c.category}</span>
-                            <Badge variant="outline" className="text-[10px]">{c.status}</Badge>
-                          </div>
-                          <p className="text-muted-foreground">{c.description || "No description provided"}</p>
-                          <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/40">
-                            <span>Room {c.doorNumber || "—"}</span>
-                            <span>{new Date(c.createdAt).toLocaleDateString()}</span>
-                          </div>
-                        </div>
-                      ))}
+                {complaintsPending ? (
+                  <p role="status" className="text-sm text-muted-foreground">Loading complaint history…</p>
+                ) : complaintsFailed ? (
+                  <ErrorState title="Could not load complaint history" onRetry={() => refetchComplaints()} />
+                ) : (
+                  <>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="rounded-xl border border-border bg-card p-3 text-center">
+                        <span className="text-xs text-muted-foreground">Total Complaints</span>
+                        <p className="text-xl font-bold text-foreground mt-1">{complaintData?.summary?.total || 0}</p>
+                      </div>
+                      <div className="rounded-xl border border-border bg-card p-3 text-center">
+                        <span className="text-xs text-muted-foreground">Currently Active</span>
+                        <p className="text-xl font-bold text-amber-500 mt-1">{complaintData?.summary?.activeCount || 0}</p>
+                      </div>
+                      <div className="rounded-xl border border-border bg-card p-3 text-center">
+                        <span className="text-xs text-muted-foreground">Resolved</span>
+                        <p className="text-xl font-bold text-emerald-500 mt-1">{complaintData?.summary?.resolvedCount || 0}</p>
+                      </div>
                     </div>
-                  )}
-                </div>
 
-                {/* Resolved History */}
-                <div className="space-y-3 pt-2">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Previously Resolved Complaints ({complaintData?.previousComplaints?.length || 0})
-                  </h4>
-                  {complaintData?.previousComplaints?.length === 0 ? (
-                    <p className="text-xs text-muted-foreground italic">No resolved complaint history.</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {complaintData?.previousComplaints?.map((c) => (
-                        <div key={c._id} className="rounded-lg border border-border bg-card/60 p-3 text-xs space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="font-medium text-foreground">{c.title || c.category}</span>
-                            <Badge variant="secondary" className="text-[10px]">Resolved</Badge>
-                          </div>
-                          <p className="text-muted-foreground text-[11px]">{c.description || "Resolved by maintenance"}</p>
-                          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                            <span>Assigned: {c.assignedTo?.name || "General Maintenance"}</span>
-                            <span>{new Date(c.createdAt).toLocaleDateString()}</span>
-                          </div>
+                    {/* Current Active Complaints */}
+                    <div className="space-y-3">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Active Complaints ({complaintData?.currentComplaints?.length || 0})
+                      </h4>
+                      {complaintData?.currentComplaints?.length === 0 ? (
+                        <p className="text-xs text-muted-foreground italic">No active maintenance complaints.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {complaintData?.currentComplaints?.map((c) => (
+                            <div key={c._id} className="rounded-lg border border-border bg-card p-3.5 text-xs space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-foreground">{c.title || c.category}</span>
+                                <Badge variant="outline" className="text-[10px]">{c.status}</Badge>
+                              </div>
+                              <p className="text-muted-foreground">{c.description || "No description provided"}</p>
+                              <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/40">
+                                <span>Room {c.doorNumber || "—"}</span>
+                                <span>{new Date(c.createdAt).toLocaleDateString()}</span>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      )}
                     </div>
-                  )}
-                </div>
+
+                    {/* Resolved History */}
+                    <div className="space-y-3 pt-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Previously Resolved Complaints ({complaintData?.previousComplaints?.length || 0})
+                      </h4>
+                      {complaintData?.previousComplaints?.length === 0 ? (
+                        <p className="text-xs text-muted-foreground italic">No resolved complaint history.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {complaintData?.previousComplaints?.map((c) => (
+                            <div key={c._id} className="rounded-lg border border-border bg-card/60 p-3 text-xs space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="font-medium text-foreground">{c.title || c.category}</span>
+                                <Badge variant="secondary" className="text-[10px]">Resolved</Badge>
+                              </div>
+                              <p className="text-muted-foreground text-[11px]">{c.description || "Resolved by maintenance"}</p>
+                              <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                                <span>Assigned: {c.assignedTo?.name || "General Maintenance"}</span>
+                                <span>{new Date(c.createdAt).toLocaleDateString()}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
               </TabsContent>
 
               {/* ────────────────── 4. CONTACTS TAB (ADMIN-MANAGED) ────────────────── */}

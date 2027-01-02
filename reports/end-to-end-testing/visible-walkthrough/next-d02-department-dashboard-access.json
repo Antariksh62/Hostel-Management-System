@@ -1,0 +1,15 @@
+{
+  "workflow": "D02",
+  "method": "Visible Chrome and authenticated REST",
+  "departmentId": "6b393ebdb10ee7553dfb71d8",
+  "role": "WARDEN",
+  "beforeLink": false,
+  "afterGrantLink": "/admin-dashboard/complaints?department=Meter%20Calibration%2013711637",
+  "openedFilteredView": true,
+  "unrelatedComplaintAbsent": true,
+  "unrelatedComplaintHttp": 403,
+  "afterRevokeLink": false,
+  "remainingAccessRoles": [
+    "STAFF"
+  ]
+}

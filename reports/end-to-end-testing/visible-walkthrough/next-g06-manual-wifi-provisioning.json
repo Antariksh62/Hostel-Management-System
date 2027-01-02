@@ -1,0 +1,10 @@
+{
+  "workflow": "G06",
+  "method": "Visible Chrome, authenticated REST and synthetic MongoDB",
+  "id": "6b394183fc8ebc2e77f079c8",
+  "role": "WIFI_INCHARGE",
+  "departmentId": "6b36c8d39f9f3c407edff813",
+  "employeeId": "METER-W-13711637",
+  "home": "/wifi-dashboard",
+  "queueHttp": 200
+}

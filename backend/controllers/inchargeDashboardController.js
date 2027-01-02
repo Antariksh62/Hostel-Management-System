@@ -1,6 +1,9 @@
 const { complaintVisibility } = require("../services/complaintVisibility");
+const { applyPageSnapshot } = require("../utils/pageSnapshot");
+const { getISTDateKey, getISTDayRange, parseISTDateBoundary } = require("../utils/istTime");
+const ComplaintModel = require("../models/Complaint");
 // Operational analytics never include confidential Anti-Ragging complaints
-const Complaint    = require("../utils/antiRaggingAccess").withConfidentialExcluded(require("../models/Complaint"));
+const Complaint    = require("../utils/antiRaggingAccess").withConfidentialExcluded(ComplaintModel);
 const { User }     = require("../models/User");
 const Room         = require("../models/Room");
 const Announcement = require("../models/Announcement");
@@ -138,63 +141,51 @@ exports.getOverview = async (req, res) => {
 // =============================================================================
 exports.getComplaintAnalytics = async (req, res) => {
     try {
-        const { getISTDateKey, getISTDayRange, parseISTDateBoundary } = require("../utils/istTime");
         const { days = 30, from, to } = req.query;
         const dayMs = 86400000;
-        // If explicit date range provided, use Asia/Kolkata day boundaries; otherwise fall back to 'days'
-        let since, until;
-        if (from) {
-            since = parseISTDateBoundary(from, false);
-            until = to ? parseISTDateBoundary(to, true) : new Date();
-        } else {
-            const daysNum = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
-            until = new Date();
-            since = new Date(getISTDayRange(until).startUtc.getTime() - (daysNum - 1) * dayMs);
-        }
+        const daysNum = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
+        const until = to ? parseISTDateBoundary(to, true) : new Date();
+        const since = from ? parseISTDateBoundary(from, false)
+            : until && new Date(getISTDayRange(until).startUtc.getTime() - (daysNum - 1) * dayMs);
         if (!since || !until || since > until) {
             return res.status(400).json({ message: "Select a valid complaint analytics date range." });
         }
 
-        const [byCategory, trend, byStatus, funnel] = await Promise.all([
-            // By category with percentage (all-time or filtered)
-            Complaint.aggregate([
-                { $match: { createdAt: { $gte: since, $lte: until } } },
-                { $group: { _id: "$category", count: { $sum: 1 } } },
-                { $sort: { count: -1 } }
-            ]),
-
-            // Daily trend
-            Complaint.aggregate([
-                { $match: { createdAt: { $gte: since, $lte: until } } },
-                {
-                    $group: {
-                        _id:   { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Kolkata" } },
-                        count: { $sum: 1 },
-                        electrical: { $sum: { $cond: [{ $eq: [{ $toLower: "$category" }, "electrical"] }, 1, 0] } }
-                    }
-                },
-                { $sort: { _id: 1 } }
-            ]),
-
-            // Status breakdown
-            Complaint.aggregate([
-                { $match: { createdAt: { $gte: since, $lte: until } } },
-                { $group: { _id: "$status", count: { $sum: 1 } } }
-            ]),
-
-            // Resolution funnel
-            Complaint.aggregate([
-                { $match: { createdAt: { $gte: since, $lte: until } } },
-                {
-                    $group: {
-                        _id: null,
-                        created:    { $sum: 1 },
-                        assigned:   { $sum: { $cond: [{ $ne: ["$assignedTo", null] }, 1, 0] } },
-                        inProgress: { $sum: { $cond: [{ $in: ["$status", ["In Progress", "Resolved"]] }, 1, 0] } },
-                        resolved:   { $sum: { $cond: [{ $eq: ["$status", "Resolved"] }, 1, 0] } }
-                    }
+        // Cast the viewer's scope once, then use one set of records for all four views.
+        const analyticsMatch = ComplaintModel.find({
+            createdAt: { $gte: since, $lte: until },
+            $and: [await complaintVisibility(req.user)]
+        }).cast(ComplaintModel);
+        const [{ byCategory, trend, byStatus, funnel }] = await Complaint.aggregate([
+            { $match: analyticsMatch },
+            {
+                $facet: {
+                    byCategory: [
+                        { $group: { _id: "$category", count: { $sum: 1 } } },
+                        { $sort: { count: -1 } }
+                    ],
+                    trend: [
+                        {
+                            $group: {
+                                _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Kolkata" } },
+                                count: { $sum: 1 },
+                                electrical: { $sum: { $cond: [{ $eq: [{ $toLower: "$category" }, "electrical"] }, 1, 0] } }
+                            }
+                        },
+                        { $sort: { _id: 1 } }
+                    ],
+                    byStatus: [{ $group: { _id: "$status", count: { $sum: 1 } } }],
+                    funnel: [{
+                        $group: {
+                            _id: null,
+                            created: { $sum: 1 },
+                            assigned: { $sum: { $cond: [{ $ne: [{ $ifNull: ["$assignedTo", null] }, null] }, 1, 0] } },
+                            inProgress: { $sum: { $cond: [{ $in: ["$status", ["In Progress", "Resolved"]] }, 1, 0] } },
+                            resolved: { $sum: { $cond: [{ $eq: ["$status", "Resolved"] }, 1, 0] } }
+                        }
+                    }]
                 }
-            ])
+            }
         ]);
 
         const total = byCategory.reduce((a, b) => a + b.count, 0);
@@ -224,6 +215,7 @@ exports.getComplaintAnalytics = async (req, res) => {
         const weeklyTrend = Object.entries(weeklyMap).map(([week, count]) => ({ week, count }));
 
         res.json({
+            dateBounds: { from: since.toISOString(), to: until.toISOString() },
             byCategory: categoriesWithPct,
             dailyTrend: filledTrend,
             weeklyTrend,
@@ -973,26 +965,50 @@ exports.getTopComplainers = async (req, res) => {
 // =============================================================================
 exports.getDrillDown = async (req, res) => {
     try {
-        const { status, category, floor, overdue, recent24h, limit = 100 } = req.query;
-        const filter = { isAntiRagging: { $ne: true }, isConfidential: { $ne: true } };
+        const { status, category, floor, overdue, recent24h, page, limit = 100, from, to } = req.query;
+        const filter = { $and: [await complaintVisibility(req.user)] };
         if (status)   filter.status   = status;
         if (category) filter.category = category;
         if (floor)    filter.doorNumber = { $regex: `^${floor}` };
-        
+        const snapshotAt = page ? applyPageSnapshot(filter, req.query.snapshotAt) : null;
+        if (page && !snapshotAt) return res.status(400).json({ message: "Invalid complaint page snapshot" });
+        const now = snapshotAt ? Date.parse(snapshotAt) : Date.now();
+
         if (overdue === 'true' || overdue === true) {
             filter.status = { $in: ["Pending", "In Progress", "Reopened"] };
-            filter.createdAt = { $lt: new Date(Date.now() - 48 * 60 * 60 * 1000) };
+            filter.createdAt = { $lt: new Date(now - 48 * 60 * 60 * 1000) };
         } else if (recent24h === 'true' || recent24h === true) {
-            filter.createdAt = { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) };
+            filter.createdAt = { $gte: new Date(now - 24 * 60 * 60 * 1000) };
         }
 
-        const complaints = await Complaint.find({ $and: [filter, await complaintVisibility(req.user)] })
-            .populate("studentId",  "name fullName email prn rollNumber doorNumber year branch")
-            .populate("assignedTo", "name")
-            .sort({ createdAt: -1 })
-            .limit(parseInt(limit));
+        if (from !== undefined || to !== undefined) {
+            const parseBoundary = (value, end) => {
+                if (typeof value !== "string") return null;
+                return /^\d{4}-\d{2}-\d{2}$/.test(value) ? parseISTDateBoundary(value, end) : new Date(value);
+            };
+            const first = parseBoundary(from, false);
+            const last = parseBoundary(to, true);
+            if ((from !== undefined && !Number.isFinite(first?.getTime())) ||
+                (to !== undefined && !Number.isFinite(last?.getTime())) ||
+                (first && last && first > last)) {
+                return res.status(400).json({ message: "Select a valid complaint drilldown date range." });
+            }
+            filter.$and.push({ createdAt: { ...(first && { $gte: first }), ...(last && { $lte: last }) } });
+        }
 
-        res.json(complaints.map(c => ({
+        const pageNumber = Math.max(1, parseInt(page, 10) || 1);
+        const pageLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 100));
+        const [complaints, total] = await Promise.all([
+            Complaint.find(filter)
+                .populate("studentId", "name fullName email prn rollNumber doorNumber year branch")
+                .populate("assignedTo", "name")
+                .sort({ createdAt: -1, _id: -1 })
+                .skip((pageNumber - 1) * pageLimit)
+                .limit(pageLimit),
+            page ? Complaint.countDocuments(filter) : null
+        ]);
+
+        const records = complaints.map(c => ({
             id:           c._id,
             studentName:  c.studentId?.fullName   || c.studentId?.name || "Unknown",
             rollNumber:   c.studentId?.prn        || c.studentId?.rollNumber || "—",
@@ -1006,8 +1022,15 @@ exports.getDrillDown = async (req, res) => {
             assignedTo:   c.assignedTo?.name || "Unassigned",
             createdAt:    c.createdAt,
             resolvedAt:   c.resolvedAt || null,
-            hoursElapsed: Math.round((Date.now() - new Date(c.createdAt)) / (1000 * 60 * 60))
-        })));
+            hoursElapsed: Math.round((now - new Date(c.createdAt)) / (1000 * 60 * 60))
+        }));
+        res.json(page ? {
+            complaints: records,
+            total,
+            page: pageNumber,
+            totalPages: Math.max(1, Math.ceil(total / pageLimit)),
+            snapshotAt
+        } : records);
     } catch (err) {
         res.status(500).json({ message: "Server error", error: err.message });
     }

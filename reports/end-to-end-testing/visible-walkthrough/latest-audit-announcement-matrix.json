@@ -1,0 +1,1208 @@
+{
+  "revision": "f3b4556",
+  "created": 40,
+  "total": 120,
+  "passed": 120,
+  "results": [
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "role",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-plus-range",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "block-plus-room",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "floor-block-conflict",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "Main Admin",
+      "target": "department",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "role",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-plus-range",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "block-plus-room",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "floor-block-conflict",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "open",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "open",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "open",
+      "reader": "plumbingStaff",
+      "feedVisible": true,
+      "ackHttp": 200,
+      "expected": true,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "draft",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "draft",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "draft",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "future",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "future",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "future",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "expired",
+      "reader": "room504",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "expired",
+      "reader": "room505",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    },
+    {
+      "publisher": "In-charge",
+      "target": "department",
+      "schedule": "expired",
+      "reader": "plumbingStaff",
+      "feedVisible": false,
+      "ackHttp": 403,
+      "expected": false,
+      "ok": true
+    }
+  ]
+}

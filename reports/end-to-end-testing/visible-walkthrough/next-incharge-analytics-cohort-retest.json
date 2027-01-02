@@ -1,0 +1,45 @@
+{
+  "scope": {
+    "workflow": "G12",
+    "http": [
+      200,
+      200
+    ],
+    "chartCount": 3,
+    "exactUnpagedIds": true,
+    "responseRemainsArray": true,
+    "internalTotals": {
+      "category": 19,
+      "status": 19,
+      "trend": 19,
+      "funnel": 19
+    }
+  },
+  "dateParity": {
+    "http": [
+      200,
+      200,
+      200
+    ],
+    "trend": [
+      {
+        "date": "2024-05-01",
+        "count": 2,
+        "electrical": 0
+      }
+    ],
+    "funnel": {
+      "_id": null,
+      "created": 2,
+      "assigned": 1,
+      "inProgress": 1,
+      "resolved": 1
+    },
+    "upperOnlyMatches": true,
+    "exactBoundaryIds": true,
+    "invalidStatuses": [
+      400,
+      400
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "workflow": "HMS-70",
+  "id": "6b38a8a46b3a7a3777b59100",
+  "method": "Visible Chrome, genuine Main Admin login, Student file upload, live Admin feed Inspect, close and re-click thumbnail, Escape",
+  "checks": {
+    "firstDialogImage": {
+      "height": 1,
+      "origin": "http://127.0.0.1:5518",
+      "path": "/uploads/7541a690-5fe1-4a2c-8f72-0b2a3d3a6da2.png",
+      "width": 1
+    },
+    "repeated": {
+      "height": 1,
+      "origin": "http://127.0.0.1:5518",
+      "path": "/uploads/7541a690-5fe1-4a2c-8f72-0b2a3d3a6da2.png",
+      "width": 1
+    },
+    "parentStayedOpen": true,
+    "escapeKeptComplaint": true
+  },
+  "video": {
+    "id": "6b38aa046b3a7a3777b59218",
+    "played": {
+      "error": null,
+      "origin": "http://127.0.0.1:5518",
+      "path": "/uploads/36c4e688-e818-4305-a8c4-e3adef61f015.mp4",
+      "readyState": 4,
+      "seconds": 0.221088,
+      "width": 96
+    },
+    "detailAfterVideo": true
+  }
+}

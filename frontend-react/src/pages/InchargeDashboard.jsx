@@ -47,6 +47,7 @@ import { Badge } from '@/components/ui/badge';
 import DepartmentDetailModal from '@/components/admin/DepartmentDetailModal';
 
 import { InvestigationProvider } from '@/components/hoidss/context';
+import { DrilldownListSheet } from '@/components/hoidss/drawer';
 import { HeatmapBand } from '@/components/hoidss/heatmap';
 import { ComplaintsBand } from '@/components/hoidss/complaints';
 import { MorningBrief } from '@/components/hoidss/morning-brief';
@@ -517,6 +518,7 @@ export default function InchargeDashboard() {
           </main>
         </div>
       </div>
+      <DrilldownListSheet />
     </InvestigationProvider>
   );
 }

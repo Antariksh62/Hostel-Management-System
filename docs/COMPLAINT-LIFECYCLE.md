@@ -193,6 +193,14 @@ flowchart TD
 
 ---
 
+## Paginated complaint reads
+
+`GET /api/complaints/my-complaints`, `GET /api/complaints/all` and `GET /api/complaints/wifi/queue` return a `snapshotAt` timestamp when called with `page`. The Main Admin monitoring feed at `GET /api/admin/monitoring/feed` also returns this timestamp. To keep newly submitted complaints from shifting the next page, carry that timestamp into subsequent requests as `snapshotAt` and retain the same filters and page size. The Main Admin browser keeps the cutoff on Previous and Next and starts a fresh traversal when the operator changes a filter or selects Refresh Feed. The Wi-Fi browser uses the queue’s unpaged response. The paged sort uses creation time and complaint ID. Each request evaluates current filters and access, so changes to permissions, assignments or other filter fields can still change the eligible set.
+
+The resident directory at `GET /api/residents` uses the same creation cutoff and returns it at `pagination.snapshotAt`. The directory keeps it on Previous and Next and resets it when the search or a filter changes. Resident ID breaks ties in the selected sort field. Legacy resident records without a creation timestamp remain eligible.
+
+Department complaint analytics returns `drilldown.snapshotAt` when a department is selected. Its chart, KPI totals and drilldown apply the same viewer scope and date bounds. The drilldown uses the same cutoff on Previous and Next and starts a new traversal when the department, work mode or date range changes. Open Only excludes archived complaints and terminal lifecycle states.
+
 ## 8. Autonomous SLA Escalation Engine
 
 Hostel Hub includes an autonomous background escalation service ([`backend/services/escalationService.js`](file:///D:/Desktop/Projects/Hostel-Management-System/backend/services/escalationService.js)) running on a **5-minute recurring schedule**:

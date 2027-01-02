@@ -346,7 +346,7 @@ export function useComplaints() {
         verdict = `${topCat.name} accounts for ${share}% of recent complaints — trend is ${topCat.growth} vs last month.`;
     }
 
-    return { isLoading: false, data: { CATEGORIES, COMPLAINT_TREND, AGING, REPEAT_STATS, verdict } };
+    return { isLoading: false, data: { CATEGORIES, COMPLAINT_TREND, AGING, REPEAT_STATS, dateBounds: analytics.dateBounds, verdict } };
 }
 
 // ============================================================================

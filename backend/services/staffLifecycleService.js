@@ -1,5 +1,5 @@
 const bcrypt = require("bcryptjs");
-const { User, Staff } = require("../models/User");
+const { User, Staff, WifiIncharge } = require("../models/User");
 const Department = require("../models/Department");
 const { DashboardInstance } = require("../models/DashboardInstance");
 const Complaint = require("../models/Complaint");
@@ -125,11 +125,11 @@ async function createStaffAccount({
         finalPerms.push(deptDoc.code);
     }
 
-    const newStaff = await Staff.create({
+    const Account = role === "WIFI_INCHARGE" ? WifiIncharge : Staff;
+    const newStaff = await Account.create({
         name: name.trim(),
         email: cleanEmail,
         password: hashedPassword,
-        role: role === "WIFI_INCHARGE" ? "WIFI_INCHARGE" : "STAFF",
         staffRole: finalDesignation,
         designation: finalDesignation,
         employeeId: employeeId ? employeeId.trim() : "",

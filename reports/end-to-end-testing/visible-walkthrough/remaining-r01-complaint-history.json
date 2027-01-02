@@ -1,0 +1,44 @@
+{
+  "workflow": "R01",
+  "residentId": "6b36c957d49902be298c780d",
+  "syntheticIds": {
+    "6b38add99d79bdfa24983df8": "assigned-open",
+    "6b38add99d79bdfa24983df9": "assigned-resolved",
+    "6b38add99d79bdfa24983dfa": "unassigned-ordinary",
+    "6b38add99d79bdfa24983dfb": "security",
+    "6b38add99d79bdfa24983dfc": "wifi",
+    "6b38add99d79bdfa24983dfd": "confidential"
+  },
+  "observed": {
+    "head": {
+      "status": 200,
+      "current": [
+        "assigned-open",
+        "security"
+      ],
+      "previous": [
+        "assigned-resolved"
+      ]
+    },
+    "warden5": {
+      "status": 200,
+      "current": [
+        "security"
+      ],
+      "previous": []
+    },
+    "warden4": {
+      "status": 200,
+      "current": [],
+      "previous": []
+    },
+    "ordinaryStaff": {
+      "status": 403
+    }
+  },
+  "ok": true,
+  "transportControl": {
+    "firstStaffStatus": 401,
+    "authenticatedStaffMe": 200
+  }
+}

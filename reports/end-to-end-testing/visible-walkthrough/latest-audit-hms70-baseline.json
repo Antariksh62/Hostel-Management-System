@@ -1,0 +1,22 @@
+{
+  "workflow": "HMS-70",
+  "complaintId": "6b38a8a46b3a7a3777b59100",
+  "thumbnail": {
+    "height": 1,
+    "origin": "http://127.0.0.1:5518",
+    "path": "/uploads/7541a690-5fe1-4a2c-8f72-0b2a3d3a6da2.png",
+    "width": 1
+  },
+  "fullPreview": {
+    "height": 1,
+    "origin": "http://127.0.0.1:5518",
+    "path": "/uploads/7541a690-5fe1-4a2c-8f72-0b2a3d3a6da2.png",
+    "width": 1
+  },
+  "closeClick": "intercepted by complaint detail content",
+  "hit": {
+    "actualTag": "H4",
+    "actualText": "Supporting Attachments & Evidence (1)",
+    "pointerEvents": "none"
+  }
+}

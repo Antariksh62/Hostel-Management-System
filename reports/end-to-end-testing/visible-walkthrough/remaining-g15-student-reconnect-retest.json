@@ -1,0 +1,13 @@
+{
+  "workflow": "G15",
+  "recordId": "6b38aff09d79bdfa24983e11",
+  "staffCompletion": 200,
+  "observedReconnect": true,
+  "observedRestFetch": true,
+  "samePageLoad": true,
+  "oneCard": true,
+  "cardResolved": true,
+  "detailCurrent": true,
+  "detailChanged": true,
+  "stored": "AWAITING_STUDENT_CONFIRMATION"
+}

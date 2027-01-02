@@ -1,0 +1,21 @@
+{
+  "workflow": [
+    "S06",
+    "G15"
+  ],
+  "method": "Two independently authenticated visible Chrome sessions, browser network emulation, MongoDB, and authenticated REST",
+  "recordId": "6b393e57d0921b0fcafb3c30",
+  "before": "UNDER_INVESTIGATION",
+  "observerNetworkVerified": "offline",
+  "peerBrowserAction": "Close Case",
+  "persisted": "CLOSED",
+  "offlineObserverStillRendered": true,
+  "reconnectedInvestigationViewExcludedCase": true,
+  "noDocumentReload": true,
+  "reconnectedClosedViewCopies": 1,
+  "http": 200,
+  "serverSocketConnectionTimestamps": [
+    "2027-01-02T18:31:25.671Z",
+    "2027-01-02T18:33:02.263Z"
+  ]
+}

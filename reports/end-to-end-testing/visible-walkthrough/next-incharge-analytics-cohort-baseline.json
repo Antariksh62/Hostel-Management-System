@@ -1,0 +1,22 @@
+{
+  "workflow": "G12",
+  "analyticsStatus": 200,
+  "drilldownStatus": 200,
+  "departmentCategory": "Maple Complaint Cohort 1798896763663",
+  "chartCount": 5,
+  "drilldownRecords": [
+    "Maple Complaint Cohort 1798896763663 recent in progress",
+    "Maple Complaint Cohort 1798896763663 recent unassigned",
+    "Maple Complaint Cohort 1798896763663 recent resolved",
+    "Maple Complaint Cohort 1798896763663 older record"
+  ],
+  "expectedRecentScoped": 3,
+  "chartButton": [
+    "Maple Complaint Cohort 1798896763663",
+    "5",
+    "+400%"
+  ],
+  "olderRowWasVisibleInTriage": true,
+  "categoryOpenedDialog": false,
+  "backgroundDrawerCheck": "The category click did not mount a dialog. The older record was visible in the underlying triage, and the unbounded drilldown API independently returned it."
+}

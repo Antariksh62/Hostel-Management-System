@@ -1,0 +1,19 @@
+{
+  "workflow": "R01/E10",
+  "method": "Head Warden visible Reports & Analytics, actual Chrome CSV download and direct database cohort comparison",
+  "filters": {
+    "floor": 1,
+    "branch": "CE",
+    "year": "TY",
+    "roomStatus": "assigned",
+    "profileStatus": "complete"
+  },
+  "rows": 1,
+  "matchExpected": true,
+  "fixtureIncluded": true,
+  "incompleteExcluded": true,
+  "contactColumnsBlank": true,
+  "privateComplaintColumnsAbsent": true,
+  "authenticatedStaffDenied": 403,
+  "artifact": "Browser CSV kept only in the isolated QA download directory"
+}

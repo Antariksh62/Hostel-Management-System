@@ -1,0 +1,34 @@
+{
+  "workflows": [
+    "S04",
+    "E15"
+  ],
+  "method": "Visible Chrome, authenticated API and MongoDB synthetic fixtures",
+  "casesAtStart": 61,
+  "retainedFixtureCount": 56,
+  "firstPageFixtures": 50,
+  "secondPageFixtures": 6,
+  "previousPreserved": true,
+  "refreshTotal": 62,
+  "refreshArrivalId": "6b393e57d0921b0fcafb3c30",
+  "filteredFixtureIds": [
+    "6b393e57d0921b0fcafb3c30",
+    "6b38fffd255ee94ff9bab50b",
+    "6b38ff6d255ee94ff9bab4d4",
+    "6b38ff6d255ee94ff9bab4d5",
+    "6b38ff6d255ee94ff9bab4d6",
+    "6b38ff6d255ee94ff9bab4d7",
+    "6b38ff6d255ee94ff9bab4d8"
+  ],
+  "summary": {
+    "active": 62,
+    "highRisk": 9,
+    "total": 62
+  },
+  "filteredHttp": 200,
+  "invalidSnapshotHttp": 400,
+  "screenshots": [
+    "E15-vault-case-fresh-traversal.png",
+    "E15-vault-case-filter-retest.png"
+  ]
+}

@@ -45,9 +45,17 @@ const generateSubmissionKey = () => (
 
 const ANTI_RAGGING_CONFIRM_PHRASE = "I CONFIRM THIS IS AN ANTI-RAGGING COMPLAINT";
 
+const complaintId = (complaint) => String(complaint?._id || complaint?.id || "");
+const complaintVersion = (complaint) => complaint?.version ?? complaint?.__v;
+
+function isOlderVersion(incomingVersion, current) {
+  const currentVersion = complaintVersion(current);
+  return incomingVersion != null && currentVersion != null && Number(incomingVersion) < Number(currentVersion);
+}
+
 export default function StudentComplaints() {
   const { user } = useContext(AuthContext);
-  const { socket } = useSocket();
+  const { socket, isConnected } = useSocket();
 
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -111,10 +119,18 @@ export default function StudentComplaints() {
       setFetchError(null);
       const res = await api.get("/complaints/my-complaints");
       const latest = res.data || [];
-      setComplaints(latest);
-      setSelected(current => current?.securityDeskIntake
-        ? latest.find(complaint => String(complaint._id) === String(current._id)) || current
-        : current);
+      setComplaints(previous => {
+        const displayed = new Map(previous.map(complaint => [complaintId(complaint), complaint]));
+        return latest.map(complaint => {
+          const current = displayed.get(complaintId(complaint));
+          return isOlderVersion(complaintVersion(complaint), current) ? current : complaint;
+        });
+      });
+      setSelected(current => {
+        if (!current) return current;
+        const refreshed = latest.find(complaint => complaintId(complaint) === complaintId(current));
+        return refreshed && !isOlderVersion(complaintVersion(refreshed), current) ? refreshed : current;
+      });
     } catch (err) {
       console.error("Failed to fetch complaints:", err);
       setFetchError(err.response?.data?.message || "Could not load your complaints. Please try again.");
@@ -145,6 +161,10 @@ export default function StudentComplaints() {
       .catch(() => { });
   }, [fetchMyComplaints]);
 
+  useEffect(() => {
+    if (isConnected) fetchMyComplaints();
+  }, [isConnected, fetchMyComplaints]);
+
   // Real-time socket updates
   useEffect(() => {
     if (!socket) return;
@@ -162,55 +182,34 @@ export default function StudentComplaints() {
       }
     };
 
-    const handleStatusUpdated = (payload) => {
-      const targetId = String(payload?.complaintId || payload?.complaint?._id || payload?.complaint?.id || "");
+    const applyComplaintUpdate = (payload, fallback) => {
       const updatedComplaint = payload?.complaint;
+      const targetId = String(payload?.complaintId || complaintId(updatedComplaint));
+      const incomingVersion = payload?.version ?? complaintVersion(updatedComplaint);
 
-      setComplaints((prev) =>
-        prev.map((c) => {
-          const currentId = String(c._id || c.id || "");
-          if (currentId === targetId) {
-            const updated = updatedComplaint ? { ...c, ...updatedComplaint } : { ...c, status: payload.status || c.status };
-            return updated;
-          }
-          return c;
-        })
-      );
-
-      setSelected((prev) => {
-        if (prev && String(prev._id || prev.id) === targetId) {
-          return updatedComplaint ? { ...prev, ...updatedComplaint } : { ...prev, status: payload.status || prev.status };
+      const merge = (current) => {
+        if (!current || complaintId(current) !== targetId || isOlderVersion(incomingVersion, current)) {
+          return current;
         }
-        return prev;
-      });
+        return {
+          ...current,
+          ...(updatedComplaint || fallback(current)),
+          ...(incomingVersion != null ? { version: incomingVersion } : {})
+        };
+      };
+
+      setComplaints((previous) => previous.map(merge));
+      setSelected(merge);
     };
 
-    const handleAssigned = (payload) => {
-      const targetId = String(payload?.complaintId || payload?.complaint?._id || payload?.complaint?.id || "");
-      const updatedComplaint = payload?.complaint;
+    const handleStatusUpdated = (payload) => applyComplaintUpdate(payload, (current) => ({
+      status: payload?.status || current.status
+    }));
 
-      setComplaints((prev) =>
-        prev.map((c) => {
-          const currentId = String(c._id || c.id || "");
-          if (currentId === targetId) {
-            const updated = updatedComplaint
-              ? { ...c, ...updatedComplaint }
-              : { ...c, status: payload.status || "In Progress", assignedTo: payload.assignedTo || c.assignedTo };
-            return updated;
-          }
-          return c;
-        })
-      );
-
-      setSelected((prev) => {
-        if (prev && String(prev._id || prev.id) === targetId) {
-          return updatedComplaint
-            ? { ...prev, ...updatedComplaint }
-            : { ...prev, status: payload.status || "In Progress", assignedTo: payload.assignedTo || prev.assignedTo };
-        }
-        return prev;
-      });
-    };
+    const handleAssigned = (payload) => applyComplaintUpdate(payload, (current) => ({
+      status: payload?.status || "In Progress",
+      assignedTo: payload?.assignedTo || current.assignedTo
+    }));
 
     const handleDeleted = (payload) => {
       const targetId = String(payload?.complaintId || "");

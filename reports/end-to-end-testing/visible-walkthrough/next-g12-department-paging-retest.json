@@ -1,0 +1,18 @@
+{
+  "workflow": "G12/E15",
+  "department": "6b38fb07db7914dba8248d89",
+  "pageSizes": [
+    8,
+    5
+  ],
+  "preciseCohort": true,
+  "previousStable": true,
+  "browserKpiOnBothPages": [
+    13,
+    13
+  ],
+  "openModeResetsToPageOne": true,
+  "openModeKpi": 11,
+  "openModeExactCount": true,
+  "excludesClosedArchivedResolved": true
+}

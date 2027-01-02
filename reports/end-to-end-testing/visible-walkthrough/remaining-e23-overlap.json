@@ -1,0 +1,28 @@
+{
+  "workflow": "E23",
+  "fixture": "6b38ac8d9d79bdfa24983df1",
+  "method": "Parallel requests from verified Student OTP and Head Warden sessions",
+  "before": {
+    "profile": "102",
+    "admissions": "102",
+    "rooms": [
+      "102"
+    ]
+  },
+  "clear": {
+    "status": 200,
+    "room": null,
+    "message": "Info updated successfully"
+  },
+  "transfer": {
+    "status": 409,
+    "message": "The resident's room changed. Refresh the profile before transferring again."
+  },
+  "after": {
+    "profile": null,
+    "admissions": "102",
+    "rooms": [
+      "102"
+    ]
+  }
+}

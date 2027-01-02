@@ -1,0 +1,25 @@
+{
+  "workflow": "G12",
+  "method": "Head Warden REST comparison with matching floor, status, category and time filters",
+  "fixtureIds": {
+    "active-assigned": "6b38ae129d79bdfa24983dfe",
+    "historical-assignment": "6b38ae129d79bdfa24983dff",
+    "another-floor": "6b38ae129d79bdfa24983e00",
+    "outside-interval": "6b38ae129d79bdfa24983e01",
+    "confidential": "6b38ae129d79bdfa24983e02",
+    "outside-status": "6b38ae129d79bdfa24983e03"
+  },
+  "baseline": {
+    "http": [
+      200,
+      200,
+      200
+    ],
+    "overview": 1,
+    "scorecard": 2,
+    "drilldown": [
+      "6b38ae129d79bdfa24983dfe",
+      "6b38ae129d79bdfa24983dff"
+    ]
+  }
+}

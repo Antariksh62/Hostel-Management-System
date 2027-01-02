@@ -1,0 +1,34 @@
+{
+  "workflow": "E15",
+  "method": "Authorized Student REST traffic driven through app client and synthetic Mongo fixture",
+  "p1": {
+    "ids": [
+      "6b38a54fd9d84a90456c6dcd",
+      "6b38a41bd9d84a90456c6cd5"
+    ],
+    "status": 200,
+    "total": 36
+  },
+  "p2Before": {
+    "ids": [
+      "6b38a2b2a19ce61df9413aed",
+      "6b381423d1cb8f60213d5c60"
+    ],
+    "status": 200,
+    "total": 36
+  },
+  "addedId": "6b38a69f9d79bdfa24983de5",
+  "p2After": {
+    "ids": [
+      "6b38a41bd9d84a90456c6cd5",
+      "6b38a2b2a19ce61df9413aed"
+    ],
+    "status": 200,
+    "total": 37
+  },
+  "overlap": [
+    "6b38a41bd9d84a90456c6cd5"
+  ],
+  "expected": "Same page-two IDs as initial snapshot and zero overlap",
+  "newFixtureRemoved": true
+}

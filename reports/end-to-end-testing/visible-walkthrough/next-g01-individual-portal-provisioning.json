@@ -1,0 +1,81 @@
+{
+  "workflow": [
+    "A02",
+    "G01"
+  ],
+  "method": "Visible Chrome, authenticated REST, local OTP sink and synthetic MongoDB",
+  "activeProvisioned": 7,
+  "portalResults": [
+    {
+      "type": "SECURITY",
+      "id": "6b39423ffc8ebc2e77f07ba8",
+      "home": "/security-dashboard",
+      "action": "Earlier desk reports",
+      "api": "/security/incidents",
+      "result": "Passed",
+      "floorScope": [],
+      "confidentialHttp": 403
+    },
+    {
+      "type": "WARDEN",
+      "id": "6b394242fc8ebc2e77f07baa",
+      "home": "/admin-dashboard",
+      "action": "Overview",
+      "api": null,
+      "result": "Passed",
+      "floorScope": [
+        "2"
+      ],
+      "confidentialHttp": 403,
+      "userAction": "Opened Residents"
+    },
+    {
+      "type": "HEADWARDEN",
+      "id": "6b394244fc8ebc2e77f07bac",
+      "home": "/headwarden-dashboard",
+      "action": "Sign out",
+      "api": null,
+      "result": "Passed",
+      "floorScope": [],
+      "userAction": "Opened Student Admission"
+    },
+    {
+      "type": "INCHARGE",
+      "id": "6b394247fc8ebc2e77f07bae",
+      "home": "/incharge-dashboard",
+      "action": "Sign out",
+      "api": "/incharge/complaint-analytics",
+      "result": "Passed",
+      "floorScope": []
+    },
+    {
+      "type": "ANTI_RAGGING",
+      "id": "6b394270fc8ebc2e77f07bee",
+      "storedRole": "STAFF",
+      "home": "/anti-ragging-dashboard",
+      "http": 200
+    },
+    {
+      "type": "MAIN_ADMIN",
+      "id": "6b394272fc8ebc2e77f07bf0",
+      "storedRole": "MAIN_ADMIN",
+      "home": "/main-admin-dashboard",
+      "http": 200
+    },
+    {
+      "id": "6b39429dfc8ebc2e77f07bf2",
+      "type": "STUDENT",
+      "home": "/student-dashboard",
+      "operationalView": "/student-dashboard/room",
+      "room": "117",
+      "roster": {
+        "room": "117",
+        "admission": "APPROVED",
+        "registration": "REGISTERED"
+      },
+      "occupancyBefore": 0,
+      "occupancyAfter": 1,
+      "localOtp": true
+    }
+  ]
+}

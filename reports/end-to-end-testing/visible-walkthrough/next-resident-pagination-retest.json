@@ -1,0 +1,13 @@
+{
+  "workflow": "R01/E15",
+  "method": "Head Warden visible Next, Previous and filter reset with a matching resident inserted after page one",
+  "pageLengths": [
+    15,
+    2
+  ],
+  "originalOrderedSetExact": true,
+  "newRecordExcludedFromOriginal": true,
+  "legacyWithoutDateOnPageTwo": true,
+  "sameFirstOnPrevious": true,
+  "freshFilterResetToPageOne": true
+}

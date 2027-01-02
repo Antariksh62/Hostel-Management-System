@@ -1,0 +1,63 @@
+{
+  "workflow": [
+    "G12",
+    "E15"
+  ],
+  "method": "Visible Chrome via Selenium with isolated MongoDB fixture setup",
+  "dashboard": "Hostel In-charge",
+  "category": "Maple Complaint Cohort 1798896763663",
+  "checks": [
+    {
+      "action": "Open category card with displayed count 22",
+      "outcome": "Category dialog opened at page 1 of 2 (22 complaints)",
+      "rowCount": 20,
+      "pass": true
+    },
+    {
+      "action": "Insert a synthetic in-scope arrival in MongoDB and click Next",
+      "outcome": "Page 2 of 2 (22 complaints)",
+      "rows": [
+        "Maple Complaint Cohort 1798896763663 recent in progress",
+        "Maple Complaint Cohort 1798896763663 recent unassigned"
+      ],
+      "pass": true
+    },
+    {
+      "action": "Compare the two pages with persisted fixtures",
+      "outcome": "22 exact matches with no duplicate, old, unrelated, confidential or later-arriving record",
+      "pass": true
+    },
+    {
+      "action": "Click Previous",
+      "outcome": "Same 20 page-one records in the same order",
+      "pass": true
+    },
+    {
+      "action": "Open a complaint and go Back to complaints",
+      "outcome": "Persisted ID, Pending status, Unassigned handler, Room 104 and description match, with page one preserved on return",
+      "recordId": "6b38fe07db7914dba8248daa",
+      "pass": true
+    },
+    {
+      "action": "Refresh the dashboard and reopen the category",
+      "outcome": "Page 1 of 2 (23 complaints)",
+      "chartCount": 23,
+      "firstRow": "Maple Complaint Cohort 1798896763663 arrived during paging",
+      "recordId": "6b38feb8255ee94ff9bab4d3",
+      "pass": true
+    },
+    {
+      "action": "Click View all category complaints",
+      "outcome": "Page 1 of 2 (39 complaints)",
+      "authorizedChartSum": 39,
+      "http": 200,
+      "pass": true
+    }
+  ],
+  "screenshots": [
+    "G12-incharge-category-drilldown-paged.png",
+    "G12-incharge-category-authorized-detail.png",
+    "G12-incharge-category-after-refresh.png",
+    "G12-incharge-all-category-drilldown.png"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "workflow": [
+    "G01",
+    "G06"
+  ],
+  "method": "Visible Chrome and authenticated REST",
+  "xlsx": {
+    "mappedNameColumn": "Crew Member",
+    "suppliedPasswordWorks": true,
+    "staffDepartmentHttp": 200,
+    "departmentCode": "METER_CAL_13711637",
+    "userId": "6b394111fc8ebc2e77f079c3",
+    "employeeId": "METER-X-13711637"
+  },
+  "security": {
+    "beforeHttp": 403,
+    "afterGrantHttp": 200,
+    "afterRevokeHttp": 403,
+    "accountRole": "STAFF",
+    "ordinaryDepartmentWorkAbsent": true,
+    "departmentAccessAfterRevoke": 200
+  }
+}

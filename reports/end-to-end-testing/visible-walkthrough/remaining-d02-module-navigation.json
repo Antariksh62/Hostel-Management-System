@@ -1,0 +1,60 @@
+{
+  "workflow": "D02",
+  "method": "Main Admin REST update and rendered Staff navigation after refresh",
+  "staffChangeDenied": 403,
+  "restored": 200,
+  "checks": [
+    {
+      "modules": [
+        "assigned_work"
+      ],
+      "status": 200,
+      "persisted": [
+        "assigned_work"
+      ],
+      "visible": {
+        "work": true,
+        "map": false,
+        "history": false,
+        "profile": true
+      },
+      "ok": true
+    },
+    {
+      "modules": [
+        "assigned_work",
+        "spatial_map"
+      ],
+      "status": 200,
+      "persisted": [
+        "assigned_work",
+        "spatial_map"
+      ],
+      "visible": {
+        "work": true,
+        "map": true,
+        "history": false,
+        "profile": true
+      },
+      "ok": true
+    },
+    {
+      "modules": [
+        "assigned_work",
+        "work_history"
+      ],
+      "status": 200,
+      "persisted": [
+        "assigned_work",
+        "work_history"
+      ],
+      "visible": {
+        "work": true,
+        "map": false,
+        "history": true,
+        "profile": true
+      },
+      "ok": true
+    }
+  ]
+}

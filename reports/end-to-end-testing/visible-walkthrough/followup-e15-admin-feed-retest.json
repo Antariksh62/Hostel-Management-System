@@ -1,0 +1,13 @@
+{
+  "workflow": "E15",
+  "method": "Rendered Main Admin filtered monitoring feed, real Next/Previous/Refresh after isolated insertion",
+  "pageCounts": [
+    25,
+    2
+  ],
+  "stableCount": true,
+  "stableRows": true,
+  "sameFirst": true,
+  "newVisible": true,
+  "nowFirst": true
+}

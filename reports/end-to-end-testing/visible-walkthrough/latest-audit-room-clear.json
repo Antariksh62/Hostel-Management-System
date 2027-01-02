@@ -1,0 +1,23 @@
+{
+  "workflow": "E23",
+  "method": "Fresh synthetic resident signed in with real local OTP, authorized PATCH via app client, MongoDB readback",
+  "studentId": "6b38a7b59d79bdfa24983ded",
+  "rosterId": "6b38a7b59d79bdfa24983dee",
+  "path": "/api/auth/student/update-info",
+  "before": {
+    "profileRoom": "102",
+    "admissionsRoom": "102",
+    "occupied": true,
+    "occupantCount": 1
+  },
+  "result": {
+    "profileRoom": null,
+    "status": 200
+  },
+  "after": {
+    "profileRoom": null,
+    "admissionsRoom": "102",
+    "occupied": true,
+    "occupantCount": 1
+  }
+}

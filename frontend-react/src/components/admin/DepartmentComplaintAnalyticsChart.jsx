@@ -60,20 +60,20 @@ export default function DepartmentComplaintAnalyticsChart({ onComplaintClick, on
 
   const [mode, setMode] = useState("incoming"); // "incoming" | "open"
   const [selectedDeptId, setSelectedDeptId] = useState("");
-  const [pagination, setPagination] = useState({ key: null, page: 1 });
 
   const selectedRange = scope?.dateRange || "Last 14 days";
   const rParam = mapDateRangeToParam(selectedRange);
 
   const pageKey = JSON.stringify([selectedRange, mode, selectedDeptId]);
+  const [pagination, setPagination] = useState({ key: pageKey, page: 1, snapshotAt: null });
+  if (pagination.key !== pageKey) {
+    setPagination({ key: pageKey, page: 1, snapshotAt: null });
+  }
   const page = pagination.key === pageKey ? pagination.page : 1;
-  const setPage = (update) => setPagination(current => ({
-    key: pageKey,
-    page: update(current.key === pageKey ? current.page : 1)
-  }));
+  const snapshotAt = pagination.key === pageKey ? pagination.snapshotAt : null;
 
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
-    queryKey: ["admin-department-complaint-analytics", mode, rParam, selectedDeptId, page],
+    queryKey: ["admin-department-complaint-analytics", mode, rParam, selectedDeptId, page, snapshotAt],
     queryFn: async () => {
       const params = new URLSearchParams({
         range: rParam,
@@ -82,11 +82,17 @@ export default function DepartmentComplaintAnalyticsChart({ onComplaintClick, on
         limit: "8"
       });
       if (selectedDeptId) params.set("departmentId", selectedDeptId);
+      if (snapshotAt) params.set("snapshotAt", snapshotAt);
       const res = await api.get(`/admin/analytics/department-complaints?${params.toString()}`);
       return res.data;
     },
-    staleTime: 10000,
+    staleTime: 0,
     refetchOnWindowFocus: true
+  });
+  const goToPage = (nextPage) => setPagination({
+    key: pageKey,
+    page: nextPage,
+    snapshotAt: snapshotAt || data?.drilldown?.snapshotAt || null
   });
 
   // Real-time Socket.IO subscriptions for live updates
@@ -404,8 +410,9 @@ export default function DepartmentComplaintAnalyticsChart({ onComplaintClick, on
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      aria-label="Previous complaint page"
+                      disabled={page <= 1 || isFetching}
+                      onClick={() => goToPage(Math.max(1, page - 1))}
                       className="h-7 px-2 text-xs"
                     >
                       <ChevronLeft className="size-3.5" />
@@ -413,8 +420,9 @@ export default function DepartmentComplaintAnalyticsChart({ onComplaintClick, on
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={page >= drilldown.totalPages}
-                      onClick={() => setPage((p) => p + 1)}
+                      aria-label="Next complaint page"
+                      disabled={page >= drilldown.totalPages || isFetching}
+                      onClick={() => goToPage(page + 1)}
                       className="h-7 px-2 text-xs"
                     >
                       <ChevronRight className="size-3.5" />

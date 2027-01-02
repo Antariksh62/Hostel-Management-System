@@ -1,0 +1,182 @@
+{
+  "workflow": "R03",
+  "method": "Real Head Warden API preview and confirm, MongoDB readback on four fresh synthetic residents",
+  "checks": [
+    {
+      "action": "RENEW",
+      "ids": [
+        "6b38aea69d79bdfa24983e09"
+      ],
+      "preview": 200,
+      "selected": 1,
+      "vacating": 0,
+      "unconfirmed": 400,
+      "applied": 200,
+      "updated": 1,
+      "before": [
+        {
+          "profile": "102",
+          "admissions": "102",
+          "rooms": [
+            "102"
+          ],
+          "admission": "ACTIVE",
+          "term": "",
+          "rosterTerm": "",
+          "year": "FY",
+          "rosterYear": "FY",
+          "departed": false,
+          "rosterDeparted": false,
+          "isResident": true,
+          "rosterResident": true
+        }
+      ],
+      "after": [
+        {
+          "profile": "102",
+          "admissions": "102",
+          "rooms": [
+            "102"
+          ],
+          "admission": "ACTIVE",
+          "term": "2026-27 Semester 2",
+          "rosterTerm": "2026-27 Semester 2",
+          "year": "TY",
+          "rosterYear": "TY",
+          "departed": false,
+          "rosterDeparted": false,
+          "isResident": true,
+          "rosterResident": true
+        }
+      ],
+      "ok": true
+    },
+    {
+      "action": "MARK_EXPIRED",
+      "ids": [
+        "6b38aea69d79bdfa24983e0b"
+      ],
+      "preview": 200,
+      "selected": 1,
+      "vacating": 0,
+      "unconfirmed": 400,
+      "applied": 200,
+      "updated": 1,
+      "before": [
+        {
+          "profile": "103",
+          "admissions": "103",
+          "rooms": [
+            "103"
+          ],
+          "admission": "ACTIVE",
+          "term": "",
+          "rosterTerm": "",
+          "year": "FY",
+          "rosterYear": "FY",
+          "departed": false,
+          "rosterDeparted": false,
+          "isResident": true,
+          "rosterResident": true
+        }
+      ],
+      "after": [
+        {
+          "profile": "103",
+          "admissions": "103",
+          "rooms": [
+            "103"
+          ],
+          "admission": "EXPIRED",
+          "term": "",
+          "rosterTerm": "",
+          "year": "FY",
+          "rosterYear": "FY",
+          "departed": true,
+          "rosterDeparted": true,
+          "isResident": true,
+          "rosterResident": true
+        }
+      ],
+      "ok": true
+    },
+    {
+      "action": "CHECK_OUT",
+      "ids": [
+        "6b38aea69d79bdfa24983e0d",
+        "6b38aea69d79bdfa24983e0f"
+      ],
+      "preview": 200,
+      "selected": 2,
+      "vacating": 2,
+      "unconfirmed": 400,
+      "applied": 200,
+      "updated": 2,
+      "before": [
+        {
+          "profile": "104",
+          "admissions": "104",
+          "rooms": [
+            "104"
+          ],
+          "admission": "ACTIVE",
+          "term": "",
+          "rosterTerm": "",
+          "year": "FY",
+          "rosterYear": "FY",
+          "departed": false,
+          "rosterDeparted": false,
+          "isResident": true,
+          "rosterResident": true
+        },
+        {
+          "profile": "105",
+          "admissions": "105",
+          "rooms": [
+            "105"
+          ],
+          "admission": "ACTIVE",
+          "term": "",
+          "rosterTerm": "",
+          "year": "FY",
+          "rosterYear": "FY",
+          "departed": false,
+          "rosterDeparted": false,
+          "isResident": true,
+          "rosterResident": true
+        }
+      ],
+      "after": [
+        {
+          "profile": "",
+          "admissions": "104",
+          "rooms": [],
+          "admission": "CHECKED_OUT",
+          "term": "",
+          "rosterTerm": "",
+          "year": "FY",
+          "rosterYear": "FY",
+          "departed": true,
+          "rosterDeparted": true,
+          "isResident": false,
+          "rosterResident": false
+        },
+        {
+          "profile": "",
+          "admissions": "105",
+          "rooms": [],
+          "admission": "CHECKED_OUT",
+          "term": "",
+          "rosterTerm": "",
+          "year": "FY",
+          "rosterYear": "FY",
+          "departed": true,
+          "rosterDeparted": true,
+          "isResident": false,
+          "rosterResident": false
+        }
+      ],
+      "ok": true
+    }
+  ]
+}

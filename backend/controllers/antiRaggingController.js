@@ -5,6 +5,7 @@ const AuditLog = require("../models/AuditLog");
 const { broadcastNotification } = require("../services/notificationService");
 const { getIO } = require("../socket");
 const { hasAntiRaggingAccess } = require("../utils/antiRaggingAccess");
+const { applyPageSnapshot } = require("../utils/pageSnapshot");
 
 function refreshVault(event) {
     try {
@@ -54,36 +55,55 @@ const generateNextReferenceId = async (year) => {
 exports.getAllCases = async (req, res) => {
     try {
         const { status, severity, page = 1, limit = 50 } = req.query;
-        const filter = {};
-
-        if (status && status !== "all") filter.status = String(status);
-        if (severity && severity !== "all") filter.severity = String(severity);
+        const scope = {};
 
         // If specific squad member, show assigned cases or all unassigned
         if (req.user.role === "STAFF") {
-            filter.$or = [
+            scope.$or = [
                 { assignedOfficer: req.user.id },
                 { assignedOfficer: null }
             ];
         }
 
+        const snapshotAt = applyPageSnapshot(scope, req.query.snapshotAt, { includeUndated: true });
+        if (!snapshotAt) return res.status(400).json({ message: "Invalid snapshotAt" });
+        const filter = {};
+        if (status && status !== "all") filter.status = String(status);
+        if (severity && severity !== "all") filter.severity = String(severity);
         const pageNum = Math.max(1, parseInt(page, 10) || 1);
         const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
         const skip = (pageNum - 1) * limitNum;
-        const cases = await AntiRaggingCase.find(filter)
-            .populate("assignedOfficer", "name email staffRole")
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(limitNum)
-            .lean();
-
-        const total = await AntiRaggingCase.countDocuments(filter);
+        const [cases, [result]] = await Promise.all([
+            AntiRaggingCase.find({ ...scope, ...filter })
+                .populate("assignedOfficer", "name email staffRole")
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limitNum)
+                .lean(),
+            AntiRaggingCase.aggregate([
+                { $match: AntiRaggingCase.find(scope).cast(AntiRaggingCase) },
+                { $facet: {
+                total: [{ $match: filter }, { $count: "count" }],
+                summary: [{ $group: {
+                    _id: null,
+                    total: { $sum: 1 },
+                    active: { $sum: { $cond: [{ $in: ["$status", ["ACTION_TAKEN", "CLOSED"]] }, 0, 1] } },
+                    highRisk: { $sum: { $cond: [
+                        { $in: ["$severity", ["CRITICAL_EMERGENCY", "SEVERE", "CRITICAL", "HIGH"]] }, 1, 0
+                    ] } }
+                } }, { $project: { _id: 0 } }]
+                } }
+            ])
+        ]);
+        const total = result.total[0]?.count || 0;
 
         res.json({
             success: true,
             total,
             page: pageNum,
             pages: Math.ceil(total / limitNum),
+            snapshotAt,
+            summary: result.summary[0] || { total: 0, active: 0, highRisk: 0 },
             cases
         });
     } catch (err) {

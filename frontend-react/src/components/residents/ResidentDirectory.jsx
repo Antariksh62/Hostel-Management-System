@@ -20,11 +20,12 @@ import api from "@/services/api";
 
 const BRANCHES = ["CE", "ENTC", "IT", "AIDS", "ECE"];
 const YEARS = ["FY", "SY", "TY"];
+const FIRST_PAGE = { page: 1, snapshotAt: null };
 
 export default function ResidentDirectory({ onSelectResident }) {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [page, setPage] = useState(1);
+  const [{ page, snapshotAt }, setPage] = useState(FIRST_PAGE);
   const [limit] = useState(15);
 
   // Filter states
@@ -38,7 +39,7 @@ export default function ResidentDirectory({ onSelectResident }) {
   useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedQuery(searchInput.trim());
-      setPage(1); // Reset to page 1 on new search
+      setPage(FIRST_PAGE);
     }, 350);
     return () => clearTimeout(handler);
   }, [searchInput]);
@@ -48,6 +49,7 @@ export default function ResidentDirectory({ onSelectResident }) {
     queryKey: [
       "residents-directory",
       page,
+      snapshotAt,
       limit,
       debouncedQuery,
       selectedFloor,
@@ -61,6 +63,7 @@ export default function ResidentDirectory({ onSelectResident }) {
         page: String(page),
         limit: String(limit),
       });
+      if (snapshotAt) params.append("snapshotAt", snapshotAt);
       if (debouncedQuery) params.append("q", debouncedQuery);
       if (selectedFloor) params.append("floor", selectedFloor);
       if (selectedBranch) params.append("branch", selectedBranch);
@@ -70,11 +73,15 @@ export default function ResidentDirectory({ onSelectResident }) {
 
       return api.get(`/residents?${params.toString()}`).then((r) => r.data);
     },
-    keepPreviousData: true,
+    staleTime: 0,
   });
 
   const residents = data?.residents || [];
   const pagination = data?.pagination || { total: 0, page: 1, totalPages: 1 };
+  const goToPage = (nextPage) => setPage({
+    page: nextPage,
+    snapshotAt: snapshotAt || pagination.snapshotAt || null,
+  });
 
   const hasActiveFilters = Boolean(
     debouncedQuery || selectedFloor || selectedBranch || selectedYear || roomStatus || profileStatus
@@ -88,7 +95,7 @@ export default function ResidentDirectory({ onSelectResident }) {
     setSelectedYear("");
     setRoomStatus("");
     setProfileStatus("");
-    setPage(1);
+    setPage(FIRST_PAGE);
   };
 
   return (
@@ -124,7 +131,7 @@ export default function ResidentDirectory({ onSelectResident }) {
               value={selectedFloor}
               onChange={(e) => {
                 setSelectedFloor(e.target.value);
-                setPage(1);
+                setPage(FIRST_PAGE);
               }}
               className="h-10 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
@@ -141,7 +148,7 @@ export default function ResidentDirectory({ onSelectResident }) {
               value={selectedBranch}
               onChange={(e) => {
                 setSelectedBranch(e.target.value);
-                setPage(1);
+                setPage(FIRST_PAGE);
               }}
               className="h-10 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
@@ -156,7 +163,7 @@ export default function ResidentDirectory({ onSelectResident }) {
               value={selectedYear}
               onChange={(e) => {
                 setSelectedYear(e.target.value);
-                setPage(1);
+                setPage(FIRST_PAGE);
               }}
               className="h-10 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
@@ -171,7 +178,7 @@ export default function ResidentDirectory({ onSelectResident }) {
               value={roomStatus}
               onChange={(e) => {
                 setRoomStatus(e.target.value);
-                setPage(1);
+                setPage(FIRST_PAGE);
               }}
               className="h-10 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
@@ -185,7 +192,7 @@ export default function ResidentDirectory({ onSelectResident }) {
               value={profileStatus}
               onChange={(e) => {
                 setProfileStatus(e.target.value);
-                setPage(1);
+                setPage(FIRST_PAGE);
               }}
               className="h-10 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
@@ -353,7 +360,8 @@ export default function ResidentDirectory({ onSelectResident }) {
               variant="outline"
               size="sm"
               disabled={page <= 1 || isFetching}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              aria-label="Previous page"
+              onClick={() => goToPage(Math.max(1, page - 1))}
               className="h-8 w-8 p-0"
             >
               <ChevronLeft className="size-4" />
@@ -366,7 +374,8 @@ export default function ResidentDirectory({ onSelectResident }) {
               variant="outline"
               size="sm"
               disabled={page >= pagination.totalPages || isFetching}
-              onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+              aria-label="Next page"
+              onClick={() => goToPage(Math.min(pagination.totalPages, page + 1))}
               className="h-8 w-8 p-0"
             >
               <ChevronRight className="size-4" />

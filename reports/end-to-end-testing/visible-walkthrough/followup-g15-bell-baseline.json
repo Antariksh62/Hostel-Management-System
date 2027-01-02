@@ -1,0 +1,10 @@
+{
+  "workflow": "G15/G11",
+  "role": "INCHARGE",
+  "notificationId": "6b38b2169d79bdfa24983e43",
+  "before": 128,
+  "apiAfter": 129,
+  "badgeAfter": "Notifications, 128 unread",
+  "appearedInOpenPanel": false,
+  "evictStatus": 200
+}

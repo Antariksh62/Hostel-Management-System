@@ -372,7 +372,7 @@ export default function DepartmentDetailModal({ departmentId, open, onOpenChange
                   {dept?.code || "DEPT"}
                 </Badge>
                 <Badge variant={dept?.isActive ? "success" : "secondary"}>
-                  {dept?.isActive ? "Active Department" : "Deactivated"}
+                  {dept?.lifecycleStatus === "RETIRED" ? "Retired Department" : dept?.isActive ? "Active Department" : "Deactivated"}
                 </Badge>
                 <Badge variant="outline" className="text-xs">
                   Template: {dept?.template || "GENERAL_STAFF"}

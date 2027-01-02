@@ -1,0 +1,34 @@
+{
+  "workflow": "E15",
+  "reason": "Existing paged complaint feeds changed to the shared creation-cutoff helper",
+  "checks": [
+    {
+      "family": "student-owner",
+      "first": 200,
+      "cutoff": true,
+      "invalid": 400,
+      "contractPreserved": true
+    },
+    {
+      "family": "management-complaints",
+      "first": 200,
+      "cutoff": true,
+      "invalid": 400,
+      "contractPreserved": true
+    },
+    {
+      "family": "main-admin-monitoring",
+      "first": 200,
+      "cutoff": true,
+      "invalid": 400,
+      "contractPreserved": true
+    },
+    {
+      "family": "wifi-queue",
+      "first": 200,
+      "cutoff": true,
+      "invalid": 400,
+      "contractPreserved": true
+    }
+  ]
+}

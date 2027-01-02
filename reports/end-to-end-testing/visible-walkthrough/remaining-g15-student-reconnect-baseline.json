@@ -1,0 +1,15 @@
+{
+  "workflow": "G15",
+  "id": "6b38ada09d79bdfa24983df7",
+  "beforeStateR": "ASSIGNED",
+  "started": 200,
+  "evicted": 200,
+  "closedR": true,
+  "finish": 200,
+  "reconnectFrame": true,
+  "persisted": "AWAITING_STUDENT_CONFIRMATION",
+  "beforeDetail": "In Progress\nQA C04 supervisor claim 1798876576697\nROOM\nRoom 504\nCATEGORY\nPlumbing\nREPORTED\n2 Jan 2027, 1:26 pm\nASSIGNED TO\nQA STAFF\nDESCRIPTION\nSynthetic unassigned supervisor claim\nTIMELINE\nAssigned to staff\n2 Jan 2027, 1:26 pm\nClaimed and assigned to QA STAFF\nWork started\n2 Jan 2027, 1:35 pm\nWork commenced by QA STAFF\nClose\nClose",
+  "reconnectDetail": "In Progress\nQA C04 supervisor claim 1798876576697\nROOM\nRoom 504\nCATEGORY\nPlumbing\nREPORTED\n2 Jan 2027, 1:26 pm\nASSIGNED TO\nQA STAFF\nDESCRIPTION\nSynthetic unassigned supervisor claim\nTIMELINE\nAssigned to staff\n2 Jan 2027, 1:26 pm\nClaimed and assigned to QA STAFF\nWork started\n2 Jan 2027, 1:35 pm\nWork commenced by QA STAFF\nClose\nClose",
+  "reconnectCard": "QA C04 supervisor claim 1798876576697\nRoom 504\n·\nQA Visible Residency\n·\nPlumbing\n·\nJust now\nSynthetic unassigned supervisor claim\nIn Progress\nLIVE LIFECYCLE\nIn Progress\nSubmitted\n9m ago\nAssigned\n8m ago\nIn Progress\nJust now\nResolved\nView",
+  "converged": false
+}

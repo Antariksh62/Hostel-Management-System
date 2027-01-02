@@ -1,0 +1,37 @@
+{
+  "workflow": "G06",
+  "method": "Visible Chrome and synthetic MongoDB",
+  "previewValid": 4,
+  "previewInvalid": 1,
+  "previewDuplicate": 1,
+  "imported": 3,
+  "failed": 1,
+  "wifiCreated": false,
+  "wifiError": "STAFF validation failed: role cast rejected WIFI_INCHARGE",
+  "initialProof": [
+    {
+      "id": "6b393f7d5122c551fcf54a46",
+      "email": "meter-a-13711637@example.test",
+      "role": "STAFF",
+      "active": true,
+      "supervisor": false,
+      "credentialMatches": true
+    },
+    {
+      "id": "6b393f7d5122c551fcf54a48",
+      "email": "meter-b-13711637@example.test",
+      "role": "STAFF",
+      "active": true,
+      "supervisor": true,
+      "credentialMatches": true
+    },
+    {
+      "id": "6b393f7d5122c551fcf54a4a",
+      "email": "meter-inactive-13711637@example.test",
+      "role": "STAFF",
+      "active": false,
+      "supervisor": false,
+      "credentialMatches": true
+    }
+  ]
+}

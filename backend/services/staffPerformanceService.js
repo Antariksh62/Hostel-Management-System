@@ -223,11 +223,11 @@ async function getOverallPerformanceAnalytics(userRole, filters = {}) {
     // Apply post-analysis filters (e.g. firstAttemptOutcome, staffId)
     let filtered = analyzed;
     if (filters.staffId && filters.staffId !== "ALL") {
-        filtered = filtered.filter(c => {
-            const isAssigned = c.assignedTo && c.assignedTo._id.toString() === filters.staffId;
-            const hadAttempt = c.attempts.some(a => a.staffId === filters.staffId);
-            return isAssigned || hadAttempt;
-        });
+        filtered = filtered.filter(c =>
+            c.assignedTo?._id?.toString() === filters.staffId ||
+            c.attempts.some(a => a.staffId === filters.staffId) ||
+            c.statusHistory.some(event => event.staffId?.toString() === filters.staffId)
+        );
     }
 
     if (filters.outcome && filters.outcome !== "ALL") {

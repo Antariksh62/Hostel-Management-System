@@ -1,0 +1,14 @@
+{
+  "workflow": "G06",
+  "method": "Visible Chrome, synthetic MongoDB and authenticated REST",
+  "initialValid": 2,
+  "concurrentExistingId": "6b394197fdd01980d0ceb0f1",
+  "staleCommit": "Rejected with re-preview message",
+  "staleOtherRowWritten": false,
+  "repreviewValid": 1,
+  "repreviewDuplicate": 1,
+  "retryImportedId": "6b3941a5fc8ebc2e77f079ca",
+  "retrySignedIn": true,
+  "home": "/staff-dashboard",
+  "departmentCode": "METER_CAL_13711637"
+}

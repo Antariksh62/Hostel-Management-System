@@ -1,0 +1,98 @@
+{
+  "workflow": "G12",
+  "method": "Head Warden REST retests on the fixed API, scoped by category, floor, status and interval",
+  "discardedHarnessAttempt": "The first three alternate requests reused the initial query; the corrected calls below carry their parameters explicitly.",
+  "tests": [
+    {
+      "label": "matching filters",
+      "http": [
+        200,
+        200,
+        200
+      ],
+      "overview": 2,
+      "scorecard": 2,
+      "drilldown": [
+        "6b38ae129d79bdfa24983dfe",
+        "6b38ae129d79bdfa24983dff"
+      ],
+      "expectedIds": [
+        "6b38ae129d79bdfa24983dfe",
+        "6b38ae129d79bdfa24983dff"
+      ],
+      "ok": true
+    },
+    {
+      "label": "different floor",
+      "parameters": {
+        "category": "QA G12 comparison 1798876690767",
+        "floor": "4",
+        "status": "Pending",
+        "startDate": "2027-01-01T07:58:10.767Z",
+        "endDate": "2027-01-03T07:58:10.767Z"
+      },
+      "http": [
+        200,
+        200,
+        200
+      ],
+      "overview": 1,
+      "scorecard": 1,
+      "drilldown": [
+        "6b38ae129d79bdfa24983e00"
+      ],
+      "expectedIds": [
+        "6b38ae129d79bdfa24983e00"
+      ],
+      "ok": true
+    },
+    {
+      "label": "resolved",
+      "parameters": {
+        "category": "QA G12 comparison 1798876690767",
+        "floor": "5",
+        "status": "Resolved",
+        "startDate": "2027-01-01T07:58:10.767Z",
+        "endDate": "2027-01-03T07:58:10.767Z"
+      },
+      "http": [
+        200,
+        200,
+        200
+      ],
+      "overview": 1,
+      "scorecard": 1,
+      "drilldown": [
+        "6b38ae129d79bdfa24983e03"
+      ],
+      "expectedIds": [
+        "6b38ae129d79bdfa24983e03"
+      ],
+      "ok": true
+    },
+    {
+      "label": "different date window",
+      "parameters": {
+        "category": "QA G12 comparison 1798876690767",
+        "floor": "5",
+        "status": "Pending",
+        "startDate": "2026-12-24T07:58:10.767Z",
+        "endDate": "2026-12-26T07:58:10.767Z"
+      },
+      "http": [
+        200,
+        200,
+        200
+      ],
+      "overview": 1,
+      "scorecard": 1,
+      "drilldown": [
+        "6b38ae129d79bdfa24983e01"
+      ],
+      "expectedIds": [
+        "6b38ae129d79bdfa24983e01"
+      ],
+      "ok": true
+    }
+  ]
+}

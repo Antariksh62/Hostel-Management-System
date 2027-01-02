@@ -1,0 +1,30 @@
+{
+  "workflow": "G12/E15",
+  "fixtures": "6b38fb07db7914dba8248d89",
+  "tests": [
+    {
+      "mode": "incoming",
+      "http": 200,
+      "chartTotal": 13,
+      "detailTotal": 13,
+      "exactRoster": true,
+      "expected": 13,
+      "ok": true
+    },
+    {
+      "mode": "open",
+      "http": 200,
+      "chartTotal": 10,
+      "detailTotal": 10,
+      "exactRoster": true,
+      "expected": 10,
+      "ok": true
+    }
+  ],
+  "overviewWithoutDrilldown": {
+    "http": 200,
+    "sameDepartment": 13
+  },
+  "invalidSnapshot": 400,
+  "stableDateBounds": true
+}

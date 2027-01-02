@@ -269,10 +269,8 @@ async function validateAndNormalizeRows({ rawRows, mappings, defaultDepartmentId
                 isActive: isActiveParsed !== null ? isActiveParsed : true,
                 isSupervisor: isSupervisorParsed !== null ? isSupervisorParsed : false,
                 hasCustomPassword: Boolean(password)
-                // Note: never send raw password back in preview response unless needed for commit;
-                // commit will re-parse or use a secure token/temp password if omitted.
             },
-            // Internal only for server-side commit if passed through; stripped before HTTP response
+            // Internal only. The preview response strips this field.
             _password: password || ""
         });
     }
@@ -286,7 +284,7 @@ async function validateAndNormalizeRows({ rawRows, mappings, defaultDepartmentId
     };
 }
 
-async function previewStaffImport({ buffer, originalname = "", sheetName, customMappings, defaultDepartmentId, canonicalDepartments, actor }) {
+async function evaluateStaffImport({ buffer, originalname = "", sheetName, customMappings, defaultDepartmentId, canonicalDepartments, actor }) {
     const { sheetName: targetSheet, sheetNames, headers: detectedHeaders, rows: rawRows } = await parseSpreadsheetToObjects(buffer, {
         sheetName,
         originalname,
@@ -311,9 +309,6 @@ async function previewStaffImport({ buffer, originalname = "", sheetName, custom
         actor
     });
 
-    // Strip _password from preview response
-    const safeRows = evaluated.rows.map(({ _password, ...rest }) => rest);
-
     return {
         sheetName: targetSheet,
         sheetNames,
@@ -325,8 +320,31 @@ async function previewStaffImport({ buffer, originalname = "", sheetName, custom
         validCount: evaluated.validCount,
         invalidCount: evaluated.invalidCount,
         duplicateCount: evaluated.duplicateCount,
-        rows: safeRows
+        rows: evaluated.rows
     };
+}
+
+async function previewStaffImport(options) {
+    const evaluated = await evaluateStaffImport(options);
+    return { ...evaluated, rows: evaluated.rows.map(({ _password, ...rest }) => rest) };
+}
+
+async function commitStaffImportFile({ rowNumbers, ...options }) {
+    if (!Array.isArray(rowNumbers) || !rowNumbers.length || rowNumbers.some(number => !Number.isInteger(number))) {
+        throw new Error("Select at least one valid preview row before importing.");
+    }
+
+    const selectedRows = new Set(rowNumbers);
+    const evaluated = await evaluateStaffImport(options);
+    const validRows = evaluated.rows.filter(row => selectedRows.has(row.rowNumber) && row.status === "VALID");
+    if (evaluated.missingColumns.length || validRows.length !== selectedRows.size) {
+        throw new Error("The selected rows changed or are no longer valid. Preview the spreadsheet again before importing.");
+    }
+
+    return commitStaffImport({
+        ...options,
+        rows: validRows.map(({ rowNumber, data, _password }) => ({ rowNumber, data: { ...data, password: _password } }))
+    });
 }
 
 async function commitStaffImport({ rows, defaultDepartmentId, canonicalDepartments, actor }) {
@@ -421,5 +439,6 @@ module.exports = {
     TEMPLATE_COLUMNS,
     generateStaffTemplateBuffer,
     previewStaffImport,
-    commitStaffImport
+    commitStaffImport,
+    commitStaffImportFile
 };

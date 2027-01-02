@@ -1,0 +1,21 @@
+{
+  "workflow": "A01",
+  "method": "Two genuine independent login responses with separate refresh cookies",
+  "expectation": "Single normal logout clears the shared account refresh state. Logout-all revokes issued access for both clients.",
+  "observed": {
+    "beforeLogout": [
+      200,
+      200
+    ],
+    "accountStateBefore": true,
+    "logoutOne": 200,
+    "accountStateAfter": false,
+    "peerExisting": 200,
+    "peerRefresh": 403,
+    "logoutAll": 200,
+    "remaining": [
+      401,
+      401
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "workflow": "E15/C09",
+  "requests": [
+    200,
+    200
+  ],
+  "pageOneTotal": 5,
+  "pageTwoTotal": 6,
+  "snapshotWasReturned": false,
+  "overlapWifi": [
+    "6b38f91edb7914dba8248d6d"
+  ]
+}

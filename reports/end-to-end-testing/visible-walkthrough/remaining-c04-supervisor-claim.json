@@ -1,0 +1,9 @@
+{
+  "workflow": "C04",
+  "method": "Visible Chrome Staff Supervisor signed in and clicked Department Queue, Claim work, and My Assigned Work",
+  "complaintId": "6b38ada09d79bdfa24983df7",
+  "assignee": "6b38ada038ca08f627b6d7d2",
+  "status": "In Progress",
+  "lifecycle": "ASSIGNED",
+  "visibleMyWork": true
+}

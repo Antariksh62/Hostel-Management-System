@@ -1,0 +1,31 @@
+{
+  "workflow": [
+    "S04",
+    "E15"
+  ],
+  "fixture": "QA confidentiality paging 1798897517735",
+  "browser": {
+    "summary": [
+      "50",
+      "0",
+      "50"
+    ],
+    "visibleAllFixtureCount": 50,
+    "nextCaseControl": false,
+    "visibleInvestigationFixtures": 0,
+    "empty": "No confidential cases on record"
+  },
+  "api": {
+    "http": 200,
+    "allTotal": 60,
+    "allPages": 2,
+    "investigationHttp": 200,
+    "investigationFixtureIds": [
+      "6b38ff6d255ee94ff9bab4d4",
+      "6b38ff6d255ee94ff9bab4d5",
+      "6b38ff6d255ee94ff9bab4d6",
+      "6b38ff6d255ee94ff9bab4d7",
+      "6b38ff6d255ee94ff9bab4d8"
+    ]
+  }
+}

@@ -200,11 +200,16 @@ export default function AddStaffModal({
 
   const commitImportMutation = useMutation({
     mutationFn: async () => {
-      const validRows = (previewData?.rows || []).filter(r => r.status === "VALID");
-      const res = await api.post("/admin/staff/import-commit", {
-        rows: validRows,
-        confirmImport: true,
-        defaultDepartmentId: defaultDeptId || null
+      const rowNumbers = (previewData?.rows || []).filter(r => r.status === "VALID").map(r => r.rowNumber);
+      const form = new FormData();
+      form.append("file", selectedFile);
+      form.append("rowNumbers", JSON.stringify(rowNumbers));
+      form.append("confirmImport", "true");
+      if (previewData.sheetName) form.append("sheetName", previewData.sheetName);
+      if (defaultDeptId) form.append("defaultDepartmentId", defaultDeptId);
+      form.append("mappings", JSON.stringify(previewData.suggestedMappings || {}));
+      const res = await api.post("/admin/staff/import-commit", form, {
+        headers: { "Content-Type": "multipart/form-data" }
       });
       return res.data;
     },

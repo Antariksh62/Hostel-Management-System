@@ -1,0 +1,9 @@
+{
+  "workflow": "G04",
+  "method": "Genuine Staff session and explicit invocation of the existing clearance expiry job in the isolated database",
+  "before": 200,
+  "after": 403,
+  "clearanceFlagRemoved": true,
+  "expiredAudit": 1,
+  "grantMarkedRevoked": true
+}

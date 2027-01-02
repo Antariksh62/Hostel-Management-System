@@ -1,0 +1,11 @@
+{
+  "workflow": "G15/G11",
+  "role": "INCHARGE",
+  "notificationId": "6b38b2369d79bdfa24983e44",
+  "before": 129,
+  "after": 130,
+  "badge": "Notifications, 130 unread",
+  "matchingRows": 1,
+  "samePage": true,
+  "evictStatus": 200
+}

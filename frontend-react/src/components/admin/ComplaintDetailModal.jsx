@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Clock, User, Phone, Mail, Home, BookOpen, AlertTriangle, CheckCircle2,
   Building2, ArrowRight, UserCheck, Paperclip, MessageSquare, ExternalLink,
-  ShieldAlert, RefreshCw, X, Download, Play, Eye
+  ShieldAlert, RefreshCw, Download, Play, Eye
 } from "lucide-react";
 import api from "@/services/api";
 import { toast } from "sonner";
@@ -627,30 +627,23 @@ export default function ComplaintDetailModal({ complaintId, open, onOpenChange, 
               Close
             </Button>
           </DialogFooter>
+          {lightboxMedia && (
+            <Dialog open onOpenChange={(previewOpen) => {
+              if (!previewOpen) setLightboxMedia(null);
+            }}>
+              <DialogContent className="max-w-4xl pt-12 sm:pt-12">
+                <DialogTitle className="sr-only">Attachment preview</DialogTitle>
+                <DialogDescription className="sr-only">Full-size complaint evidence</DialogDescription>
+                {lightboxMedia.type === "video" ? (
+                  <video src={lightboxMedia.url} controls autoPlay className="mx-auto max-w-full max-h-[80vh] rounded-lg" />
+                ) : (
+                  <img src={lightboxMedia.url} alt="Full preview" className="mx-auto max-w-full max-h-[80vh] object-contain rounded-lg" />
+                )}
+              </DialogContent>
+            </Dialog>
+          )}
         </DialogContent>
       </Dialog>
-
-      {/* Lightbox Modal for Full-Size Media */}
-      {lightboxMedia && (
-        <div
-          onClick={() => setLightboxMedia(null)}
-          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 cursor-pointer"
-        >
-          <div className="relative max-w-4xl max-h-[90vh] flex flex-col items-center">
-            <button
-              onClick={() => setLightboxMedia(null)}
-              className="absolute -top-10 right-0 text-white hover:text-slate-300 cursor-pointer p-1"
-            >
-              <X className="w-6 h-6" />
-            </button>
-            {lightboxMedia.type === "video" ? (
-              <video src={lightboxMedia.url} controls autoPlay className="max-w-full max-h-[80vh] rounded-lg" />
-            ) : (
-              <img src={lightboxMedia.url} alt="Full preview" className="max-w-full max-h-[80vh] object-contain rounded-lg" />
-            )}
-          </div>
-        </div>
-      )}
     </>
   );
 }

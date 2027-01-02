@@ -1,0 +1,20 @@
+{
+  "workflow": "C09/G15/E16",
+  "complaintId": "6b38f973db7914dba8248d75",
+  "peerStatus": 200,
+  "peerVersion": 2,
+  "staleStatus": 409,
+  "statusAfterConflict": "In Progress",
+  "versionAfterConflict": 2,
+  "samePage": true,
+  "draftKept": true,
+  "saveNowDisabled": true,
+  "freshStatus": "Resolved",
+  "lifecycle": "AWAITING_STUDENT_CONFIRMATION",
+  "freshNote": true,
+  "responseStatusesIncludingPreflight": [
+    204,
+    409
+  ],
+  "passed": true
+}

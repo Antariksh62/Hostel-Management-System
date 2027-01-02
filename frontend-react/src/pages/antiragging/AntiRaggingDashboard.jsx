@@ -37,6 +37,7 @@ export default function AntiRaggingDashboard() {
   const { socket } = useSocket();
 
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [casePaging, setCasePaging] = useState({ page: 1, traversal: 0 });
   const [isCaseOpen, setIsCaseOpen] = useState(false);
   const [isNoteOpen, setIsNoteOpen] = useState(false);
   const [isActionOpen, setIsActionOpen] = useState(false);
@@ -56,15 +57,25 @@ export default function AntiRaggingDashboard() {
   });
 
   const { data: casesData, isLoading, error, refetch } = useQuery({
-    queryKey: ["antiragging-cases"],
-    queryFn: () => api.get("/anti-ragging/cases").then((r) => r.data?.cases || (Array.isArray(r.data) ? r.data : [])),
+    queryKey: ["antiragging-cases", statusFilter, casePaging],
+    queryFn: () => api.get("/anti-ragging/cases", {
+      params: {
+        page: casePaging.page,
+        snapshotAt: casePaging.snapshotAt,
+        status: statusFilter === "ALL" ? undefined : statusFilter
+      }
+    }).then((r) => r.data),
+    placeholderData: previous => previous?.summary ? { summary: previous.summary } : undefined,
+    staleTime: 0,
   });
   const { data: studentReports, isLoading: reportsLoading, isError: reportsError, refetch: refetchReports } = useQuery({
     queryKey: ["antiragging-student-reports", reportPage],
     queryFn: () => api.get("/anti-ragging/reports", { params: { page: reportPage } }).then(r => r.data)
   });
 
-  const cases = Array.isArray(casesData) ? casesData : [];
+  const cases = casesData?.cases || [];
+  const summary = casesData?.summary;
+  const startCaseTraversal = () => setCasePaging(paging => ({ page: 1, traversal: paging.traversal + 1 }));
 
   // Socket updates
   useEffect(() => {
@@ -88,6 +99,7 @@ export default function AntiRaggingDashboard() {
     try {
       await api.post(`/anti-ragging/cases/from-complaint/${reportId}`);
       setStatusFilter("ALL");
+      startCaseTraversal();
       toast.success("Confidential case opened");
     } catch (err) {
       toast.error(err.response?.data?.message || "Could not open the confidential case.");
@@ -100,13 +112,9 @@ export default function AntiRaggingDashboard() {
     }
   };
 
-  const filteredCases = cases.filter((c) => {
-    if (statusFilter !== "ALL" && c.status !== statusFilter) return false;
-    return true;
-  });
-
-  const activeCount = cases.filter((c) => c.status !== "ACTION_TAKEN" && c.status !== "CLOSED").length;
-  const highRiskCount = cases.filter((c) => ["CRITICAL_EMERGENCY", "SEVERE", "CRITICAL", "HIGH"].includes(c.severity)).length;
+  const goToCasePage = page => setCasePaging(paging => ({
+    ...paging, page, snapshotAt: casesData?.snapshotAt || paging.snapshotAt
+  }));
 
   const handleCreateCase = async (e) => {
     e.preventDefault();
@@ -118,6 +126,8 @@ export default function AntiRaggingDashboard() {
         victimInfo: { isAnonymous: Boolean(form.isAnonymous) },
       });
       setIsCaseOpen(false);
+      setStatusFilter("ALL");
+      startCaseTraversal();
       setForm({ title: "", description: "", location: "", severity: "SERIOUS", isAnonymous: true });
       toast.success("Confidential anti-ragging case logged successfully");
       queryClient.invalidateQueries({ queryKey: ["antiragging-cases"] });
@@ -248,7 +258,7 @@ export default function AntiRaggingDashboard() {
             <span className="text-xs font-semibold uppercase tracking-wider">Active Investigations</span>
             <AlertOctagon className="size-4 text-amber-500" />
           </div>
-          <p className="mt-2 text-3xl font-extrabold text-foreground">{activeCount}</p>
+          <p className="mt-2 text-3xl font-extrabold text-foreground">{summary?.active ?? "—"}</p>
           <span className="text-xs text-muted-foreground">Under active squad review</span>
         </div>
 
@@ -257,7 +267,7 @@ export default function AntiRaggingDashboard() {
             <span className="text-xs font-semibold uppercase tracking-wider">High Risk Cases</span>
             <ShieldAlert className="size-4 text-red-500" />
           </div>
-          <p className="mt-2 text-3xl font-extrabold text-red-600 dark:text-red-400">{highRiskCount}</p>
+          <p className="mt-2 text-3xl font-extrabold text-red-600 dark:text-red-400">{summary?.highRisk ?? "—"}</p>
           <span className="text-xs text-muted-foreground">Requires immediate disciplinary hearing</span>
         </div>
 
@@ -266,7 +276,7 @@ export default function AntiRaggingDashboard() {
             <span className="text-xs font-semibold uppercase tracking-wider">Total Vault Records</span>
             <FileCheck className="size-4 text-emerald-500" />
           </div>
-          <p className="mt-2 text-3xl font-extrabold text-foreground">{cases.length}</p>
+          <p className="mt-2 text-3xl font-extrabold text-foreground">{summary?.total ?? "—"}</p>
           <span className="text-xs text-muted-foreground">Encrypted audit registry</span>
         </div>
       </div>
@@ -279,7 +289,10 @@ export default function AntiRaggingDashboard() {
             key={s}
             size="sm"
             variant={statusFilter === s ? "default" : "outline"}
-            onClick={() => setStatusFilter(s)}
+            onClick={() => {
+              setStatusFilter(s);
+              startCaseTraversal();
+            }}
             className="text-xs h-8 px-2.5"
           >
             {s.replace(/_/g, " ")}
@@ -315,7 +328,7 @@ export default function AntiRaggingDashboard() {
 
       {/* Cases List */}
       <div className="mt-6 space-y-4">
-        {isLoading ? (
+        {isLoading || (casesData && !casesData.cases) ? (
           <div className="flex justify-center p-12">
             <Loader2 className="size-6 animate-spin text-primary" />
           </div>
@@ -324,14 +337,15 @@ export default function AntiRaggingDashboard() {
             <p>Could not load confidential cases.</p>
             <Button variant="outline" onClick={() => refetch()}>Retry cases</Button>
           </div>
-        ) : filteredCases.length === 0 ? (
+        ) : cases.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-12 text-center text-muted-foreground">
             <EyeOff className="mx-auto size-8 text-muted-foreground mb-2" />
-            <p className="font-semibold text-foreground">No confidential cases on record</p>
-            <p className="text-xs">No active anti-ragging incident filings.</p>
+            <p className="font-semibold text-foreground">
+              {casePaging.page > 1 ? "No cases on this page" : "No confidential cases match this view"}
+            </p>
           </div>
         ) : (
-          filteredCases.map((c) => (
+          cases.map((c) => (
             <div
               key={c._id}
               className="rounded-xl border border-red-500/30 bg-card p-5 space-y-3 shadow-xs"
@@ -441,6 +455,21 @@ export default function AntiRaggingDashboard() {
               )}
             </div>
           ))
+        )}
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Button variant="outline" onClick={startCaseTraversal}>Refresh cases</Button>
+        {(casePaging.page > 1 || casesData?.pages > 1) && (
+          <>
+            <Button variant="outline" disabled={casePaging.page <= 1} onClick={() => goToCasePage(casePaging.page - 1)}>Previous cases</Button>
+            {casesData?.cases && (
+              <span className="text-sm" role="status">
+                Page {casePaging.page} of {Math.max(casesData.pages, 1)} ({casesData.total} cases)
+              </span>
+            )}
+            <Button variant="outline" disabled={casePaging.page >= (casesData?.pages || 1)} onClick={() => goToCasePage(casePaging.page + 1)}>Next cases</Button>
+          </>
         )}
       </div>
 

@@ -1,0 +1,10 @@
+{
+  "workflow": "E15/G10",
+  "status": 200,
+  "newerNonmatches": 36,
+  "eligibleFixtures": 2,
+  "returnedFixtures": 2,
+  "onlyMatches": true,
+  "readerRoom": "104",
+  "pageControls": "No recipient page two in the existing endpoint"
+}

@@ -1,0 +1,9 @@
+{
+  "fixtureId": "6b3943bafc8ebc2e77f07e35",
+  "createdAt": "2027-01-02T18:36:42.364Z",
+  "ackDeadline": "2027-01-04T05:36:42.403Z",
+  "slaDueAt": "2027-01-09T06:36:42.403Z",
+  "departmentId": "6b393ebdb10ee7553dfb71d8",
+  "businessHours": true,
+  "origin": "Student form in Chrome while original backend process was still active"
+}

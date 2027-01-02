@@ -1,0 +1,14 @@
+{
+  "workflow": [
+    "D01",
+    "G06"
+  ],
+  "method": "Visible Chrome and synthetic MongoDB readback",
+  "departmentId": "6b393ebdb10ee7553dfb71d8",
+  "recordId": "6b393efdb10ee7553dfb71da",
+  "imported": 1,
+  "failed": 0,
+  "expected": "Supplied spreadsheet Initial Password signs in",
+  "observed": "Invalid email or password",
+  "hashMatchesSuppliedPassword": false
+}

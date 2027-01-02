@@ -67,6 +67,7 @@ export default function WifiInchargeDashboard() {
   const [updateStatus, setUpdateStatus] = useState("In Progress");
   const [resolutionNote, setResolutionNote] = useState("");
   const [isSubmittingUpdate, setIsSubmittingUpdate] = useState(false);
+  const [isUpdateStale, setIsUpdateStale] = useState(false);
 
   // On-demand revealed contacts
   const [revealedContacts, setRevealedContacts] = useState({});
@@ -130,13 +131,14 @@ export default function WifiInchargeDashboard() {
 
   const handleStatusSubmit = async (e) => {
     e.preventDefault();
-    if (!resolvingComplaint) return;
+    if (!resolvingComplaint || isUpdateStale) return;
 
     try {
       setIsSubmittingUpdate(true);
       await api.put(`/complaints/wifi/${resolvingComplaint._id}/status`, {
         status: updateStatus,
         note: resolutionNote,
+        expectedVersion: resolvingComplaint.__v,
       });
 
       queryClient.invalidateQueries({ queryKey: ["wifi-queue"] });
@@ -145,6 +147,12 @@ export default function WifiInchargeDashboard() {
       setResolutionNote("");
       toast.success("Wi-Fi complaint updated");
     } catch (err) {
+      if (err.response?.status === 409) {
+        setIsUpdateStale(true);
+        queryClient.invalidateQueries({ queryKey: ["wifi-queue"] });
+        queryClient.invalidateQueries({ queryKey: ["service-heatmap", "wifi"] });
+        return;
+      }
       toast.error(err.response?.data?.message || "Could not update the Wi-Fi complaint.");
     } finally {
       setIsSubmittingUpdate(false);
@@ -499,6 +507,8 @@ export default function WifiInchargeDashboard() {
                               onClick={() => {
                                 setResolvingComplaint(item);
                                 setUpdateStatus(item.status === "Pending" ? "In Progress" : "Resolved");
+                                setResolutionNote("");
+                                setIsUpdateStale(false);
                               }}
                             >
                               Update
@@ -555,6 +565,11 @@ export default function WifiInchargeDashboard() {
             </div>
 
             <form onSubmit={handleStatusSubmit} className="space-y-4">
+              {isUpdateStale && (
+                <p role="alert" className="text-xs text-destructive">
+                  This complaint changed while the form was open. Close it and reopen the updated ticket before saving.
+                </p>
+              )}
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-foreground">Status:</label>
                 <select
@@ -592,7 +607,7 @@ export default function WifiInchargeDashboard() {
                   type="submit"
                   size="sm"
                   className="bg-primary text-primary-foreground"
-                  disabled={isSubmittingUpdate}
+                  disabled={isSubmittingUpdate || isUpdateStale}
                 >
                   {isSubmittingUpdate ? <Loader2 className="size-3.5 animate-spin mr-1" /> : null}
                   Save Progress

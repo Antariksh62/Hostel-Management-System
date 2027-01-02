@@ -30,7 +30,7 @@ const tooltipStyle = {
 } as const;
 
 export function ComplaintsBand() {
-  const { scope, narrow, openDrilldownList } = useInvestigation();
+  const { scope, openDrilldownList } = useInvestigation();
   const { data, isLoading } = useComplaints();
   const focus = scope.category;
 
@@ -45,7 +45,8 @@ export function ComplaintsBand() {
 
   if (!data) return null;
 
-  const { CATEGORIES, COMPLAINT_TREND, AGING, REPEAT_STATS, verdict } = data;
+  const { CATEGORIES, COMPLAINT_TREND, AGING, REPEAT_STATS, dateBounds, verdict } = data;
+  const period = `last ${COMPLAINT_TREND.length} days`;
 
   return (
     <Band
@@ -58,7 +59,7 @@ export function ComplaintsBand() {
       detail={<ComplaintDetail REPEAT_STATS={REPEAT_STATS} />}
     >
       <div className="grid gap-8 xl:gap-10 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)_minmax(0,0.8fr)]">
-        <Panel title="Top categories" subtitle="Open complaints · select to investigate">
+        <Panel title="Top categories" subtitle={`Complaints received · ${period}`}>
           <ul className="space-y-1">
             {CATEGORIES.map((cat: any) => {
               const active = focus === cat.name;
@@ -70,7 +71,7 @@ export function ComplaintsBand() {
                       openDrilldownList({
                         title: `${cat.name} Complaints`,
                         subtitle: `${cat.count} complaints recorded in this category`,
-                        filter: { category: cat.name }
+                        filter: { ...dateBounds, category: cat.name }
                       });
                     }}
                     className={cn(
@@ -87,7 +88,7 @@ export function ComplaintsBand() {
                       <span className="mt-1.5 block h-1 rounded-full bg-secondary">
                         <span
                           className={cn("block h-1 rounded-full", healthRail[cat.health])}
-                          style={{ width: `${(cat.count / 24) * 100}%` }}
+                          style={{ width: `${Math.min(100, (cat.count / 24) * 100)}%` }}
                         />
                       </span>
                     </span>
@@ -101,18 +102,18 @@ export function ComplaintsBand() {
             })}
           </ul>
           <ActionLine
-            text="Select a category to filter"
+            text="View all category complaints"
             onClick={() => {
               openDrilldownList({
                 title: "All Categories Complaints",
-                subtitle: "Complaint records across all categories",
-                filter: {}
+                subtitle: `Complaint records across all categories · ${period}`,
+                filter: dateBounds
               });
             }}
           />
         </Panel>
 
-        <Panel title="Complaint frequency" subtitle="All complaints vs electrical · last 14 days">
+        <Panel title="Complaint frequency" subtitle={`All complaints vs electrical · ${period}`}>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={COMPLAINT_TREND} margin={{ top: 6, right: 8, bottom: 0, left: -20 }}>

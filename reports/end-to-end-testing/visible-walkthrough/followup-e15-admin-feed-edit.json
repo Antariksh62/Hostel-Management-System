@@ -1,0 +1,20 @@
+{
+  "workflow": "E15",
+  "method": "Admin Chrome status-filter edit during a traversal, then switch status while on page two",
+  "goneFromPending": true,
+  "resolvedOnFirst": true,
+  "resolvedRows": [
+    "QA Admin paging 1798877471891 row 26"
+  ],
+  "exactResolved": true,
+  "beforePendingTotal": 27,
+  "afterPendingTotal": 26,
+  "beforePendingPage": [
+    "QA Admin paging 1798877471891 row 24",
+    "QA Admin paging 1798877471891 row 25"
+  ],
+  "afterPendingPage": [
+    "QA Admin paging 1798877471891 row 24"
+  ],
+  "cacheBaseline": "followup-e15-admin-feed-edit-cache-baseline.json"
+}
